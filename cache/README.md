@@ -1,0 +1,30 @@
+# cache
+
+本项目的缓存引擎源码，是仓库的核心自有代码。
+
+## 位置与组装
+
+- 位于仓库根 `cache/`，**不保存上游代码**。
+- 发布/CI 时由 `scripts/assemble.sh` 复制到上游模块内 `<upstream>/cache/`，成为 `github.com/cloudflare/cloudflared/cache`。
+- 因此 `cache/` 没有独立 `go.mod`，依赖上游模块的 `go.mod`。
+
+## 边界
+
+- 依赖白名单见 `docs/architecture.md` §2.1：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`；未批准的 KV/限速/HTTP 缓存依赖不得自行加入。
+- 不 import `proxy`、`ingress`、`connection`、`orchestration`、`config`。
+- 默认关闭；关闭时请求完全走原路径。
+- 只缓存显式配置的静态文件/目录；未匹配默认旁路。
+- 对上游的接入只通过 `patches/`，不在本目录写接入逻辑。
+
+## 状态
+
+已实现：
+
+- 配置/引擎骨架：`config.go`、`env.go`、`rules.go`、`yaml.go`、`size.go`、`engine.go`、`log.go`；默认关闭，开启时仍透传（策略/存储尚未实现）。
+- 上游接入：代码树中有 4 个补丁文件；只有在 `.build/` 组装并验证后才能称为“已应用”。该阶段名不对应 `docs/implementation-plan.md` 的 T2。
+
+未实现：策略匹配、存储、singleflight、Vary、stale、探测、Admin、指标。
+
+设计见 `docs/architecture.md`，任务见 `docs/implementation-plan.md`。
+
+单文件规模门禁覆盖 `cache/`，见 `docs/file-size-gate.md`。

@@ -1,0 +1,25 @@
+# scripts
+
+本仓库级脚本与门禁：负责单文件规模检查、上游检测、组装、补丁边界校验与发布编排。
+
+## 规划
+
+| 文件 | 作用 |
+| :-- | :-- |
+| `file-size.policy` | 单文件规模阈值与扫描范围（唯一数字来源） |
+| `filesize/main.go` | 门禁检查器 |
+| `check-file-size.sh` | 薄包装（可选） |
+| `detect-upstream.sh` | 读取上游最新 tag + commit，与 `upstream.lock` 比较 |
+| `assemble.sh` | 拉取上游 tag/commit 到 `.build/<tag>/`，复制 `cache/`，应用 `patches/*.patch` |
+| `check-patch-boundary.sh` | 在组装目录校验 diff 只落在白名单路径 |
+| `open-sync-pr.sh` | 组装与测试通过后更新 `upstream.lock` 并创建 PR（不自动合并） |
+| `publish-release.sh` | 交叉编译、生成 `SHA256SUMS`、发布 GitHub Releases |
+
+## 与上游的关系
+
+- 本仓库**不保存上游代码**；`cache/`、`scripts/`、`.github/` 是自有代码，受门禁约束。
+- 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按 `upstream.lock` 拉取。
+- 接入方式为 `patches/` + 组装，不使用仓库内 Fork、不使用 `-overlay` 全文件副本。
+- `.build/` 与本地调试用的上游检出目录被门禁排除。
+
+详见 `docs/file-size-gate.md` 和 `docs/upstream-maintenance.md`。

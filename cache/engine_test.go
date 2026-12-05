@@ -1,0 +1,141 @@
+package cache
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+)
+
+type fakeOrigin struct {
+	calls int
+	last  *http.Request
+}
+
+func (f *fakeOrigin) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.calls++
+	f.last = r
+	return &http.Response{
+		StatusCode: 200,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader("ok")),
+	}, nil
+}
+
+func TestEngineDisabledPassthrough(t *testing.T) {
+	eng, err := New(DefaultConfig(), zerolog.Nop())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if eng.Enabled() {
+		t.Fatal("engine must be disabled by default")
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/assets/a.css?x=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "example.com"
+	bm := req.Method
+
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if origin.calls != 1 {
+		t.Fatalf("origin calls=%d want 1", origin.calls)
+	}
+	if origin.last != req {
+		t.Fatal("disabled engine must pass the same request pointer")
+	}
+	if req.Method != bm || req.Host != "example.com" || req.URL.RawQuery != "x=1" {
+		t.Fatal("disabled engine must not mutate the request")
+	}
+}
+
+func TestEngineEnabledPassthroughSkeleton(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	ttl := time.Minute
+	cfg.Rules = []Rule{{
+		Name:         "r",
+		Hosts:        []string{"*"},
+		PathPrefixes: []string{"/assets/"},
+		Methods:      []string{"GET", "HEAD"},
+		Enabled:      true,
+		TTL:          &ttl,
+	}}
+	eng, err := New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	if !eng.Enabled() {
+		t.Fatal("engine should be enabled")
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/assets/a.css", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	defer resp.Body.Close()
+	if origin.calls != 1 {
+		t.Fatalf("origin calls=%d want 1 (T1 skeleton)", origin.calls)
+	}
+}
+
+func TestNewInvalidConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true // no rules -> invalid
+	if _, err := New(cfg, zerolog.Nop()); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+func TestEngineLogsHashNotPath(t *testing.T) {
+	var buf bytes.Buffer
+	log := zerolog.New(&buf).Level(zerolog.DebugLevel)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Rules = []Rule{{
+		Name:         "r",
+		Hosts:        []string{"*"},
+		PathPrefixes: []string{"/"},
+		Methods:      []string{"GET"},
+		Enabled:      true,
+	}}
+	eng, err := New(cfg, log)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/fileserver/secret-account/private.pdf?token=abc", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "example.com"
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	resp.Body.Close()
+
+	out := buf.String()
+	for _, leak := range []string{"secret-account", "private.pdf", "token=abc"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("log leaked %q: %s", leak, out)
+		}
+	}
+	if !strings.Contains(out, "cache_key_hash") {
+		t.Fatalf("log missing cache_key_hash: %s", out)
+	}
+}

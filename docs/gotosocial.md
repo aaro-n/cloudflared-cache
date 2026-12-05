@@ -1,0 +1,229 @@
+# GoToSocial 响应行为核实（决定缓存价值的关键）
+
+> 核实对象：GoToSocial `main` 分支（Codeberg，2026-12-05 抓取）。
+> 目的：确认 `/assets` 与 `/fileserver` 真实返回的缓存头，避免按错误假设设计。
+> 与静态缓存模型的对应见 `static-cache.md`；本项目的核心定位是静态文件/指定目录缓存。
+
+## 1. `/assets/*`：可安全缓存，但源站要求每次验证
+
+`internal/web/assets.go` 的 `assetsCacheControlMiddleware`：
+
+- 设置 `Cache-Control: no-cache`；
+- 为每个文件生成 `ETag`；
+- 支持 `If-None-Match`，命中时返回 `304 Not Modified`；
+- 这些是 Web UI 的公开静态资源。
+
+结论：
+
+| 项目 | 行为 |
+| --- | --- |
+| 可存储 | 是（`no-cache` 允许存储，但使用前必须验证） |
+| 默认复用 | 每次复用前必须带 `If-None-Match` 验证 |
+| 收益 | 304 可以避免重新传输 Body，但每次仍会访问 GoToSocial |
+| 想获得 TTL 命中 | 需要显式规则 `ignore_origin_no_cache: true`（管理员强制覆盖） |
+| 安全性 | 公开资源，风险低 |
+
+## 2. `/fileserver/*` 本地存储：没有 Cache-Control，也没有 Validator
+
+`internal/api/fileserver/servefile.go`：
+
+- 本地文件路径只设置 `Content-Type`；
+- 随后调用 `httputil.ServeRange`，它设置 `Content-Length`、`Accept-Ranges`，Range 请求返回 `206`；
+- **没有设置 `Cache-Control`**；
+- **没有设置 `ETag`**；
+- **没有设置 `Last-Modified`**。
+
+`internal/processing/media/getfile.go`：
+
+- 只校验账号存在、未被封禁、域名未被限制、附件属于该账号；
+- **没有校验帖子可见性**；
+- 也就是说，URL 本身就是访问凭证；知道 URL 的人可以取到文件；
+- 本地文件缺失时返回 `404`；远端媒体缺失时可能触发重新缓存。
+
+结论：
+
+| 项目 | 行为 |
+| --- | --- |
+| 可存储 | 可以（没有 `private`/`no-store`），但这是“源站没说不能”，不等于“公开” |
+| 新鲜度 | 没有显式 TTL，需要规则 TTL 回退 |
+| 再验证 | 没有 ETag/Last-Modified；v1 过期后由正常请求重新 GET。周期性 GET + SHA-256 主动探测为 Deferred 增强 |
+| Range | GoToSocial 支持 206；第一版缓存必须旁路 Range |
+| 删除检测 | 文件被清理/帖子删除后返回 `404`；v1 由 TTL/正常请求回源和人工 PURGE 控制残留；未来 PROBE 可缩短发现时间 |
+| 隐私语义 | GoToSocial 官方文档建议反向代理直接服务该目录时加 `Cache-Control: private, immutable, max-age=604800` |
+
+官方文档 `docs/advanced/caching/assets-media.md` 明确建议：
+
+```nginx
+location /assets/ {
+    expires 5m;
+    add_header Cache-Control "public";
+}
+
+location /fileserver/ {
+    expires 1w;
+    add_header Cache-Control "private, immutable";
+}
+```
+
+这说明：**GoToSocial 把 `/fileserver` 视为不应由共享缓存复用的内容**，即使它自己在本机文件路径上没有发 `private`。
+
+## 3. `/fileserver/*` S3 模式：302 重定向，必须旁路
+
+`servefile.go:92-98`：
+
+```go
+maxAge := int(time.Until(content.URL.Expiry).Seconds())
+c.W.Header().Set("Cache-Control", "private, max-age="+strconv.Itoa(maxAge)+", immutable")
+httputil.Redirect(c, http.StatusFound, content.URL.String())
+return
+```
+
+结论：
+
+- S3 非代理模式返回 `302 Found` + 预签名 URL；
+- `Cache-Control: private`；
+- 第一版状态码白名单不含 302，且 `private` 禁止共享缓存；
+- **S3 模式的 `/fileserver` 不会被本地缓存**。要缓存 S3 内容，需要代理模式或后续单独设计。
+
+## 4. 对 cloudflared-cache 的直接影响
+
+1. **`/assets` 可以立即做缓存**，但默认只能做到“每次 304 验证”。要真正减少 GoToSocial 请求，需要规则显式覆盖 `no-cache`，设置短 TTL（例如 5 分钟）。
+2. **`/fileserver` 没有 Validator**。周期性 SHA-256 主动探测曾作为增强设计，但现已 Deferred from v1；v1 不承诺在 TTL 到期前发现同长度内容变化。
+3. **`/fileserver` 是否缓存必须由用户明确决定**。三种选择：
+   - **安全模式（推荐第一版）**：不缓存 `/fileserver`，只缓存 `/assets`。命中率有限，但没有额外隐私风险。
+   - **公开媒体 opt-in**：只对**匿名请求**（无 `Cookie`、`Authorization`、`Signature`）读写缓存；TTL/Keep 设短（例如 5～15 分钟）；提供 PURGE。v1 没有周期性 PROBE，删除后的残留主要由 TTL 和人工 PURGE 控制，必须向用户说明；未来 PROBE 实现后才能增加主动 404/410 检测。
+   - **强制覆盖 `private`**：不建议，违反规范安全规则，且会让共享缓存承担本应由源站决定的可见性判断。
+4. **S3 模式不要启用 `/fileserver` 缓存**，除非后续实现重定向代理/签名 URL 处理。
+5. **Range 请求第一版旁路**。GoToSocial 支持 Range，缓存层不能返回错误的 200 完整 Body 冒充 206。
+
+## 5. 推荐配置预设
+
+```yaml
+cache:
+  enabled: true
+  rules:
+    - name: gts-assets
+      match:
+        hosts: ["social.example.com"]
+        path_prefixes: ["/assets/"]
+      cache:
+        enabled: true
+        ttl: 5m
+        grace: 1m
+        keep: 1h
+        ignore_origin_no_cache: true   # 显式覆盖 GoToSocial 的 no-cache（D24，Accepted；按规则 opt-in）
+
+    - name: gts-media
+      match:
+        hosts: ["social.example.com"]
+        path_prefixes: ["/fileserver/"]
+      cache:
+        enabled: false                 # 默认关闭
+        # 只有在用户确认后改为：
+        # enabled: true
+        # ttl: 10m
+        # grace: 2m
+        # keep: 1h
+        # anonymous_only: true         # 只缓存/只服务无身份请求
+        # assume_public_media: true    # 显式承认隐私取舍
+
+    - name: gts-bypass
+      match:
+        hosts: ["social.example.com"]
+        path_prefixes: ["/api/", "/users/", "/objects/", "/.well-known/", "/admin/"]
+      cache:
+        enabled: false
+```
+
+环境变量等价形式（Docker 优先）：
+
+```yaml
+environment:
+  TUNNEL_CACHE_ENABLED: "true"
+  TUNNEL_CACHE_DISK_PATH: "/var/cache/cloudflared"
+  TUNNEL_CACHE_MAX_SIZE: "2GiB"
+  TUNNEL_CACHE_RULES: |
+    [
+      {"name":"gts-assets","host":"social.example.com","path_prefix":"/assets/","local_ttl":"5m","ignore_origin_no_cache":true},
+      {"name":"gts-media","host":"social.example.com","path_prefix":"/fileserver/","enabled":false}
+    ]
+```
+
+## 6. 需要用户确认的问题
+
+1. GoToSocial 媒体使用 **本地存储** 还是 **S3**？
+2. 实例是否允许匿名访问公开帖子？`/fileserver` URL 是否被视为不可猜测的访问凭证？
+3. 帖子/媒体删除后，缓存最多允许多久残留（例如 10 分钟、1 小时、24 小时）？
+4. 是否可以接受“只对匿名请求缓存和复用 `/fileserver`”的取舍？
+5. 是否需要在第一版就注入 `Cloudflare-CDN-Cache-Control`，让 Cloudflare Edge 也缓存公开媒体？
+
+在这些问题确认前，默认配置只缓存 `/assets`，`/fileserver` 保持关闭。周期性无 Validator PROBE 已 Deferred from v1；若未来显式启用 `/fileserver`，v1 的残留控制依赖短 TTL 与 PURGE，不得宣称具备 15--60 分钟主动变化发现。
+
+## 7. 如何自行验证
+
+### 7.1 `/assets`
+
+```sh
+curl -sSI https://social.example.com/assets/... \
+  | grep -iE 'cache-control|etag|content-length'
+```
+
+预期：`Cache-Control: no-cache`，有 `ETag`。
+
+带 `If-None-Match` 再请求：
+
+```sh
+curl -sSI -H 'If-None-Match: "<etag>"' https://social.example.com/assets/...
+```
+
+预期：`304 Not Modified`。
+
+### 7.2 `/fileserver` 本地存储
+
+```sh
+curl -sSI https://social.example.com/fileserver/<account>/<type>/<size>/<file> \
+  | grep -iE 'cache-control|etag|last-modified|content-length|accept-ranges'
+```
+
+预期（本地存储）：没有 `Cache-Control`、没有 `ETag`、没有 `Last-Modified`；有 `Content-Length` 和 `Accept-Ranges: bytes`。
+
+### 7.3 `/fileserver` S3 模式
+
+```sh
+curl -sSI https://social.example.com/fileserver/<account>/<type>/<size>/<file>
+```
+
+预期：`302 Found`，`Location` 指向预签名 URL，`Cache-Control: private, max-age=..., immutable`。
+
+## 8. 删除与可见性风险
+
+- GoToSocial 的 `GetFile` 只校验账号、域名、附件归属，不校验帖子可见性；URL 是访问凭证。
+- 媒体被清理或帖子删除后，本地文件缺失会导致 `404`；缓存可能在 TTL/Grace/Keep 内继续提供旧内容。
+- 因此 `/fileserver` 若开启缓存，必须：
+  - 只缓存匿名请求的响应；
+  - TTL/Keep 短；
+  - v1 由短 TTL 和 PURGE 限制残留；周期性探测发现 404/410 属于 Deferred PROBE 增强；
+  - 提供 PURGE；
+  - 在文档中明确残留时间，不能宣称主动探测已提供实时删除感知。
+- 不要用“URL 不可猜”作为共享缓存的唯一安全依据。
+
+## 9. 建议观测
+
+- `cache_bypass_total{reason="fileserver_disabled"}`：确认默认关闭时零读写。
+- `cache_requests_total{path_class="assets"}` / `{path_class="fileserver"}`：区分收益。
+- `cache_origin_requests_total{purpose="probe"}`：未来实现 PROBE 后的探测流量；v1 不应宣称该指标已有运行数据。
+- `cache_objects{path_class="fileserver"}`：媒体缓存规模。
+- `cache_evictions_total{reason="keep_expired"}`：删除/清理是否及时。
+
+## 10. 验收测试用例
+
+| 用例 | 输入 | 预期 |
+| --- | --- | --- |
+| GTS-A1 | 两次匿名 GET `/assets/x.css` | 第一次 MISS，第二次按 `no-cache` 验证，若开启覆盖则 HIT |
+| GTS-A2 | 带正确 `If-None-Match` | 304，不传输 Body |
+| GTS-F1 | 匿名 GET `/fileserver/...`，默认配置 | BYPASS，不写盘 |
+| GTS-F2 | 带 Cookie GET `/fileserver/...`，媒体规则开启 | BYPASS，不读不写 |
+| GTS-F3 | 匿名 GET `/fileserver/...`，媒体规则开启 | 首次 MISS 写盘，后续 HIT |
+| GTS-F4 | 媒体规则开启，缓存对象 TTL 已过，正常请求回源得到 404 | 不返回旧对象；主动 PROBE 的 404 连续确认用例 Deferred from v1 |
+| GTS-S1 | S3 模式 GET `/fileserver/...` | 302 旁路，不写盘，不跟随 |
+| GTS-B1 | GET `/api/v1/...` | BYPASS |

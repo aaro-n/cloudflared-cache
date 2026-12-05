@@ -1,0 +1,293 @@
+# 上游跟踪与维护
+
+> 目标：仓库只保存本项目代码（cache/、patches/、scripts/、docs/），不保存上游源码；上游代码在 CI/发布时按 tag 拉取并组装。
+>
+> **当前状态：** 本地检测/组装/边界脚本已存在；GitHub Actions 工作流、自动同步 PR、依赖扫描和 Release workflow 尚未落地。本文中的 workflow 是草案，UPSTREAM-001～012 不应标记为全部完成。
+> 相关需求：UPSTREAM-001～012；相关决策：D40、D41。
+
+## 1. 架构前提
+
+**本仓库不保留上游代码。**
+
+- 仓库内容：`cache/`、`patches/`、`scripts/`、`.github/`、`docs/`、`README.md`、`upstream.lock`。
+- 本地上游检出与组装产物放 `.build/`（git 忽略），不提交。
+- `cache/` 是缓存引擎源码，**没有独立 `go.mod`**；组装时复制进上游模块，成为 `github.com/cloudflare/cloudflared/cache`。
+- 设计列出 5 个可能接入点；当前仓库有 4 个补丁文件（0001、0003、0004、0005），0002 预留；组装时用 `git apply` 应用到上游代码。
+- `cache/` 当前依赖白名单见 `docs/architecture.md` §2.1：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`；新增直接依赖须先更新依赖评估并确认。
+- `cache/` 不 import `proxy`、`ingress`、`connection`、`orchestration`、`config`（组装后同模块，仍遵守此规则）。
+- 不修改 Tunnel、QUIC、HTTP/2、TLS、TCP、WebSocket 核心。
+
+组装后的目录（临时，不入库）：
+
+```text
+.build/<upstream-tag>/
+├── cache/                    # 从本仓库 cache/ 复制
+├── proxy/proxy.go            # 已应用 patch
+├── config/configuration.go   # 已应用 patch
+├── orchestration/            # 已应用 patch
+├── cmd/cloudflared/tunnel/   # 已应用 patch
+└── ... 上游其余源码
+```
+
+## 2. 补丁清单与白名单
+
+| 补丁 | 目标上游文件 | 允许的修改 |
+| --- | --- | --- |
+| `patches/0001-proxy.patch` | `proxy/proxy.go` | 仅缓存字段 + 一个 RoundTrip 调用点 |
+| `patches/0002-config.patch` | `config/configuration.go` | 仅增加/删除 `Cache` 字段 |
+| `patches/0003-orchestration-config.patch` | `orchestration/config.go` | 仅增加 `Cache` 字段 |
+| `patches/0004-orchestrator.patch` | `orchestration/orchestrator.go` | 仅 engine 传递 + `SetCache` |
+| `patches/0005-tunnel-config.patch` | `cmd/cloudflared/tunnel/configuration.go` | 仅创建/启动/注入 engine |
+| `cache/**` | — | 本项目维护，直接复制 |
+| `scripts/**`、`.github/**`、`docs/**`、`patches/**` | — | 本项目维护 |
+
+v1 实际应用 4 个补丁（0001、0003、0004、0005）；`config/configuration.go`（0002）预留给 CLI/主配置接线。
+
+约束：
+
+- 补丁只做“字段 + 调用点”，缓存逻辑一律在 `cache/`。
+- 任何补丁不得触碰 `connection/**`、`ingress/**`、`cfio/**`、`stream/**`、`websocket/**` 或 Tunnel/QUIC/TLS 核心。
+- 组装后校验：`git diff --name-only <upstream-commit> -- .`（在组装目录执行）只允许白名单路径。
+
+`scripts/check-patch-boundary.sh` 在组装目录执行上述检查，出现白名单外路径直接失败。
+
+### 2.1 为什么用 patches + CI 组装，而不是仓库内 Fork 或 overlay
+
+仓库不保留上游代码，因此不能靠 `git merge` 同步；可选方案只剩 overlay 和 patch：
+
+| 维度 | overlay 全文件副本 | patches + 组装（本方案） |
+| --- | --- | --- |
+| 维护对象 | 5 个文件约 1723 行副本 | 约 40-80 行 diff |
+| 上游变更 | 每次重生成/核对副本 | 补丁应用失败才处理 |
+| 新包发现 | `cache/` 在 overlay 下发现不可靠 | 直接复制到模块内，正常发现 |
+| 工具链 | `-overlay` 在 `go run`/`go test` 有限制 | 普通 `go build`/`go test` |
+| 审查 | diff 藏在副本里 | patch 直接可读 |
+
+因此主方案是 **patches + CI 组装**。代价是：上游若改动了补丁涉及的 5 个文件，`git apply` 可能失败，CI 必须停止并报告，人工更新补丁。
+
+### 2.2 `cache/` 的位置
+
+- 仓库根：`cache/`（我们的源码）。
+- 组装时复制到 `<upstream>/cache/`，模块路径 `github.com/cloudflare/cloudflared/cache`。
+- 因为复制后就在模块内，`go build ./...`、`go test ./...`、IDE、Docker 都按普通包工作，不需要 `replace`、`go.work` 或 overlay。
+- 文件大小门禁扫描仓库内自有代码（含 `cache/`），排除 `.build/`；见 `file-size-gate.md`。
+
+## 3. 分支与提交策略
+
+| 分支/标签 | 作用 |
+| --- | --- |
+| `main` | 通过测试的稳定版本 |
+| `v<上游tag>-cache.<n>` | 发布 tag |
+| `sync-check`（可选） | 上游新 tag 的兼容性报告分支 |
+
+提交拆分：
+
+1. `cache: ...`（引擎修改）
+2. `patches: ...`（接入点补丁修改）
+3. `scripts: ...` / `ci: ...`（流程修改）
+4. `lock: upstream <tag>`（更新 `upstream.lock`）
+
+## 4. 检测与组装流程
+
+```text
+每日定时（cron）
+  |
+  +-- git ls-remote --tags https://github.com/cloudflare/cloudflared
+  +-- 读取最新 tag，并解析到 commit SHA
+  +-- 与 upstream.lock 比较（tag + commit）
+  |
+  +-- 不同：
+  |     +-- 创建 .build/<tag>：clone 该 tag（或 commit）
+  |     +-- 复制 cache/ 到 .build/<tag>/cache/
+  |     +-- 逐个 git apply patches/*.patch
+  |     +-- 更新 upstream.lock
+  |     +-- go build ./...
+  |     +-- go test ./cache/... ./proxy/... ./ingress/... ./orchestration/... ./config/...
+  |     +-- go test -race ./cache/... ./proxy/...
+  |     +-- go vet ./cache/...
+  |     +-- 代理回归测试（HTTP/WebSocket/TCP）
+  |     +-- 白名单 diff 检查
+  |     +-- Docker 构建
+  |     +-- 全部通过 -> 创建 PR（更新 lock；补丁通常不变）
+  |     +-- 任一步失败 -> 生成兼容性报告，停止，不合并
+  |
+  +-- 相同：结束
+```
+
+`upstream.lock` 示例：
+
+```yaml
+upstream_repo: https://github.com/cloudflare/cloudflared
+upstream_tag: 2026.3.0
+upstream_commit: d2a87e9
+go_version: 1.24.0
+cache_version: 0.1.0
+patched_at: 2026-12-05T00:00:00Z
+```
+
+注意：tag 理论上可移动，**必须同时固定 commit SHA**；组装时校验 `rev-parse HEAD` 与 lock 一致。
+
+## 5. GitHub Actions 草案
+
+### 5.1 assemble.yml（定时检测 + 组装 + 测试）
+
+```yaml
+name: upstream-assemble
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          check-latest: false
+        env:
+          # 若上游 go directive 更高，用 GOTOOLCHAIN=auto 自动切换
+          GOTOOLCHAIN: auto
+
+      - name: Detect upstream tag
+        id: upstream
+        run: ./scripts/detect-upstream.sh
+
+      - name: Assemble upstream + cache + patches
+        if: steps.upstream.outputs.changed == 'true'
+        run: ./scripts/assemble.sh "${{ steps.upstream.outputs.tag }}"
+
+      - name: Build
+        if: steps.upstream.outputs.changed == 'true'
+        working-directory: .build/${{ steps.upstream.outputs.tag }}
+        run: go build ./...
+
+      - name: Tests
+        if: steps.upstream.outputs.changed == 'true'
+        working-directory: .build/${{ steps.upstream.outputs.tag }}
+        run: |
+          go test ./cache/... ./proxy/... ./ingress/... ./orchestration/... ./config/...
+          go test -race ./cache/... ./proxy/...
+
+      - name: Vet
+        if: steps.upstream.outputs.changed == 'true'
+        working-directory: .build/${{ steps.upstream.outputs.tag }}
+        run: go vet ./cache/...
+
+      - name: File size
+        run: go run ./scripts/filesize/main.go
+
+      - name: Patch boundary
+        if: steps.upstream.outputs.changed == 'true'
+        run: ./scripts/check-patch-boundary.sh "${{ steps.upstream.outputs.tag }}"
+
+      - name: Open sync PR
+        if: success() && steps.upstream.outputs.changed == 'true'
+        run: ./scripts/open-sync-pr.sh "${{ steps.upstream.outputs.tag }}"
+```
+
+### 5.2 release.yml（tag 触发发布）
+
+见第 8 节。发布同样先组装，再交叉编译、发布 GitHub Releases。
+
+环境变量（在仓库 secrets/vars 中配置）：
+
+- `GOPROXY=https://goproxy.cn,direct`（按 CI 网络环境调整）；
+- `GOSUMDB=off`（仅在无法访问 sumdb 时）。
+
+## 6. 兼容性报告模板
+
+```text
+上游版本：<tag>
+上游 commit：<commit>
+Go 版本：<go directive>
+组装结果：成功 / 补丁应用失败
+失败补丁：...
+白名单违规：...
+构建：通过 / 失败
+单元测试：通过 / 失败
+race：通过 / 失败
+代理回归：通过 / 失败
+主要变更：
+  - ...
+需要人工处理：
+  - ...
+建议：
+  - ...
+```
+
+报告应作为 PR 描述或 CI artifact 保留。
+
+## 7. 失败处理
+
+| 失败 | 处理 |
+| --- | --- |
+| 补丁应用失败（`git apply`） | 人工或 AI 对比上游 diff，更新 `patches/`；CI 停止 |
+| 白名单违规 | 视为架构问题，先重构再合并 |
+| 测试失败 | 定位是上游行为变化还是缓存假设变化 |
+| race | 阻断合并 |
+| 构建失败（Go 版本） | 升级 toolchain 或暂缓同步 |
+| 依赖漏洞 | 评估后升级，记录在报告 |
+
+AI 可以：分析、修改补丁、补测试、创建 PR。
+
+AI 不可以：删除失败测试、降低安全规则、自动合并未通过测试的 PR、自动发布。
+
+## 8. 发布流程
+
+1. 检测到目标上游 tag 有新的（commit 也与 lock 不同）。
+2. GitHub Actions 拉取该 tag/commit 的上游代码到 `.build/`（不提交）。
+3. 把 `cache/` 复制进上游模块，并应用 `patches/*.patch`。
+4. 编译测试：`go build ./...`、`go test ./cache/...`、`-race`、`go vet`、门禁、白名单 diff。
+5. 构建多平台二进制和 Docker 镜像（`linux/amd64`、`linux/arm64`）。
+6. 扫描依赖漏洞（`govulncheck`，镜像另做扫描）。
+7. 打 tag：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
+8. 发布说明包含：
+   - 上游版本与 commit；
+   - 缓存 schema 版本；
+   - 配置变更；
+   - 已知限制；
+   - 回滚方式。
+
+### 8.1 产物
+
+- GitHub Releases：多架构二进制、`SHA256SUMS`、SBOM。
+- 容器镜像（可选）：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时（CA、非 root、ENTRYPOINT）；多架构 buildx；签名（cosign）；不把 token、缓存内容写入镜像层。
+
+### 8.2 回滚
+
+- GitHub Release 保留历史版本；回滚只需重新下载上一个 tag 的二进制或镜像。
+- 元数据 schema 不兼容时，按日志提示清理缓存目录。
+
+## 9. 升级检查清单
+
+- [ ] 上游 tag 与 commit 已记录到 `upstream.lock`。
+- [ ] `cache/` 已复制到组装目录。
+- [ ] `patches/*.patch` 全部应用成功。
+- [ ] `go build ./...` 通过。
+- [ ] `go test ./cache/...` 通过。
+- [ ] `go test -race` 通过。
+- [ ] `go vet` 通过。
+- [ ] 单文件规模门禁通过（`go run ./scripts/filesize/main.go`）。
+- [ ] 白名单 diff 通过。
+- [ ] 代理回归测试通过。
+- [ ] Docker 镜像构建通过。
+- [ ] GoToSocial `/assets` 冒烟测试通过。
+- [ ] `/fileserver` 默认仍为关闭（除非明确变更）。
+- [ ] 日志和指标无敏感信息。
+- [ ] 发布说明和回滚说明完整。
+
+## 10. 长期策略
+
+- 优先减少接入面，而不是增加功能。
+- 任何需要新增上游修改点的功能，先评估是否可以通过 `cache/` 内部实现完成。
+- 补丁数量保持最少；每个补丁只做接入，不含缓存逻辑。
+- 如果上游未来提供官方扩展点，优先迁移到官方扩展点。
+- 如果长期无法跟上上游，缓存引擎仍可迁移到其他 Go 代理或独立服务；这也是 `cache/` 不依赖 cloudflared 内部包的原因。

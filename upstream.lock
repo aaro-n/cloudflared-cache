@@ -1,0 +1,7 @@
+# 上游基线。tag 理论上可移动，commit 是权威值；组装时校验 rev-parse HEAD。
+upstream_repo: https://github.com/cloudflare/cloudflared
+upstream_tag: 2026.3.0
+upstream_commit: d2a87e9b93456ad7f82417400f4209d513668487
+go_version: 1.24.0
+cache_version: 0.1.0
+patched_at: 2026-12-05T00:00:00Z

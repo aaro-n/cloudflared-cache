@@ -1,0 +1,295 @@
+# 架构决策记录（ADR）
+
+> 状态图例见 `README.md`。任何实现不得绕过 Accepted 决策；Proposed 决策在确认前不得作为默认行为。
+
+## 1. 决策总表
+
+| 编号 | 决策 | 状态 |
+| --- | --- | --- |
+| D1 | 上游基线锁定 cloudflared 2026.3.0 | Accepted |
+| D2 | 缓存接入点在 `proxyHTTPRequest` 的 `RoundTrip` 调用处 | Accepted |
+| D3 | 配置以 Docker 环境变量 + JSON 规则为主，YAML 为兼容 | Accepted |
+| D4 | 使用标准库文件存储，不引入嵌入式 KV | Accepted |
+| D5 | 磁盘缓存跨重启恢复 | Accepted |
+| D6 | Body 先提交、元数据后提交，Generation CAS | Accepted |
+| D7 | 管理接口默认关闭，只监听 loopback，非 loopback 必须 token | Accepted |
+| D8 | 探测 SLA 为“预算允许时尽力覆盖”，不承诺故障期保证 | Accepted |
+| D9 | 404/410 连续 2 次确认后才失效 | Accepted |
+| D10 | 301/308 第一版不缓存 | Accepted |
+| D11 | 规则 TTL 只作为无显式新鲜度时的回退 | Accepted |
+| D12 | 带 Cookie/Authorization 的请求默认读写旁路 | Accepted |
+| D13 | `Accept-Encoding` 隐式参与缓存键 | Accepted |
+| D14 | HEAD 只读 GET 缓存，不写入空 Body | Accepted |
+| D15 | 第一版缓存 200/203/204；206/3xx 不缓存 | Accepted |
+| D16 | scheme 解析顺序：`X-Forwarded-Proto` > `URL.Scheme` > `https` | Accepted |
+| D17 | MISS 使用 leader 边转发边落盘、等待者提交后读文件的 singleflight | Accepted |
+| D18 | 无 Validator 探测只用 GET + SHA-256，不依赖 HEAD | Accepted |
+| D19 | 配置热更新后，探测通过 Orchestrator 解析当前 origin | Accepted |
+| D20 | `/fileserver` 第一版默认关闭；显式 opt-in 才做匿名只读缓存 | Accepted |
+| D21 | `Cloudflare-CDN-Cache-Control` 注入默认关闭、仅显式规则 | Accepted |
+| D22 | 从第一天建立上游跟踪与自动同步 PR 机制 | Accepted |
+| D23 | 单个组装后的 cloudflared 二进制/单容器，不引入旁路代理 | Accepted |
+| D24 | `/assets` 可用 `ignore_origin_no_cache` 显式覆盖 `no-cache` | Accepted |
+| D25 | S3 模式的 302 + 预签名 URL 一律旁路 | Accepted |
+| D26 | 资源预算先按 128 MB 总 RSS 设计，32 MB 不作为稳定目标 | Accepted |
+| D27 | 有 ETag/Last-Modified 时优先条件验证，无 Validator 才主动探测 | Accepted |
+| D28 | 第一版 Range/206 一律旁路 | Accepted |
+| D29 | 核心定位为静态文件/指定目录缓存；参考 nginx 等实现但不追求兼容；未匹配默认旁路 | Accepted |
+| D30 | 第二版从已缓存完整对象提供 Range/206 | Deferred |
+| D31 | 缓存规则独立于可远程下发的 ingress，但复用 host/path 匹配与 origin 解析 | Accepted |
+| D32 | 配置规模策略：小规模用环境变量，10+ 站点用挂载文件；内联 JSON 64 KiB 上限 | Accepted |
+| D33 | 规则顺序采用第一条匹配生效，不照搬 Cloudflare 的叠加/最后匹配胜出 | Accepted |
+| D34 | TTL 支持 respect_origin/override_origin；clamp 和 status TTL 作为后续增强 | Proposed |
+| D35 | cache key 的自定义 query/header/cookie 白名单作为后续增强；v1 保持安全默认 | Proposed |
+| D36 | 不做云端规则控制台；可选本地 Admin 规则查看/校验/reload，默认关闭 | Proposed |
+| D37 | 接入方式采用 Fork + 小补丁白名单；不使用 `-overlay` 全文件副本 | Superseded by D40 |
+| D38 | 单文件规模门禁：源码 400/800 行，测试 600/1200 行；排除 `.build/`、`.git/`、生成文件；`cache/`、`scripts/` 等自有代码受检 | Accepted |
+| D39 | 发布形态：发布仓库为 cloudflared Fork 本身（`cache/` 在仓库根）；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 自编译二进制 | Superseded by D41 |
+| D40 | 仓库不保留上游代码；CI/发布时按 tag + commit 拉取上游，复制 `cache/`，应用 `patches/` 组装 | Accepted |
+| D41 | 发布形态：独立组装仓库 + GitHub Releases + 官方镜像固定 digest + COPY 二进制 | Accepted |
+
+> 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
+
+## 2. 关键决策说明
+
+### D1 上游基线
+
+- 选择 `2026.3.0`（commit `d2a87e9`，`go 1.24.0`）。
+- 原因：本机 Go 1.24.4；master 和 2026.12.0 都要求 Go 1.27.4。
+- 后果：升级到 2026.5+ 需要先升级 Go toolchain；升级前必须跑代理回归测试。
+
+### D2 接入点
+
+- 位置：`proxy/proxy.go` 的 `proxyHTTPRequest`，把 `httpService.RoundTrip(roundTripReq)` 改为 `p.roundTrip(httpService, roundTripReq)`。
+- 原因：
+  - 此时 WebSocket/Connection/UA 头已经设置，缓存能可靠识别 Upgrade；
+  - 传入的 origin 是未包裹的 `HTTPOriginProxy`，探测不会递归进入缓存；
+  - 不需要改 `ingress`、`connection`、Tunnel 协议。
+- 禁止：在 `httpService.RoundTrip` 内部做缓存（URL 已被改写，键会失真）。
+
+### D3 配置载体
+
+- 首选环境变量；其次 `--cache-config` YAML；再次主配置 `cache:` 段。
+- 简单静态目录模式使用独立变量：`TUNNEL_CACHE_HOSTS`、`TUNNEL_CACHE_PATH_PREFIXES`、`TUNNEL_CACHE_PATHS`、`TUNNEL_CACHE_EXTENSIONS`、`TUNNEL_CACHE_TTL/GRACE/KEEP`。
+- 多规则/复杂条件使用 `TUNNEL_CACHE_RULES` JSON。
+- 两套规则来源同时设置时启动失败；全局存储/观测变量对两者都生效。
+- 原因：纯 token 部署通常没有 config.yml；Docker 单容器部署更适合环境变量。
+- 后果：三种来源必须映射到同一个内部 `cache.Config`，并有一致的校验和优先级测试。
+
+### D4 存储
+
+- Body：独立磁盘文件。
+- 元数据：独立 JSON 文件 + 内存索引。
+- 不引入 bbolt/badger/Redis。
+- 原因：单实例、对象数量几百到几千，标准库足够；减少依赖和许可审查。
+
+### D6 原子提交与 Generation
+
+1. 写 Body 临时文件并计算大小/哈希；
+2. rename 到最终 Body 路径；
+3. 写元数据临时文件；
+4. rename 元数据；
+5. 更新索引。
+- Body 在元数据之前提交；崩溃只会留下可清理的孤儿 Body。
+- 提交必须校验 `generation == expected` 且 lease 仍有效。
+- PURGE、刷新、探测、用户触发更新都会递增 generation。
+
+### D7 管理接口
+
+- 默认 `enabled: false`。
+- 默认只监听 loopback；非 loopback 必须配置 token 文件。
+- token 常量时间比较，不写日志。
+- PURGE/BAN 递增 generation，阻止在途任务复活对象。
+
+### D12 Cookie/Authorization
+
+- 默认请求带 Cookie、Authorization、Signature 时读写都旁路。
+- 响应带 `Set-Cookie` 不存储。
+- 只有显式 `allow_cookie_public` 规则才可能改变，且第一版不实现该例外。
+- 原因：cloudflared 是共享入口，不能假设同一 URL 对不同用户返回相同内容。
+
+### D13 隐式 `Accept-Encoding`
+
+- 即使源站没有 `Vary: Accept-Encoding`，缓存键也包含规范化后的 `Accept-Encoding`。
+- 原因：Go Transport 可能在无该头时自动加 gzip 并透明解压，导致长度和 Body 语义变化。
+- 后果：只降低命中率，不产生错误响应。
+
+### D17 singleflight
+
+- leader 立即返回 tee Body，边转发边落盘；提交完成后唤醒等待者。
+- 等待者从已提交对象读取；leader 失败/响应不可缓存时，等待者各自回源。
+- 等待者数量有上限，避免无界排队。
+- 不得把带用户身份的结果共享给其他用户。
+
+### D19 热更新时的探测 origin
+
+- 远程配置更新会重建 `httpService`、`transport` 和 `Proxy`。
+- 缓存引擎不持有旧 origin；探测执行时通过 `Orchestrator.ResolveHTTPOrigin(host, path)` 取当前匹配规则的 origin。
+- 原因：避免探测长期打到旧 origin 或已关闭的 transport。
+
+### D20 `/fileserver` 缓存
+
+- GoToSocial 本地媒体没有 Cache-Control/ETag/Last-Modified；官方文档又建议按 `private` 处理。
+- 第一版默认 `enabled: false`，不产生任何读写。
+- 若用户显式开启：
+  - 只对无 Cookie/Authorization/Signature 的匿名请求读写；
+  - 短 TTL（建议 5～15 分钟）、短 Keep；
+  - v1 通过 TTL 和 PURGE 限制删除后残留；周期性主动 PROBE Deferred from v1；
+  - 未来若实现 PROBE，404/410 按 D9 连续确认后失效，而非一次探测即删除；
+  - 必须接受“删除后可能在 TTL 窗口内残留”的风险。
+- 详细分析见 `gotosocial.md`。
+
+### D21 Cloudflare 响应头
+
+- 仅当规则显式配置 `cloudflare_ttl`、响应本身可公开缓存、且源站没有同名头时注入。
+- 不修改源站 `Cache-Control`，不影响本地 TTL。
+- 响应头不能改变 Cloudflare 的缓存资格；必须用 `CF-Cache-Status` 实测。
+
+### D22 上游跟踪
+
+- `cache/` 不 import cloudflared 内部包；接入代码只允许出现在白名单文件。
+- 每日 CI 检查上游、尝试同步、构建、测试、race、白名单 diff，通过后创建 PR。
+- 不自动合并、不自动发布。
+- 详细流程见 `upstream-maintenance.md`。
+
+### D24 `ignore_origin_no_cache`
+
+- GoToSocial `/assets` 返回 `Cache-Control: no-cache` + ETag。
+- 默认必须每次验证；只有规则显式设置 `ignore_origin_no_cache: true` 时才允许用 TTL 直接命中。
+- 仅建议用于公开静态资源，并设置短 TTL。
+
+### D25 S3 302
+
+- `/fileserver` 的 S3 模式返回 302 + `private` + 预签名 URL。
+- 第一版状态码白名单不含 302，且 `private` 禁止共享缓存，因此一律旁路。
+- 要支持 S3 内容缓存，需要后续设计“重定向代理”，不在第一版范围。
+
+### D29 核心定位
+
+- 项目是静态文件/指定目录缓存，参考 nginx、Varnish、ATS、Souin、Trickster 等实现，但不追求 nginx 兼容；具体设计以 cloudflared 的 RoundTripper、ingress、配置和生命周期为准。
+- 默认只缓存显式配置的目录/路径；未匹配规则一律旁路。
+- HTML、JSON、API、登录/管理后台默认不缓存。
+- 无 Validator 的 SHA-256 探测是可选扩展，默认关闭。
+- 完整对照见 `static-cache.md`。
+
+### D30 Range 规划
+
+- 第一版：Range/If-Range 请求旁路，206 不存储。
+- 第二版：缓存完整 200 对象后，从缓存对象提供单段/多段 Range，并校验 If-Range。
+- 原因：Range 服务涉及边界、IF-Range、压缩和分片正确性，第一版先保证不返回错误内容。
+
+### D31 与 ingress 的结合方式
+
+- 缓存规则独立于 ingress，但复用同一套 host/path 匹配语义和 origin 解析。
+- 不把 `cache` 字段放进可被 Cloudflare 远程配置覆盖的 ingress 规则，因为缓存策略属于本地安全/容量策略。
+- 探测执行时通过 `Orchestrator.ResolveHTTPOrigin(host, path)` 取当前 origin。
+- 第一版不实现 `ingress[].cache` 便捷写法；如果未来增加，它只作为本地配置糖，最终编译成同一套 `cache.rules`。
+
+### D32 配置规模
+
+- 1～3 个目录/站点：环境变量简单模式。
+- 4～10 个站点：可用 `TUNNEL_CACHE_RULES`，注意转义。
+- 10+ 个站点或每站点多条规则：用 `TUNNEL_CACHE_RULES_FILE` 或 `CLOUDFLARED_CACHE_CONFIG` 挂载文件。
+- 内联 JSON 硬上限 64 KiB，8 KiB 警告；配置文件 4 MiB；规则数 1000；单规则 8 KiB。
+- 原因：Linux 单个环境变量约 128 KiB、总量约 2 MiB，容量不是主要问题；可维护性、转义、环境可见性和更新方式才是。
+- 第一版修改文件后需要重启，不做缓存配置热加载。
+
+### D33 规则顺序
+
+- 采用第一条匹配生效；未匹配默认 BYPASS。
+- 不照搬 Cloudflare 的“可叠加、最后匹配胜出”，因为它会让最终生效值难以审计，安全旁路也可能被后续规则覆盖。
+- 与 CloudFront 的 behavior 顺序、nginx 的“更具体优先”心智更接近。
+- 如果未来确实需要叠加，可增加显式 `continue`，但不作为第一版。
+
+### D34 TTL 模式
+
+- 第一版支持 `respect_origin`（默认）和 `override_origin`。
+- 后续可选 `clamp`（min/default/max，参考 CloudFront）和 `status_ttl`（参考 Cloudflare）。
+- 不照搬 CloudFront 的“min TTL > 0 可以覆盖 private/no-store”；本项目永远不覆盖 `private`/`no-store`。
+- `no-cache` 只有显式 `ignore_origin_no_cache` 才可覆盖。
+
+### D35 Cache key 自定义
+
+- 第一版：host + path + query + Vary + 隐式 Accept-Encoding。
+- 后续可选：query `ignore/allowlist/except`、额外 header 白名单、cookie 白名单、sort query。
+- 任何放宽都必须显式配置，并记录高基数和缓存欺骗风险。
+
+### D36 在线规则配置
+
+- 不做 Cloudflare 风格的云端控制台，也不接受远程配置下发。
+- 第一版：环境变量/文件 + 重启。
+- 可选 v1.1：`GET /cache/rules`、`POST /cache/rules/validate`、`POST /cache/reload`，只读取本地挂载文件并原子切换，默认关闭。
+- 可选 v2：带 token 的规则 CRUD API、版本号和审计日志。
+
+### D37 上游接入方式（Superseded）
+
+> 已被 D40 取代：仓库不保留上游代码，改为 CI/发布时按 tag + commit 拉取并组装。以下为历史记录。
+
+- 采用 Fork + 小补丁白名单。
+- 需要改的上游文件约 5 个，实际 diff 预计 40-80 行；`cache/` 放在 Fork 模块内。
+- 上游同步用 merge/rebase；CI 用 `git diff --name-only upstream/<tag>...HEAD` 检查白名单。
+- 不使用 `-overlay` 全文件副本：5 个文件约 1723 行，副本重复、漂移、包发现/工具链/调试/构建复杂度都更高。
+- 如果要求上游目录完全只读：用 `git worktree` + 同一组小补丁（patch 文件可放工作区根 `patches/`），仍然是补丁流程。
+- 详细对比见 `file-size-gate.md` 第 6 节和 `upstream-maintenance.md`。
+
+### D38 单文件规模门禁
+
+- 源码 `.go`/`.sh`：>400 行警告，>800 行失败。
+- 测试 `_test.go`：>600 行警告，>1200 行失败。
+- 排除 `.build/`、`.git/` 和生成文件；`cache/`、`scripts/`、`.github/` 是自有代码，必须受检。
+- 文件前 3 行 `filesize:allow <理由>` 可例外，但必须登记。
+- 门禁只解决文件过大，不替代架构审查、测试和资源测量。
+
+### D39 发布形态（Superseded）
+
+> 已被 D41 取代：仓库改为独立组装仓库，不再是 Fork。以下为历史记录。
+
+- 发布仓库就是 cloudflared Fork 本身，`cache/` 位于仓库根（`github.com/cloudflare/cloudflared/cache`）；本地布局 `upstream-cloudflared/` 对应这个仓库。
+- 发布产物发布到 **GitHub Releases**：多架构二进制、`SHA256SUMS`、SBOM；发布说明含上游版本、缓存 schema 版本、配置变更、已知限制、回滚方式。
+- 容器镜像可选：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时（CA、非 root、ENTRYPOINT）。
+- 不使用 submodule/umbrella 仓库，保证一次 checkout 即可复现构建与发布。
+- 版本命名：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
+
+### D40 上游组装模型
+
+- 本仓库**不保存上游代码**，只保存 `cache/`、`patches/`、`scripts/`、`.github/`、`docs/`、`upstream.lock`。
+- CI/发布时按 `upstream.lock` 的 tag + commit 拉取上游到 `.build/`（git 忽略），复制 `cache/` 到模块内，应用 `patches/*.patch`。
+- 组装后校验 commit、白名单 diff、构建/测试；失败则停止并生成兼容性报告，不自动合并。
+- 补丁应用失败是主要维护成本；补丁保持最少（5 个文件，40-80 行 diff），只做接入。
+- 本地开发用 `scripts/assemble.sh <tag>` 生成组装目录；`cache/` 修改后重新组装即可测试。
+
+### D41 发布形态
+
+- 发布仓库是本项目的**独立组装仓库**（非 Fork），其中不含上游代码。
+- 产物发布到 **GitHub Releases**：多架构二进制、`SHA256SUMS`、SBOM。
+- 容器镜像可选：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时。
+- 版本命名：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
+
+## 3. 已确认的决策（2026-12-05）
+
+以下 6 项由用户于 2026-12-05 确认“全部按推荐”，状态改为 Accepted；实现必须按“推荐”列执行。
+
+| 编号 | 决策 | 状态 |
+| --- | --- | --- |
+| D8 | SLA：预算允许时尽力覆盖，暴露 `probe_sla_at_risk`，不承诺绝对时限 | Accepted |
+| D9 | 404/410 连续 2 次、间隔 ≥1m 才失效 | Accepted |
+| D10 | 301/308 第一版不缓存 | Accepted |
+| D20 | `/fileserver` 默认关闭；显式 opt-in 才匿名只读缓存 | Accepted |
+| D21 | `Cloudflare-CDN-Cache-Control` 注入默认关闭 | Accepted |
+| D24 | 覆盖 `/assets` 的 `no-cache` 默认关闭，只做 304 验证 | Accepted |
+
+以下仍为 Proposed，属后续版本增强，不影响 v1 默认行为：
+
+| 编号 | 决策 | 状态 |
+| --- | --- | --- |
+| D34 | TTL clamp / status TTL | Proposed（v2） |
+| D35 | cache key 自定义 query/header/cookie 白名单 | Proposed（v2） |
+| D36 | 本地 Admin 规则查看/校验/reload | Proposed（可选 v1.1） |
+
+## 4. 决策变更流程
+
+1. 新增/修改决策时，先在本文档添加记录，状态写 `Proposed`。
+2. 说明影响的文件、测试和兼容性。
+3. 经维护者确认后改为 `Accepted`。
+4. 同步更新 `requirements.md`、`config-reference.md` 和相关测试。
+5. 不得在代码注释或提交信息里引入未记录的决策。

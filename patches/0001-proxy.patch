@@ -1,0 +1,49 @@
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+index e5d7fc6..c80a815 100644
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -17,6 +17,7 @@ import (
+ 	cfdflow "github.com/cloudflare/cloudflared/flow"
+ 	"github.com/cloudflare/cloudflared/management"
+ 
++	"github.com/cloudflare/cloudflared/cache"
+ 	"github.com/cloudflare/cloudflared/carrier"
+ 	"github.com/cloudflare/cloudflared/cfio"
+ 	"github.com/cloudflare/cloudflared/connection"
+@@ -39,6 +40,7 @@ type Proxy struct {
+ 	tags         []pogs.Tag
+ 	flowLimiter  cfdflow.Limiter
+ 	log          *zerolog.Logger
++	cacheEngine  *cache.Engine
+ }
+ 
+ // NewOriginProxy returns a new instance of the Proxy struct.
+@@ -60,6 +62,19 @@ func NewOriginProxy(
+ 	return proxy
+ }
+ 
++// SetCache injects the process-scoped cache engine. A nil engine keeps the
++// original passthrough behavior.
++func (p *Proxy) SetCache(engine *cache.Engine) {
++	p.cacheEngine = engine
++}
++
++func (p *Proxy) roundTrip(origin ingress.HTTPOriginProxy, req *http.Request) (*http.Response, error) {
++	if p.cacheEngine == nil {
++		return origin.RoundTrip(req)
++	}
++	return p.cacheEngine.RoundTrip(req, origin)
++}
++
+ func (p *Proxy) applyIngressMiddleware(rule *ingress.Rule, r *http.Request, w connection.ResponseWriter) (error, bool) {
+ 	for _, handler := range rule.Handlers {
+ 		result, err := handler.Handle(r.Context(), r)
+@@ -218,7 +233,7 @@ func (p *Proxy) proxyHTTPRequest(
+ 	}
+ 
+ 	_, ttfbSpan := tr.Tracer().Start(tr.Context(), "ttfb_origin")
+-	resp, err := httpService.RoundTrip(roundTripReq)
++	resp, err := p.roundTrip(httpService, roundTripReq)
+ 	if err != nil {
+ 		tracing.EndWithErrorStatus(ttfbSpan, err)
+ 		if err := roundTripReq.Context().Err(); err != nil {

@@ -1,0 +1,20 @@
+diff --git a/orchestration/config.go b/orchestration/config.go
+index b87b69a..b6227b7 100644
+--- a/orchestration/config.go
++++ b/orchestration/config.go
+@@ -3,6 +3,7 @@ package orchestration
+ import (
+ 	"encoding/json"
+ 
++	"github.com/cloudflare/cloudflared/cache"
+ 	"github.com/cloudflare/cloudflared/config"
+ 	"github.com/cloudflare/cloudflared/ingress"
+ )
+@@ -22,6 +23,7 @@ type Config struct {
+ 	Ingress             *ingress.Ingress
+ 	WarpRouting         ingress.WarpRoutingConfig
+ 	OriginDialerService *ingress.OriginDialerService
++	Cache               *cache.Engine
+ 
+ 	// Extra settings used to configure this instance but that are not eligible for remotely management
+ 	// ie. (--protocol, --loglevel, ...)

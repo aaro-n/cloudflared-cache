@@ -1,0 +1,417 @@
+# 架构设计
+
+> 需求见 `requirements.md`；决策见 `decisions.md`；配置见 `config-reference.md`。
+> 上游接入点基于 `phase0-recon.md` 的实测结果（cloudflared 2026.3.0）。
+
+## 1. 设计约束
+
+- 单进程：缓存内嵌在组装后的 cloudflared 二进制中，不增加旁路容器。
+- 默认关闭：`cache.enabled=false` 时，请求路径与上游完全一致。
+- 只在 HTTP 源站 `RoundTrip` 层工作：不碰 Tunnel、QUIC、TCP、WebSocket 管道。
+- 缓存引擎不依赖 cloudflared 内部包：便于独立测试和上游跟踪。
+- 资源有界：Body 落磁盘，索引受预算限制，后台任务有并发/速率/带宽/队列上限。
+
+## 2. 进程与部署模型
+
+```text
+Cloudflare Edge
+      |
+      v
+cloudflared-cache（单个二进制/容器）
+  ├── 原有 Tunnel / QUIC / HTTP2 / TCP / WebSocket 逻辑
+  ├── 原有 ingress 路由
+  ├── 新增 cache.Engine（进程级单例）
+  └── 可选 admin listener（默认关闭）
+      |
+      v
+GoToSocial / 其他 Docker 应用
+```
+
+- 缓存引擎生命周期由 `cmd/cloudflared/tunnel` 创建和启动，随进程上下文关闭。
+- 配置热更新只重建 `httpService`、`transport` 和 `Proxy`，不重建引擎。
+
+缓存引擎是本仓库的自有包，位于仓库根 `cache/`；组装时复制进上游模块，成为 `github.com/cloudflare/cloudflared/cache`（D40）。
+
+```text
+cache/
+  engine.go        // RoundTrip 入口、HIT/MISS 分派
+  config.go        // 配置结构、默认值、校验、ByteSize/Duration
+  key.go           // 基础键、变体键、规范化
+  policy.go        // 请求/响应准入、规则匹配
+  freshness.go     // Cache-Control、Age、Fresh/Stale
+  vary.go          // Vary 解析与变体
+  store.go         // Body/Metadata 读写、原子提交
+  index.go         // 分片内存索引、LRU
+  recover.go       // 启动恢复、孤儿清理
+  lease.go         // 引用计数/租约
+  flight.go        // MISS singleflight
+  tee.go           // 边转发边落盘
+  revalidate.go    // 条件请求、304 合并
+  stale.go         // Grace/Keep/stale-on-error
+  refresh.go       // 后台刷新
+  probe.go         // 可选未来增强：GET+SHA-256 主动探测（v1 deferred）
+  scheduler.go     // 可选未来增强：EDF、限速、退避（v1 deferred）
+  admin.go         // PURGE/BAN/status
+  metrics.go       // Prometheus
+  log.go           // 结构化日志
+```
+
+依赖规则：
+
+> `probe.go` 和 `scheduler.go` 描述未来可选的 PROBE 增强；PROBE Deferred from v1，v1 不启动周期性探测调度器。
+
+- `cache/` 可以依赖：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`（配置解析）。
+- `cache/` 不得依赖：`proxy`、`ingress`、`connection`、`orchestration`、`config`。
+- `config/configuration.go` 增加 `Cache *cache.Config` 字段，形成 `config -> cache` 的单向依赖。
+- 接入代码只允许出现在 `patches/` 对应的白名单文件，见 `upstream-maintenance.md`。
+
+### 2.1 依赖白名单与候选评估
+
+| 依赖/方案 | 状态 | 用途与约束 |
+| --- | --- | --- |
+| Go 标准库（`net/http`、`io`、`os`、`filepath`、`container/heap`、`crypto/sha256`、`sync` 等） | 允许 | HTTP、文件存储、哈希、堆、同步等基础能力优先使用标准库 |
+| `github.com/rs/zerolog` | 允许 | 沿用 cloudflared 现有结构化日志，不改为另一套日志体系 |
+| `github.com/prometheus/client_golang` | 允许 | 沿用现有指标依赖，保持低基数标签 |
+| `gopkg.in/yaml.v3` | 允许 | 仅用于已规划的本地 YAML 配置；具体版本须随上游模块核实 |
+| `golang.org/x/sync`（`singleflight`/`semaphore`/`errgroup`） | 候选，未纳入 cache 直接依赖白名单 | Phase 0 发现上游模块已有该依赖，但 `cache/` 直接 import 仍需维护者确认并更新本白名单；PROBE 专用并发工具在 PROBE Deferred from v1 期间不引入 |
+| `golang.org/x/time/rate` | 未批准 | 当前锁定上游模块未包含；不得仅为限速直接新增依赖。若未来确有必要，先提交 ADR；否则使用受限的内部实现或标准库同步原语 |
+| Souin | 源码研究候选，不作为当前依赖 | 可研究 HTTP 语义/存储接口；不得假设其代理产品可直接抽成共享缓存库，须先核验 API、许可证、依赖树和代理缓存语义 |
+| `bartventer/httpcache` | 不直接用于共享代理缓存 | 其定位是 private/client-side RoundTripper cache；可参考接口/测试，不得未经共享缓存安全审查直接复用 |
+| bbolt、Badger、Pebble、NutsDB、Redis | 当前禁止 | 与 D4 的标准库文件存储决策冲突；变更前必须提出并获批新 ADR |
+| `log/slog` | 不替换现有 logger | 虽为标准库，但本项目沿用 cloudflared 的 `zerolog`；迁移需另行评估，不在缓存任务内顺手替换 |
+
+新增第三方依赖或扩大 `cache/` 直接依赖白名单前，必须说明：具体调用点、是否已在锁定上游模块中、许可证、维护状态、传递依赖、Go 版本、构建体积/资源影响、共享代理缓存语义、安全性、替代方案和测试计划。仅“上游 go.mod 已有”不自动等于 `cache/` 可直接依赖。
+
+PROBE 专用依赖在 PROBE Deferred from v1 期间不进入 v1 依赖集合。
+
+## 4. 请求路径与引擎接口
+
+```go
+type Origin interface {
+    RoundTrip(*http.Request) (*http.Response, error)
+}
+
+func (e *Engine) RoundTrip(req *http.Request, origin Origin) (*http.Response, error)
+```
+
+接入点：
+
+```go
+// proxy/proxy.go, proxyHTTPRequest
+resp, err := p.roundTrip(httpService, roundTripReq)
+
+func (p *Proxy) roundTrip(origin ingress.HTTPOriginProxy, req *http.Request) (*http.Response, error) {
+    if p.cache == nil {
+        return origin.RoundTrip(req)
+    }
+    return p.cache.RoundTrip(req, origin)
+}
+```
+
+为什么在这里：
+
+- WebSocket 头已设置，Upgrade 判断可靠；
+- `origin` 是未包裹的 `httpService`，刷新任务直接调用它；未来 PROBE 获批实现时也必须绕过缓存调用该 origin；
+- 不改变 `ingress` 的 URL 改写逻辑；
+- 关闭缓存就是一次 nil 判断，行为完全不变。
+
+### 4.1 内部接口
+
+```go
+type Origin interface {
+    RoundTrip(*http.Request) (*http.Response, error)
+}
+
+type Store interface {
+    Open(ctx context.Context, key ObjectKey, gen uint64) (io.ReadCloser, error)
+    Put(ctx context.Context, key ObjectKey, gen uint64, src io.Reader, limit int64) (StoredBody, error)
+    Delete(ctx context.Context, key ObjectKey) error
+}
+
+type Policy interface {
+    EligibleRequest(*http.Request) Decision
+    EligibleResponse(*http.Request, *http.Response) Decision
+    Freshness(*http.Request, *http.Response, time.Time) Freshness
+}
+
+type Scheduler interface {
+    Schedule(key ObjectKey, deadline time.Time, generation uint64)
+    Start(ctx context.Context)
+    Stop(ctx context.Context) error
+}
+```
+
+约束：
+
+- 所有 I/O 接受 `context.Context`。
+- 返回的 Body 必须有明确的关闭责任。
+- 存储接口不向 HTTP 层暴露本地路径。
+- 适配层不持有 cloudflared 的 Tunnel 私有状态。
+
+### 4.2 错误分类
+
+| 错误 | 含义 | HTTP 行为 |
+| --- | --- | --- |
+| `ErrBypass` | 策略拒绝缓存 | 直接回源 |
+| `ErrMiss` | 未命中 | 回源 |
+| `ErrStorageUnavailable` | 磁盘/索引不可用 | 回源，记录错误，读路径不受影响 |
+| `ErrCorruptObject` | 元数据或 Body 损坏 | 删除/隔离对象，回源 |
+| `ErrOrigin` | 源站错误 | 按 stale 策略或透传 |
+| `ErrLeaseLost` | generation/lease 失效 | 放弃提交，不覆盖新结果 |
+| `ErrTooLarge` | 超过对象/探测上限 | 旁路或中止探测 |
+| `ErrQueueFull` | 后台队列满 | 延后/丢弃低优先级任务，用户请求仍回源 |
+| `ErrUnauthorized` | 管理接口认证失败 | 401/403 |
+
+原则：缓存层错误默认 fail-open（旁路），不得因为缓存内部错误阻断正常代理。
+
+## 5. 缓存键
+
+```text
+baseKey = SHA-256(
+  "v1\n" +
+  lowercase(hostWithoutPort) + "\n" +
+  normalizedPort + "\n" +
+  effectiveScheme + "\n" +
+  escapedPath + "\n" +
+  rawQuery
+)
+```
+
+- `host`：`req.Host`，去掉端口；IPv6 用 `net.SplitHostPort`。
+- 默认端口归一化：80/http、443/https；其他端口保留。
+- scheme：`X-Forwarded-Proto` > `req.URL.Scheme` > `https`（限制写入运维文档）。
+- path：`req.URL.EscapedPath()`，空则 `/`；不做 `..` 归并。
+- query：原样参与，不排序、不删除、不解析。
+- 诊断只保存 `query_hash`，不保存 query 值。
+
+### 5.1 变体
+
+- 解析响应 `Vary`，头名小写。
+- `Vary: *` → 不缓存。
+- 变体值：按头名排序，每个 `name=normalizedValues`，缺失用空标记。
+- 隐式加入 `Accept-Encoding`（规范化：小写、去空格、按 token 排序）。
+- 变体头总大小超过 8 KiB → 不缓存。
+
+最终对象键：`baseKey || variantHash`。
+
+## 6. 准入与规则
+
+### 6.1 请求
+
+任一条不满足即 BYPASS：
+
+- 缓存总开关开启；
+- 方法 GET/HEAD；
+- 无 Upgrade / Connection: upgrade；
+- 无 Range / If-Range；
+- 默认无 Authorization / Cookie / Signature；
+- 匹配规则且规则 enabled；
+- 请求头大小在限制内。
+
+### 6.2 响应
+
+必须同时满足：
+
+- 状态码 200/203/204；
+- 无 Set-Cookie；
+- Cache-Control 不含 no-store/private；
+- Vary 不含 `*`；
+- ContentLength >= 0 且 <= max_object_size（204 例外）；
+- 无 Trailer；
+- Content-Type 不是 `text/event-stream`；
+- 不是 206；
+- 请求不是 HEAD（HEAD 只读）。
+
+### 6.3 静态文件 / 目录语义
+
+- 主匹配维度是 `hosts` + `path_prefixes` / `paths`；未匹配默认 BYPASS。
+- 可选 `extensions` 只作为附加过滤，不能单独决定缓存，避免 `/account/private.css` 这类缓存欺骗。
+- 只缓存完整、已知长度的响应；SSE、chunked、未知长度、超出 `max_object_size` 一律旁路。
+- Range/206 第一版旁路；v2 从已缓存的完整对象提供 Range。
+- `X-Cache` 状态命名参考 nginx：HIT/MISS/BYPASS/EXPIRED/STALE/UPDATING/REVALIDATED，默认关闭。
+- 与静态缓存模型的完整说明见 `static-cache.md`。
+- 规则顺序、TTL 模式、cache key 与 Cloudflare/CloudFront 的对比见 `rule-model.md`。
+
+## 7. 新鲜度与 Age
+
+优先级：
+
+```text
+s-maxage > max-age > (Expires - Date) > 规则 TTL 回退
+```
+
+- 规则 TTL 只在没有显式新鲜度时使用。
+- `no-cache` 允许存储，但每次复用前验证。
+- `must-revalidate`/`proxy-revalidate` 过期后不得 stale。
+- `immutable` 在新鲜期内不触发验证。
+
+Age（RFC 9111）：
+
+```text
+apparent_age          = max(0, response_time - Date)
+response_delay        = response_time - request_time
+corrected_age_value   = Age + response_delay
+corrected_initial_age = max(apparent_age, corrected_age_value)
+resident_time         = now - response_time
+current_age           = corrected_initial_age + resident_time
+```
+
+返回缓存响应时重算 `Age`，不复用存储值。
+
+## 8. 存储
+
+### 8.1 布局
+
+```text
+<root>/v1/
+  bodies/<key[0:2]>/<key[2:4]>/<key>/<generation>.body
+  meta/<key[0:2]>/<key[2:4]>/<key>.json
+  tmp/<random>.body
+  tmp/<random>.meta
+  trash/<random>
+```
+
+- 每个 generation 独立 Body 文件，便于并发读取和原子替换。
+- 不做跨 key 内容去重，换取更简单的引用语义。
+- 元数据 JSON 含 schema、键组件、状态、头、时间、validator、generation；PROBE 时间/失败字段仅在未来增强实现时加入。
+
+### 8.2 原子提交
+
+1. 写 Body 临时文件，流式计算大小/SHA-256；
+2. 超过 max_object_size → 中止；
+3. 按 durability 配置 fsync；
+4. rename Body 到最终路径；
+5. 写元数据临时文件并 fsync；
+6. rename 元数据；
+7. 更新索引；
+8. 删除旧 generation Body（引用归零后）。
+
+崩溃语义：
+
+- Body 已提交、元数据未提交 → 启动清理孤儿 Body。
+- 元数据存在、Body 缺失/大小不符 → 删除元数据。
+- schema 不兼容 → 隔离/清理，不崩溃。
+- 临时文件永不视为有效对象。
+
+### 8.3 索引、租约、淘汰
+
+- 64 片 map，键为 `key || variantHash`。
+- 每项记录大小、最后访问、过期、generation、引用计数。
+- 打开 Body 增加租约，Close 释放。
+- 淘汰：先清失效/超 Keep，再 LRU；先移出索引，引用归零后 rename 到 trash 再删除。
+- 磁盘剩余低于阈值 → 停止写入，读取不受影响。
+
+## 9. MISS singleflight
+
+```text
+leader:
+  register flight(key, generation)
+  origin.RoundTrip
+  return tee Body
+  on EOF + valid -> commit -> close(done)
+  on error/abort -> close(done, failed)
+
+waiter:
+  select done -> open committed object
+  select ctx.Done -> cancel
+```
+
+- 只有通过请求准入的 key 才进入 flight。
+- 等待者上限默认 32；超过后直接回源或返回 503。
+- leader 响应不可缓存时，等待者各自回源；不共享身份相关结果。
+- 同一对象最多一个 refresh；未来纳入 PROBE 时，同样对 probe 使用 lease 去重与超时释放。
+
+## 10. 再验证
+
+- ETag → `If-None-Match`；否则 Last-Modified → `If-Modified-Since`。
+- 304：保留旧 Body，按 RFC 合并允许更新的头，刷新新鲜度。
+- 200：完整接收，重新判断可缓存性，原子替换。
+- 404/410：按确认规则失效；确认前不删除。
+- 5xx/超时/连接错误：保留旧对象，退避；不得当作内容变化。
+
+## 11. Grace、Keep、stale-on-error
+
+- Grace：过期后允许返回 stale 的窗口；不延长新鲜度。
+- Keep：过期后保留对象用于验证；不代表可返回。
+- stale-on-error 仅用于连接错误、超时、502/503/504；500 可配置；401/403/404/410 永不 stale。
+- stale 年龄受 `max_stale` 限制。
+- 源站错误响应不得写成正常对象。
+
+## 12. 无 Validator 主动探测（可选未来增强，Deferred from v1）
+
+> v1 不实现周期性主动探测、EDF 调度或 15--60 分钟变化发现目标。无 Validator 对象在 TTL 过期后由正常请求重新回源；这不能提前发现新鲜期内的同长度内容变化。
+
+- 只用 GET 流式读取 + SHA-256；不依赖 HEAD。
+- 下载受 `max_download_bytes` 限制；超限中止，不提交部分结果。
+- 相同：更新 `last_probe_at`/`next_probe_at`，不重写 Body。
+- 不同：以 Generation CAS 提交新 Body。
+- 404/410：确认后失效。
+- 5xx/超时/DNS/连接失败：保留旧对象，增加失败计数并退避。
+
+### 12.1 EDF 调度
+
+- 最小堆按 `next_probe_at`；同 deadline 用 key 哈希打散。
+- 启动扫描元数据重建堆。
+- 全局并发信号量 + 速率令牌桶 + 字节令牌桶。
+- 队列有上限；满时延后，由扫描器重新发现。
+- 预算：`required_rate = eligible / max_interval`；不足则置 `probe_sla_at_risk=1` 并告警。
+
+### 12.2 Generation CAS
+
+- 任务启动记录 g；提交前校验当前 generation 与 lease。
+- 成功提交 g+1。
+- PURGE/刷新/新请求使旧 lease 失效。
+- 延迟旧探测不得覆盖新结果。
+
+## 13. 配置热更新
+
+- 远程配置更新会重建 `httpService`、`transport`、`Proxy`。
+- 引擎不持有旧 origin。
+- 若未来实现 PROBE，执行时通过 `Orchestrator.ResolveHTTPOrigin(host, path)` 获取当前 origin（T9 deferred，v1 不接线）。
+- 缓存配置只来自本地，不接受远程下发。
+
+## 14. 管理、指标、日志
+
+- Admin 默认关闭；loopback + token；端点见 `operations.md`。
+- 指标仅在启用时注册；标签低基数；禁止 URL/用户 ID/token。
+- 日志字段固定；不记录 Body、Cookie、Authorization、完整 query。
+- `X-Cache` 默认关闭。
+
+## 15. 关闭与恢复
+
+- `Start(ctx)`：恢复索引 → 按已纳入版本的功能启动必要后台任务 → 启动 admin。周期性 PROBE scheduler 属于 Deferred from v1；不得在 v1 默认启动。
+- `ctx.Done()`：停止新任务 → 有界等待写入（默认 5s）→ 清理临时文件 → 关闭 admin。
+- 初始化失败：禁用缓存，记录错误，Tunnel 继续。
+- 重启：过期对象恢复为 stale，不直接标 Fresh。
+
+## 16. 上游补丁边界
+
+允许修改（通过 `patches/`，组装时应用）：
+
+- `cache/**`（自有，直接复制进模块）
+- `proxy/proxy.go`（一个字段 + 一个调用点）
+- `config/configuration.go`（一个字段）
+- `orchestration/config.go`、`orchestrator.go`（engine 传递 + resolver）
+- `cmd/cloudflared/tunnel/*`（创建/启动/关闭）
+
+不允许修改：
+
+- `connection/**`
+- `ingress/**`
+- `cfio/**`、`stream/**`、`websocket/**`
+- Tunnel/QUIC/TLS 核心
+
+详见 `upstream-maintenance.md`。
+
+## 17. 主要失败模式
+
+| 失败 | 行为 |
+| --- | --- |
+| origin 超时/连接错误 | 按 stale 策略；否则透传错误 |
+| 响应不可缓存 | 原样透传，不写盘 |
+| 磁盘满 | 停止写入，读取继续；旧对象不损坏 |
+| 元数据损坏 | 隔离/删除该对象，不崩溃 |
+| 客户端断开 | tee 中止，不提交 |
+| 探测超时（PROBE 未来增强） | lease 释放，退避，不删除旧对象 |
+| 配置热更新 | 新请求用新 origin；若未来启用 PROBE，探测通过 resolver 取当前 origin |
+| 进程崩溃 | 启动清理临时文件/孤儿 Body，不命中半成品 |
