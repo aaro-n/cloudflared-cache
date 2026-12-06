@@ -47,7 +47,7 @@
 | D39 | 发布形态：发布仓库为 cloudflared Fork 本身（`cache/` 在仓库根）；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 自编译二进制 | Superseded by D41 |
 | D40 | 仓库不保留上游代码；CI/发布时按 tag + commit 拉取上游，复制 `cache/`，应用 `patches/` 组装 | Accepted |
 | D41 | 发布形态：独立组装仓库 + GitHub Releases + 官方镜像固定 digest + COPY 二进制 | Accepted |
-| D42 | 缓存层与上游 Transport 的 Accept-Encoding 有效语义 | Proposed（T2/T3 前置门槛） |
+| D42 | 缓存层与上游 Transport 的 Accept-Encoding 有效语义 | Proposed（分 D42a 事实调查与 D42b 契约决策；T2/T3 前置门槛） |
 | D43 | 配置来源优先级的合并粒度 | Proposed（T1 接线前置门槛） |
 | D44 | v1 规则匹配仅限请求阶段属性；响应头规则匹配条件延期至 v2，响应侧安全检查由响应准入独立负责 | Accepted（2026-12-06） |
 
@@ -206,7 +206,7 @@
 
 ### D34 TTL 模式（Proposed，后续增强）
 
-- **v1 不实现 `ttl_mode` 字段**；规则 TTL 只在源站无显式新鲜度时作回退（D11），无 override/clamp 语义。
+- **v1 不实现 `ttl_mode` 字段**；规则 TTL 只在源站无显式新鲜度时作回退（D11），无 override/clamp 语义。随 T15（规则模型增强）评估，不阻塞 v1。
 - 后续增强（实现前需先确认本决策为 Accepted）：`respect_origin`（默认，等价 v1 行为）、`override_origin`、`clamp`（min/default/max，参考 CloudFront）和 `status_ttl`（参考 Cloudflare）。
 - 不照搬 CloudFront 的“min TTL > 0 可以覆盖 private/no-store”；本项目永远不覆盖 `private`/`no-store`。
 - `no-cache` 只有显式 `ignore_origin_no_cache` 才可覆盖。
@@ -216,6 +216,7 @@
 - 第一版：host + path + query + Vary + 隐式 Accept-Encoding。
 - 后续可选：query `ignore/allowlist/except`、额外 header 白名单、cookie 白名单、sort query。
 - 任何放宽都必须显式配置，并记录高基数和缓存欺骗风险。
+- 实现前必须单独做安全评审：自定义 key 直接影响共享缓存隔离与缓存欺骗面，不得为灵活性提前加入 v1。
 
 ### D36 在线规则配置
 
@@ -223,6 +224,7 @@
 - 第一版：环境变量/文件 + 重启。
 - 可选 v1.1：`GET /cache/rules`、`POST /cache/rules/validate`、`POST /cache/reload`，只读取本地挂载文件并原子切换，默认关闭。
 - 可选 v2：带 token 的规则 CRUD API、版本号和审计日志。
+- 实现前必须单独做管理面安全评审：API 暴露面、认证、原子切换与回滚。
 
 ### D37 上游接入方式（Superseded）
 
@@ -268,26 +270,50 @@
 - 容器镜像可选：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时。
 - 版本命名：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
 
-### D42 Accept-Encoding 与上游 Transport（Proposed）
+### D42 Accept-Encoding 与上游 Transport（Proposed，分 D42a/D42b 两阶段）
 
-状态：**Proposed；T2/T3 运行时实现前置门槛，未确认前不得把客户端请求头直接当作源站线上有效值。**
+状态：**Proposed；T2/T3 运行时实现前置门槛。分两阶段：D42a（Transport 事实调查）只采集证据，不实现任何 AE 相关缓存行为；D42b（缓存契约决策）依据实验结果定义可缓存子集、Key 与回放规则，经维护者确认后才可翻 Accepted。实验与契约完成前，不得把任何方案写成已生效的配置或运行时行为。**
 
-事实（cloudflared `2026.3.0`）：
+事实（cloudflared `2026.3.0` + Go `1.24.4` stdlib；2026-12-06 D42a 实测，数据与夹具见 `phase0-recon.md` §4.4）：
 
-- `ingress/origin_service.go` 构造 `http.Transport` 时未设置 `DisableCompression`；默认值为 `false`。
-- `httpService.RoundTrip` 将请求交给该 Transport。Go `net/http` 的默认行为是在请求没有 `Accept-Encoding` 时可能自动请求 gzip，并对 Transport 自行请求到的 gzip 响应透明解压；显式设置该头时不会按同一路径自动解压。
-- 缓存引擎位于 origin 调用前，看见的请求头可能不同于源站实际收到的头；响应 Body、`Content-Encoding` 和 `Content-Length` 也可能已被 Transport 变换。因此，仅把原始请求的 `Accept-Encoding` 加进 key 尚不足以证明 Vary 正确。
+- `ingress/origin_service.go` 的 `newHTTPTransport` 未设置 `DisableCompression`（默认 `false`）。
+- 请求缺失 `Accept-Encoding` 时，Transport 自动补 `gzip` 并对 gzip 响应透明解压：缓存层收到的响应被**删除 `Content-Encoding` 与 `Content-Length` 头**、`ContentLength=-1`、Body 为解压后明文（`resp.Uncompressed=true`）。
+- 显式空值 `Accept-Encoding: ""` 与缺失等价：源站线上值变为 `",gzip"`，同样透明解压；空值不构成“显式声明”。
+- 显式非空值（`gzip`、`identity`、`gzip;q=0`、`br, gzip`）不走自动解压分支：响应按线上表示原样交付，`Content-Encoding`/`Content-Length` 保留、`ContentLength` 为确切字节数——**包括源站违反协商**（`identity`/`gzip;q=0` 请求却返回 gzip）的情况，Body 原样是 gzip。
+- 因此缓存入口的原始请求头 ≠ 源站线上请求头；仅把原始头加进 key 不足以证明 Vary 正确。
 
-必须先以锁定上游真实 `newHTTPTransport` 和 `httptest.Server` 验证。按请求 AE 覆盖：缺失、显式空值、`gzip`、`identity`、`gzip;q=0`、`br, gzip`；按源站响应覆盖 gzip 与 identity，包括 `gzip` 请求返回 identity、`identity` 请求违反约定返回 gzip。捕获源站线上 Header map（不能只用 `Header.Get`，要区分键缺失与空值），检查 Transport 后 Body/headers/`ContentLength`。随后验证 MISS 和 HIT 回放给客户端的 Body、`Content-Encoding`、`Content-Length` 与客户端接受能力一致。
+表示边界（D42b 必须回答的契约输入）：
 
-M0 的优先建议是**方案 B（保留 Transport 默认行为 + 保守旁路）**：只缓存能证明源站请求表示、缓存对象和客户端回放一致的请求；缺少证据时旁路。这不等于按原始 Header 字符串猜测。维护者应基于测试确认允许缓存的 AE 子集后，才将它改为 Accepted。
+缓存链路存在三个不同的表示协商点，Key、存储与回放必须基于同一套明确语义：
+
+1. 客户端 → cloudflared 的请求表示协商（缓存入口看到的原始头）；
+2. Go Transport → 源站的实际请求表示协商（缺失/空值会被自动补 gzip）；
+3. Transport → 缓存层的响应表示（自动解压时 Body/`Content-Encoding`/`Content-Length` 已非源站原始表示）。
+
+不能假设：入口头相同 ⇒ 源站请求相同；源站响应头相同 ⇒ 缓存 Body 相同；缓存 Body 相同 ⇒ 可安全回放。特别是透明解压后，缓存层拿到的响应头与 Body 已不处于源站原始表示状态。
+
+存储表示问题（D42b 待决）：缓存是否只存储 Transport 最终交付的（可能已解压的）表示？若是，存储/回放时必须删除或重建 `Content-Encoding`、`Content-Length` 等表示相关响应头；若否，必须证明 Transport 自动解压不会破坏原始表示。命中判定不能仅由 Key 决定，还取决于存储表示、响应头与客户端协商能力（例：已存 gzip 表示、HIT 请求 `Accept-Encoding: identity` 是否可返回）。
+
+实验分两层，不得混成一个大测试（失败可归因）：
+
+- **第一层（D42a，已于 2026-12-06 完成）**：只验证锁定版本的真实 Transport——请求头实际变化、源站线上值、Body 是否解压、表示头的保留/删除、`ContentLength` 变化、gzip/identity/协议违规响应的实际结果。结果见 `phase0-recon.md` §4.4。
+- **第二层（D42b，待做）**：用第一层的真实行为验证缓存契约——MISS 存储的表示、Key 能否区分表示、HIT 回放给不同 AE 客户端的正确性、不兼容客户端的处理、不确定时旁路。
+
+M0 优先建议仍是**方案 B（保留 Transport 默认行为 + 保守旁路）**：只缓存能证明源站请求表示、缓存对象与客户端回放一致的请求；缺少证据时旁路。这不等于按原始 Header 字符串猜测。D42b 契约至少写明：
+
+- 哪些请求允许缓存、哪些必须旁路；
+- 缺失/空值/`identity` 等是否归入同一有效变体，Key 如何构造；
+- 存储的 Body 属于什么表示，是否/如何重建表示相关响应头；
+- HIT 如何构造响应头、如何校验客户端接受能力；
+- 源站违反内容协商时旁路、拒存还是报错；
+- 哪些不确定情况必须拒绝缓存。
 
 其他候选方案：
 
 - **方案 A：** 缓存边界显式控制有效 `Accept-Encoding`；必须证明不把编码后的响应发给不接受该编码的客户端，且不会不当改变源站语义。当前不建议直接把 `identity` 写成默认请求头。
 - **方案 C：** 禁用上游 Transport 自动压缩；这需要修改当前补丁白名单外的 `ingress/origin_service.go`，属于未来架构选项，必须先获准扩展补丁边界并做代理回归，不得作为 M0 的私自改动。
 
-在策略获批前，禁止声称“仅按客户端原始 Accept-Encoding 生成 variant 已解决压缩问题”，也不得未经测试修改请求头或上游 Transport。
+在 D42b 契约获批前，禁止未经测试修改请求头或上游 Transport。
 
 ### D43 配置来源合并粒度（Proposed）
 
@@ -297,6 +323,14 @@ M0 的优先建议是**方案 B（保留 Transport 默认行为 + 保守旁路�
 
 - **字段级覆盖**：高优先级来源只覆盖自己显式设置的字段，低优先级来源的其他字段保留；规则数组如何选择仍需明文规定，不能默认拼接。
 - **整对象替换**：某一高优先级配置来源存在时，整个 `cache.Config` 由该来源替换；若总开关等环境变量仍需覆盖，必须明确作为例外。
+
+建议实现方向（2026-12-06 维护者评审倾向，仍待最终确认，实现前不得生效）：
+
+- 选**字段级覆盖 + 规则列表整体替换**，但**不把最终运行时 `Config` 指针化**：运行时 `Config` 保持普通值字段；“是否显式设置”属于解析层状态，不污染运行时配置，也避免 Validate/业务代码全面解引用、默认值与显式零值混杂、后续加字段易漏合并逻辑等长期负担。
+- 引入独立的解析层结构（如 `ConfigLayer`），每个字段为 `{Set bool, Value T}` 形式。解析器输出 `ConfigLayer`；合并器按 CFG-006 优先级合并生成最终 `Config`；统一 `Validate()` 在合并后执行。具体机制（泛型、逐字段结构或 set 位图）实现前定，须先验证 yaml.v3/json 解码器能否可靠识别“字段出现/缺失/null/重复字段”。
+- 状态语义表：未设置（Set=false）→继承低优先级；显式 false/0/空串→覆盖为该值；显式空列表→清空规则；`rules: null`→报配置错误（不与空列表混同）。
+- 合并器不得承担解析职责：各来源独立解析、独立测试（来源解析、Set 状态、优先级、列表替换、最终 Validate 分层断言）。
+- 未决问题：CLI 只覆盖用户显式传入的 flag，还是 CLI 内置默认值也参与覆盖；`null`/空数组/空字符串/字段缺失是否统一语义表；ConfigLayer 与 Config 字段如何防长期漂移（建议反射同步测试或代码生成）。
 
 无论选哪种，都必须区分“未设置”“显式 false/零/空值”和“非法值”；尤其 `TUNNEL_CACHE_ENABLED=false` 覆盖低优先级 YAML `enabled: true` 已由 CFG-GATE-003 确认，D43 不得重新打开这项决定。规则来源之间仍遵守 CFG-004 的冲突规则，不得悄悄把两组规则拼接。规则数组是否整体替换或追加也须明确；追加会改变 D33 的第一条匹配结果，不得默认为 append。
 

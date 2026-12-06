@@ -57,6 +57,7 @@
 - v0.20.0（2026-12-06）：新增 D43 Proposed，明确 CFG-006 来源优先级尚未定义字段级/整对象合并和规则列表语义；将其列为 T1 启动配置接线前置门。
 - v0.21.0（2026-12-06）：文档-代码对齐：回填 `config-reference.md` 校验表（所有规则需 path、token 0600 强制、enabled 需规则、空 host listen、scheduler 枚举）与实际尺寸/时长解析语法；修正 D34 与 Proposed 状态矛盾的措辞；T1 补丁清单与组装目录示例改为“0002 预留未应用”；架构章节号消除跳号。代码侧新增 `probe.scheduler` 枚举校验（CFG-005）并从决策日志移除白名单外 `method` 字段（OBS-003）；新增 disabled 透传无日志回归锁。
 - v0.22.0（2026-12-06）：RULE-001 范围修正：v1 规则匹配仅限请求阶段属性，响应头规则匹配条件延期至 v2，新增 D44 并经维护者当日确认 Accepted；JSON 规则补齐 `request_headers` 解析（与 YAML 语义一致）；同步 requirements/testing/config-reference/implementation-plan/schedule。响应头安全准入不变，由响应准入（T3）独立执行。
+- v0.23.0（2026-12-06）：按维护者评审细化 D42/D43：D42 拆分为 D42a（Transport 事实调查，已于当日用真实 `newHTTPTransport` + `httptest` 完成并记录于 `phase0-recon.md` §4.4）与 D42b（缓存契约决策）；加入表示边界三协商点、存储表示/响应头重建问题与分层测试要求。D43 加入 ConfigLayer 方向（不指针化运行时 Config）与未决问题（CLI 覆盖范围、null/空值语义、字段同步防漂移）。D34–D36 补充延期与专项安全评审要求。
 - 待代码实现后回填：真实指标名、错误码、测试文件路径、性能实测数据。
 - 已确认：`decisions.md` 第 3 节的 6 项决策于 2026-12-05 按推荐改为 Accepted。
 - `file-size-gate.md` 已定稿：单文件门禁 Accepted；接入方式采用 patches + CI 组装（D40），`-overlay` 全文件副本方案已否决。
