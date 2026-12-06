@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ParseByteSize parses sizes such as "1024", "64MiB", "2GiB", "1.5GB".
@@ -141,3 +143,17 @@ func parseRatePeriod(s string) (time.Duration, error) {
 }
 
 func (r Rate) Zero() bool { return r.Count == 0 || r.Per == 0 }
+
+// UnmarshalYAML parses "2/min" style rates for config-layer decoding.
+func (r *Rate) UnmarshalYAML(node *yaml.Node) error {
+	var s string
+	if err := node.Decode(&s); err != nil {
+		return err
+	}
+	v, err := ParseRate(s)
+	if err != nil {
+		return err
+	}
+	*r = v
+	return nil
+}

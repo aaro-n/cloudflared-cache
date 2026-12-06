@@ -181,12 +181,12 @@ type failFS struct {
 | D43-GATE-001 | 各来源单独经过 `prepareTunnelConfig` 启动门控 | 应请求加载的来源会加载；非法配置 fail-fast；不只测试 `Requested` helper | 可先写；最终合并结果除已 Accepted 项外待定 |
 | CFG-GATE-003 | YAML `enabled: true` + 显式 `TUNNEL_CACHE_ENABLED=false` | 最终总开关为 false | 已 Accepted，不属于 D43 可重新选择的事项 |
 | D43-MERGE-001 | 低优先级配置含多个字段，高优先级来源只设置其中一个 | 未覆盖字段保留还是重置，按 D43 决定后断言 | 等 D43 确认 |
-| D43-LAYER-001 | 各来源解析为 `ConfigLayer`，逐字段断言 Set 状态（未设置/显式 false/零/空串/空列表） | 每来源独立解析；Set 状态正确；运行时 Config 保持值字段 | 已裁决（D43 Accepted）；随 T1b 实施 |
-| D43-LAYER-002 | `rules: null`、`rules: [null]`、`rules: []`、缺省 `rules` 四种输入 | `null`/`[null]` 报配置错误；`[]` 清空；缺省继承 | 已裁决；随 T1b 实施 |
+| D43-LAYER-001 | 各来源解析为 `ConfigLayer`，逐字段断言 Set 状态（未设置/显式 false/零/空串/空列表） | 每来源独立解析；Set 状态正确；运行时 Config 保持值字段 | 机制已实现（`cache/layer.go`，YAML 层已测）；env/CLI/主配置来源接线属 T1b |
+| D43-LAYER-002 | `rules: null`、`rules: [null]`、`rules: []`、缺省 `rules` 四种输入 | `null`/`[null]` 报配置错误；`[]` 清空；缺省继承 | 已实现并通过（`TestParseYAMLLayerCases`/`TestApplyLayerRulesSemantics`） |
 | D43-LAYER-003 | CLI 显式传入 flag 与 CLI 内置默认值的覆盖范围 | 只覆盖显式传入项，内置默认不覆盖文件 | 已裁决；随 T1b 接线实施 |
-| D43-LAYER-004 | JSON 重复键、键名大小写（`Max_Size`）、null 全位置、嵌套对象/数组/别名边界 | 全部拒绝；校验限定在缓存配置子树，不影响主配置其他部分 | 已裁决；随 T1b 实施 |
-| D43-LAYER-005 | ConfigLayer 与 Config 字段反射同步 | 两结构字段一一对应，新增字段漂移时测试失败 | 随机制实现落地 |
-| D43-LAYER-006 | 空缓存配置文件 | 视为 `{}`，不报错、不启用 | 已裁决；随 T1b 实施 |
+| D43-LAYER-004 | JSON 重复键、键名大小写（`Max_Size`）、null 全位置、嵌套对象/数组/别名边界 | 全部拒绝；校验限定在缓存配置子树，不影响主配置其他部分 | YAML 层已实现（小写/null/重复/别名拒绝）；JSON 规则（`TUNNEL_CACHE_RULES`）的重复键/大小写严格化待 T1b |
+| D43-LAYER-005 | ConfigLayer 与 Config 字段反射同步 | 两结构字段一一对应，新增字段漂移时测试失败 | 已实现（`TestLayerConfigFieldSync`） |
+| D43-LAYER-006 | 空缓存配置文件 | 视为 `{}`，不报错、不启用 | 已实现并通过 |
 | D43-MERGE-002 | 低/高优先级都包含 rules，或高优先级省略/显式提供空 rules | 整体替换/其他获批规则语义；保持 D33 第一条匹配顺序 | 等 D43 确认；禁止默认追加或静默拼接 |
 | D43-MERGE-003 | 低优先级含有被高优先级覆盖的非法值 | 定义各来源解析、合并后校验顺序；最终仍保留 CFG-005 字段级错误和 fail-fast | 等 D43 确认；不得静默吞掉配置错误 |
 | D43-ENGINE-001 | 多来源合并完成后调用真实启动链路 | Engine 收到的 Config 与获批 merge 结果逐字段一致 | 等 D43 确认后编写最终期望 |

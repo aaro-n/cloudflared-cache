@@ -58,6 +58,13 @@
   4. **`rules: [null]` 元素**：YAML 静默丢弃 null 元素（结果空列表）；JSON 产生一个零值规则（Name=""，会被现有 CFG-005 空名规则校验拦截）。两侧都不在解析层报错。
 - 结论：Optional/ConfigLayer 机制可行，但 YAML null、JSON 重复键、JSON 大小写回退三处需要 D43 机制设计明确处理；本实验不改变任何决策状态。
 
+## 2026-12-06：D42b/D43 裁决入库 + D43 配置层机制阶段 A
+
+- 决策：D42（含 D42b 缓存表示契约，变体 Key 修正为保留 q 值/wildcard 的规范化完整协商指令）与 D43（ConfigLayer + 前置严格校验，限定缓存配置子树）经维护者裁决改为 Accepted，记录于 `01284a2`。
+- 实现（阶段 A，机制不接线）：新增 `cache/layer.go`：`Optional[T]`、`ConfigLayer`（与 Config 字段一一对应）、`FlexDuration`/`FlexByteSize`/`Rate` 的 YAML 解码、`ParseYAMLLayer` 两遍严格解析（小写规范键、拒绝 null 全位置/重复键/别名，限定 `cache:` 子树，空文件视为空层）、反射 `applyLayer`（rules 整体替换，显式空清空）。新增 `cache/layer_test.go`：字段同步、单字段覆盖、显式 false、rules 四态、层链、YAML 矩阵（含 `1d`/`2/min` 语法）、规则元素严格解码与端到端 parse→apply。
+- TDD：测试先行（`ConfigLayer` 未定义时编译失败），实现后全部通过；`TestLayerConfigFieldSync` 抓住 Source/Warnings 非配置字段并加入跳过表。
+- 执行：`./scripts/verify.sh 2026.3.0` → `verify OK (2026.3.0)`（含 `go test ./cache/...`、`-race`、`vet`、门禁 0 warnings；`layer.go` 331 行 / `layer_test.go` 320 行）。未覆盖：env/CLI/主配置来源接线、`TUNNEL_CACHE_RULES` JSON 严格化、D42b AE 纯函数（下一阶段）。
+
 ## 未覆盖范围
 
 - 本次不是缓存功能验收：`Engine.RoundTrip` 仍为透传骨架，缓存 key/policy/store/HIT/MISS/revalidation/stale/Admin/metrics 运行时尚未实现。
