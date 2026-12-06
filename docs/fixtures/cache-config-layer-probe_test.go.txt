@@ -1,0 +1,121 @@
+package cache
+
+// D43 parser probe (2026-12-06): verify how yaml.v3 and encoding/json
+// report field presence, explicit zero values, null, duplicate keys and
+// case behavior for an Optional-based config layer. Experimental only;
+// it does not touch the formal cache.Config. Archived at
+// docs/fixtures/cache-config-layer-probe_test.go.txt; recreate in
+// .build/2026.3.0/cache/ to re-run. Results are recorded in
+// docs/verification.md.
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+type probeOptional[T any] struct {
+	Set   bool
+	Value T
+	Null  bool
+}
+
+func (o *probeOptional[T]) UnmarshalYAML(node *yaml.Node) error {
+	if node.Tag == "!!null" {
+		o.Null = true
+		return fmt.Errorf("probe: null not allowed")
+	}
+	o.Set = true
+	return node.Decode(&o.Value)
+}
+
+func (o *probeOptional[T]) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		o.Null = true
+		return fmt.Errorf("probe: null not allowed")
+	}
+	o.Set = true
+	return json.Unmarshal(data, &o.Value)
+}
+
+type probeRule struct {
+	Name string `yaml:"name" json:"name"`
+}
+
+type probeLayer struct {
+	Enabled probeOptional[bool]        `yaml:"enabled" json:"enabled"`
+	MaxSize probeOptional[int64]       `yaml:"max_size" json:"max_size"`
+	TTL     probeOptional[string]      `yaml:"ttl" json:"ttl"`
+	Rules   probeOptional[[]probeRule] `yaml:"rules" json:"rules"`
+}
+
+func decYAML(t *testing.T, src string) (*probeLayer, error) {
+	t.Helper()
+	var l probeLayer
+	dec := yaml.NewDecoder(strings.NewReader(src))
+	dec.KnownFields(true)
+	err := dec.Decode(&l)
+	return &l, err
+}
+
+func decJSON(t *testing.T, src string) (*probeLayer, error) {
+	t.Helper()
+	var l probeLayer
+	dec := json.NewDecoder(strings.NewReader(src))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&l)
+	return &l, err
+}
+
+func summarize(l *probeLayer, err error) string {
+	if err != nil {
+		msg := err.Error()
+		if len(msg) > 90 {
+			msg = msg[:90]
+		}
+		return fmt.Sprintf("ERR %q", msg)
+	}
+	names := make([]string, 0, len(l.Rules.Value))
+	for _, r := range l.Rules.Value {
+		names = append(names, r.Name)
+	}
+	return fmt.Sprintf("ok enabled{S=%t V=%t N=%t} size{S=%t V=%d} ttl{S=%t V=%q} rules{S=%t n=%d N=%t names=%q}",
+		l.Enabled.Set, l.Enabled.Value, l.Enabled.Null,
+		l.MaxSize.Set, l.MaxSize.Value,
+		l.TTL.Set, l.TTL.Value,
+		l.Rules.Set, len(l.Rules.Value), l.Rules.Null, names)
+}
+
+func TestConfigLayerParserProbe(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+		json string
+	}{
+		{"empty-object", "{}\n", `{}`},
+		{"empty-document", "", ""},
+		{"enabled-false", "enabled: false\n", `{"enabled":false}`},
+		{"maxsize-zero", "max_size: 0\n", `{"max_size":0}`},
+		{"ttl-empty-string", "ttl: \"\"\n", `{"ttl":""}`},
+		{"rules-empty-list", "rules: []\n", `{"rules":[]}`},
+		{"rules-null", "rules: null\n", `{"rules":null}`},
+		{"rules-null-element", "rules:\n  - null\n", `{"rules":[null]}`},
+		{"duplicate-key", "enabled: true\nenabled: false\n", `{"enabled":true,"enabled":false}`},
+		{"unknown-field", "bogus: 1\n", `{"bogus":1}`},
+		{"wrong-case-key", "Enabled: true\n", `{"Enabled":true}`},
+		{"type-error", "enabled: \"true\"\n", `{"enabled":"true"}`},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			yl, yerr := decYAML(t, tc.yaml)
+			t.Logf("YAML %q => %s", tc.yaml, summarize(yl, yerr))
+			jl, jerr := decJSON(t, tc.json)
+			t.Logf("JSON %q => %s", tc.json, summarize(jl, jerr))
+		})
+	}
+}

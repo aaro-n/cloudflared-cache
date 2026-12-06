@@ -47,6 +47,17 @@
 - 执行命令：`cd .build/2026.3.0 && go test ./ingress/ -run TestAEProbeTransportBehavior -v`（全部 PASS，仅观察日志）；`./scripts/verify.sh 2026.3.0` → `verify OK (2026.3.0)`（门禁含全部常规项，且夹具留存于 .build 时不影响既有测试套件）。
 - 待办：D42b 契约决策（维护者确认后才翻 Accepted）；D43 最终机制确认；D42/D43 未决前不进入 T1 merge 接线与 T2/T3 运行时。
 
+## 2026-12-06：D43 解析器探针（YAML/JSON 字段显式状态）
+
+- 实验性质：只验证 yaml.v3 与 encoding/json 对字段出现/缺失/null/重复键/大小写的识别能力，不修改正式 `cache.Config`，不接线任何来源。夹具存档于 `docs/fixtures/cache-config-layer-probe_test.go.txt`，复制为 `.build/2026.3.0/cache/zz_layer_probe_test.go` 后运行 `go test ./cache/ -run TestConfigLayerParserProbe -v`。
+- 结果（两侧一致的部分）：`enabled: false`、`max_size: 0`、`ttl: ""` 均能经自定义 Unmarshaler 正确识别为显式设置（Set=true）；`rules: []` 两侧均识别为显式空列表；未知字段、类型错误两侧均报错；空文档两侧均为 EOF 错误（实现时需显式决定空文件的语义）。
+- 危险差异（供 D43 机制选型）：
+  1. **YAML `rules: null` 被静默当作未设置**（Set=false、无错误）：yaml.v3 对 null 不调用 UnmarshalYAML，Optional 的 Set/Null 机制在 YAML 路径无法拒绝 null；如需拒绝，必须先解码为 `yaml.Node` 检查或在其他层校验。JSON 路径经自定义 UnmarshalJSON 能正确报错。
+  2. **JSON 重复键静默 last-wins**（无错误），YAML 重复键报错。JSON 要拒绝重复键需自定义逐 token 解码或后置校验，标准 encoding/json 无开关。
+  3. **大小写行为不一致**：YAML 对 `Enabled` 报未知字段错误；JSON 对 `{"Enabled":true}` 大小写不敏感回退匹配并被接受。D43 需统一（建议显式拒绝非精确小写键或明确文档化）。
+  4. **`rules: [null]` 元素**：YAML 静默丢弃 null 元素（结果空列表）；JSON 产生一个零值规则（Name=""，会被现有 CFG-005 空名规则校验拦截）。两侧都不在解析层报错。
+- 结论：Optional/ConfigLayer 机制可行，但 YAML null、JSON 重复键、JSON 大小写回退三处需要 D43 机制设计明确处理；本实验不改变任何决策状态。
+
 ## 未覆盖范围
 
 - 本次不是缓存功能验收：`Engine.RoundTrip` 仍为透传骨架，缓存 key/policy/store/HIT/MISS/revalidation/stale/Admin/metrics 运行时尚未实现。
