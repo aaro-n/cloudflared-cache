@@ -33,7 +33,7 @@ func (e *Engine) Enabled() bool { return e.cfg.Enabled }
 // Config returns the resolved configuration.
 func (e *Engine) Config() Config { return e.cfg }
 
-// RoundTrip is the single integration point (docs/architecture.md section 4).
+// RoundTrip is the single integration point (docs/architecture.md section 3).
 // T1 implements the total switch and passthrough; policy/store land in T2+.
 func (e *Engine) RoundTrip(req *http.Request, origin Origin) (*http.Response, error) {
 	if !e.cfg.Enabled {

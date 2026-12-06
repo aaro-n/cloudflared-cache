@@ -26,7 +26,6 @@ func (e *Engine) logDecision(req *http.Request, result, reason string) {
 		Str("event", "cache_request").
 		Str("result", result).
 		Str("reason", reason).
-		Str("method", req.Method).
 		Str("host", logHost).
 		Str("cache_key_hash", hash).
 		Msg("cache decision")

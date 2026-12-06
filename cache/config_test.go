@@ -63,6 +63,18 @@ func TestValidateAdminTokenFileUnreadable(t *testing.T) {
 	}
 }
 
+func TestValidateProbeSchedulerEnum(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Probe.Scheduler = "random"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "probe scheduler") {
+		t.Fatalf("want probe scheduler error, got %v", err)
+	}
+	cfg.Probe.Scheduler = "edf"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("edf scheduler should validate: %v", err)
+	}
+}
+
 func TestValidateProbeRequiresCache(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Probe.Enabled = true

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -98,6 +99,88 @@ func TestNewInvalidConfig(t *testing.T) {
 	cfg.Enabled = true // no rules -> invalid
 	if _, err := New(cfg, zerolog.Nop()); err == nil {
 		t.Fatal("expected validation error")
+	}
+}
+
+// TestEngineDisabledEmitsNoLog locks in LIFE-001: a disabled engine must be a
+// pure passthrough with no decision logging (and thus no hashing) per request.
+func TestEngineDisabledEmitsNoLog(t *testing.T) {
+	var buf bytes.Buffer
+	log := zerolog.New(&buf).Level(zerolog.DebugLevel)
+	eng, err := New(DefaultConfig(), log)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/assets/a.css?x=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "example.com"
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	defer resp.Body.Close()
+	if origin.calls != 1 || origin.last != req {
+		t.Fatal("disabled engine must be a strict passthrough")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("disabled engine must not log decisions, got: %s", buf.String())
+	}
+}
+
+// TestEngineLogFixedFields enforces the OBS-003 fixed log field list for the
+// skeleton's decision log: no extra fields such as method.
+func TestEngineLogFixedFields(t *testing.T) {
+	var buf bytes.Buffer
+	log := zerolog.New(&buf).Level(zerolog.DebugLevel)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Rules = []Rule{{
+		Name:         "r",
+		Hosts:        []string{"*"},
+		PathPrefixes: []string{"/"},
+		Methods:      []string{"GET"},
+		Enabled:      true,
+	}}
+	eng, err := New(cfg, log)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "example.com"
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	resp.Body.Close()
+
+	// level/message/component come from zerolog and the logger-wide
+	// component tag set in New(); the OBS-003 fixed list governs decision
+	// fields only.
+	allowed := map[string]bool{
+		"level": true, "event": true, "result": true, "reason": true,
+		"host": true, "cache_key_hash": true, "message": true,
+		"component": true,
+	}
+	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("log line is not JSON: %s", line)
+		}
+		for k := range rec {
+			if !allowed[k] {
+				t.Fatalf("log field %q is not in the OBS-003 fixed list: %s", k, line)
+			}
+		}
 	}
 }
 

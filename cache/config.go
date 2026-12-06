@@ -205,6 +205,9 @@ func (c Config) Validate() error {
 	if c.Probe.Enabled && !c.Enabled {
 		add("CFG-005", "probe.enabled requires cache.enabled")
 	}
+	if c.Probe.Scheduler != "edf" {
+		add("CFG-005", "probe scheduler %q not allowed (only \"edf\")", c.Probe.Scheduler)
+	}
 	if c.Probe.MinInterval > c.Probe.MaxInterval {
 		add("CFG-005", "probe min_interval must be <= max_interval")
 	}
