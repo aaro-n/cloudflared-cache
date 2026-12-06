@@ -51,6 +51,8 @@ type failFS struct {
 | CACHE-004 | s-maxage/max-age/Expires/Date/Age 表驱动；no-store/private/no-cache/must-revalidate/immutable；重复/多字段 Cache-Control、quoted-string 中逗号/转义、非法语法和未知 directive 保守旁路 |
 | CACHE-005 | 200/203/204；500 不覆盖；404/410 默认不缓存；206 不缓存 |
 
+> D42b 五项契约（请求准入/变体 Key/响应准入/存储表示/HIT 回放）必须作为整体验收；响应 CE 可接受性为独立纯函数，表驱动覆盖 `gzip;q=0`、identity 隐式可接受与显式排除、`*;q=0`、链式/多值 `Content-Encoding`、非法语法（解析失败 = 拒绝缓存）。注意区分：响应编码校验决定“能否返回给当前客户端”，变体 Key 决定“能否与另一请求共享”，两者独立。
+
 ### 3.2 规则与安全
 
 > D44（Accepted）：v1 规则匹配仅限请求阶段属性；响应头规则匹配条件不属于 RULE-001 的 T2 验收范围。响应侧安全准入（Set-Cookie、private/no-store、Vary、SSE、Trailer 等）由 T3 的响应准入测试覆盖，不混入规则匹配测试。

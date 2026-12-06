@@ -928,7 +928,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 以下顺序按依赖和风险排序；person-day 与周级排期见 [`schedule.md`](schedule.md)。当前执行就绪度、每步测试命令、失败定位方法和依赖选择见第 23 节。
 
 1. **P0 基线与配置接线**：重复组装/验证锁定上游；补齐 CFG-GATE 和真实启动测试；先确认 D43 的字段/对象合并语义，再完成来源接线；确认非法配置 fail-fast、存储故障才降级。
-2. **D42 Accept-Encoding 设计门**：M0 推荐保留 Transport 默认行为、对表示不确定的请求旁路；用锁定的实际 `newHTTPTransport` 和 `httptest.Server` 测试后由维护者确认可缓存 AE 子集。缺失/空值、gzip、identity、q=0、多编码及源站不合规响应都要覆盖；禁用自动压缩不属于当前 M0 patch 范围；未确认前不启用相关 MISS 写入或 HIT。
+2. **D42 Accept-Encoding 设计门**：分两阶段。D42a（Transport 事实调查）已于 2026-12-06 用真实 `newHTTPTransport` + `httptest.Server` 完成，证据见 `phase0-recon.md` §4.4.1；当前进入 D42b 契约评审，按（请求准入/变体 Key/响应准入/存储表示/HIT 回放）五项整体批准，基线为保守候选（缺失/空 AE 先旁路），经维护者确认后才翻 Accepted。缺失/空值、gzip、identity、q=0、多编码及源站不合规响应都要覆盖；禁用自动压缩不属于当前 M0 patch 范围；未确认前不启用相关 MISS 写入或 HIT。
 3. **T2 键、规则、请求准入**：先固定哪些请求允许进入缓存，默认旁路和用户隔离先于任何读写。
 4. **T3 响应准入、响应头、Vary、新鲜度**：在缓存 HIT 可用前处理安全过滤、Cache-Control 解析、变体身份和 RFC freshness。
 5. **T4 存储与恢复**：先证明原子提交、崩溃恢复、容量与文件系统边界可靠。

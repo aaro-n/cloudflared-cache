@@ -16,7 +16,7 @@
 - 锁定上游：cloudflared `2026.3.0` / commit `d2a87e9b93456ad7f82417400f4209d513668487` / Go 指令 `1.24.0`；本机 Go `1.24.4`。
 - 配置解析和 `Engine` 透传骨架已存在；缓存 key、运行时规则匹配、freshness、持久化、MISS/HIT 和再验证尚未实现。
 - `./scripts/verify.sh 2026.3.0` 曾在本地通过，但运行时尚未绑定 `955f077`，详见 `verification.md`。正式开始代码前在当前 `main` 重跑，建立可追溯基线。
-- **D42 仍为 Proposed，是 T2/T3 cache data path 的阻塞门，分两阶段**：D42a（Transport 事实调查）已于 2026-12-06 完成，证据见 `phase0-recon.md` §4.4；下一步 D42b 依据实验定义可缓存 AE 子集、Key 与回放契约，经维护者确认后才翻 Accepted；未确认前不启用依赖 AE 的缓存写入/HIT。禁用 Transport 压缩需改白名单外的 `ingress/origin_service.go`，不在 M0 擅自做。
+- **D42 仍为 Proposed，是 T2/T3 cache data path 的阻塞门，分两阶段**：D42a（Transport 事实调查）已于 2026-12-06 完成，证据见 `phase0-recon.md` §4.4.1；下一步 D42b 按（请求准入/变体 Key/响应准入/存储表示/HIT 回放）五项契约整体评审，基线为保守候选方案（缺失/空 AE 先一律旁路），经维护者确认后才翻 Accepted；未确认前不启用依赖 AE 的缓存写入/HIT。禁用 Transport 压缩需改白名单外的 `ingress/origin_service.go`，不在 M0 擅自做。
 - **D43 仍为 Proposed，是 T1 多来源 merge 代码的阻塞门**：CFG-006 来源顺序已定，但字段级覆盖/整对象替换及规则列表语义未定。可以先写各来源独立解析和真实启动门控测试；未确认前不写多来源 merge 代码。实现方向倾向字段级覆盖 + 规则整体替换，采用独立部分配置层（`ConfigLayer`）而非把运行时 `Config` 指针化；机制实现前须确认。
 - **D44 已确认 Accepted（2026-12-06）**：v1 规则匹配仅限请求阶段属性，响应头规则匹配条件延期至 v2；JSON 与 YAML 均支持 `request_headers`（JSON 解析已落地）。T2 据此实现；响应头安全准入由 T3 响应准入负责，不受影响。
 
