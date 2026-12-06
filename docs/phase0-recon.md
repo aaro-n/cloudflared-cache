@@ -109,9 +109,15 @@
 
 ### 4.4 压缩与 `Vary`
 
-- 如果 Edge 转发了客户端的 `Accept-Encoding`，Go 的 `Transport` 不会自动解压，`ContentLength` 保留。
-- 如果请求没有 `Accept-Encoding`，Go 可能自动加 `gzip` 并透明解压，此时 `resp.ContentLength == -1`，缓存会自然旁路。
-- 但为了避免把压缩 Body 发给不接受压缩的客户端，缓存键应**额外**包含规范化后的 `Accept-Encoding`，即使 origin 没有声明 `Vary: Accept-Encoding`。这只会降低命中率，不会产生错误响应。
+已核对锁定的 cloudflared `2026.3.0` 源码：
+
+- `ingress/origin_service.go:352-361` 构造 `http.Transport`，没有设置 `DisableCompression`，因此使用 Go 默认值 `false`。
+- `ingress/origin_proxy.go:35-58` 的 `httpService.RoundTrip` 改写 URL 后直接调用该 Transport，没有先规范化 `Accept-Encoding`。
+- Go `net/http.Transport` 文档说明：请求无 `Accept-Encoding` 时，Transport 可自行添加 `Accept-Encoding: gzip`；若由 Transport 自动请求到 gzip 响应，会透明解压。显式提供该头时，不按自动协商分支解压。
+
+因此缓存层的原始请求头可能与源站线上收到的头不同，Transport 返回给缓存层的 Body、`Content-Encoding`、`Content-Length` 也可能不同。自动解压只在实际响应为 gzip 等条件下发生，不能假定所有无 `Accept-Encoding` 请求都会得到 `ContentLength == -1` 或自然旁路。
+
+D13 的 implicit `Accept-Encoding` 目标仍有效，但“有效值”如何与当前 Transport 行为对应为 D42 Proposed。T2/T3 前需使用锁定 Transport 行为和 `httptest.Server` 覆盖头缺失、显式空值、`gzip`、`identity`、`gzip;q=0`、`br, gzip`；分别测试源站返回 gzip/identity，以及请求 gzip 返回 identity、请求 identity 却返回 gzip。捕获 Header map 以区分键缺失与显式空值，观察源站线上头与 Transport 后的 Body/headers/`ContentLength`，并断言 MISS→HIT 回放给客户端的 Body、`Content-Encoding`、`Content-Length` 和编码可接受性。优先使用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`，测试文件留在忽略目录、不进补丁；单纯用 mock RoundTripper 不足以验证自动压缩。策略获批前，单纯把客户端原始头放进 key 不算解决该问题。`DisableCompression` 方案会改动白名单外的 `ingress/origin_service.go`，需先获准扩展补丁边界。
 
 ### 4.5 配置热更新与探测目标
 

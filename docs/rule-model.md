@@ -239,7 +239,7 @@ cache_key:
 - `query: ignore` 只用于明确无 query 语义的静态目录；
 - header/cookie 白名单只用于确有必要的内容协商；
 - `Vary` 仍必须正确处理；
-- `Accept-Encoding` 继续隐式参与 key；
+- `Accept-Encoding` 继续隐式参与 key；但有效值需匹配源站线上请求及 Transport 后的表示，锁定 upstream 的自动压缩行为见 D42；D42 未确认前不得把客户端原始请求头当作已验证的有效 variant；
 - 高基数值（UA、用户 Cookie）不得进入 key。
 
 ### 4.5 Vary 策略：借鉴 Cloudflare
@@ -426,7 +426,7 @@ location /assets/ {
 - 第一条匹配生效；
 - host/path/extension/method/header 匹配；
 - `respect_origin`（默认）和 `override_origin`；
-- 基础 cache key（host/path/query + Vary + Accept-Encoding）；
+- 基础 cache key（host/path/query + Vary + `Accept-Encoding`）；其有效值必须符合上游 Transport 的线上协商与解压行为，细节见 Proposed D42；
 - stale/background update/revalidate；
 - URL/prefix/host/clear purge；
 - 环境变量/文件配置。

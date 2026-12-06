@@ -19,7 +19,7 @@
 - 未知字段在独立缓存文件中严格报错；在主配置中至少产生 warning。
 - 非法值一律启动失败，不得静默降级为“随便缓存”。
 
-> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG` 有解析代码；CLI `--cache-config` 与主配置 `cache:` 段尚未接入。未设置 `TUNNEL_CACHE_ENABLED` 时，存在规则来源会触发配置加载，独立 YAML 可自行设置 `enabled: true`；显式 `TUNNEL_CACHE_ENABLED=false` 则优先关闭。此处“已接入”仅指解析/启动门控，不代表缓存数据路径可用。
+> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG` 有解析代码；CLI `--cache-config` 与主配置 `cache:` 段尚未接入。未设置 `TUNNEL_CACHE_ENABLED` 时，存在规则来源会触发配置加载，独立 YAML 可自行设置 `enabled: true`；显式 `TUNNEL_CACHE_ENABLED=false` 则优先关闭。此处“已接入”仅指解析/启动门控，不代表缓存数据路径可用。CFG-006 的来源顺序已确定，但部分来源如何合并仍为 Proposed D43；接线前必须确认字段级/对象级语义及规则列表处理。D43 不改变已 Accepted 的 `TUNNEL_CACHE_ENABLED=false` 覆盖低优先级 YAML 行为。
 
 ## 2. 环境变量
 
@@ -47,7 +47,7 @@
 
 ### 2.3 主动探测（Deferred from v1）
 
-> 以下字段描述未来可选 PROBE 增强。当前代码可解析部分配置字段，但主动调度/探测运行时尚未实现；它们不属于 v1 可用能力或发布门槛，不应配置后假定资源变化会被自动发现。
+> 以下字段描述未来可选 PROBE 增强。当前代码已可解析本表全部环境变量（运行时不生效），但主动调度/探测运行时尚未实现；它们不属于 v1 可用能力或发布门槛，不应配置后假定资源变化会被自动发现。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -222,8 +222,8 @@ cache:
 
 ### 4.3 尺寸与时长
 
-- 尺寸支持：`1024`、`1KiB`、`1MiB`、`1GiB`（1024 进制）。
-- 时长支持：`30s`、`5m`、`1h`、`24h`。
+- 尺寸：数字（支持小数，如 `1.5GiB`，结果截断为整数字节）+ 可选单位；二进制 `KiB`/`MiB`/`GiB`/`TiB`（1024 进制），十进制 `KB`/`MB`/`GB`/`TB`（1000 进制），无单位或 `B` 按字节。
+- 时长：Go duration 语法（`30s`、`5m`、`1h`、`24h`、`1.5h`），额外支持 `d`（天）和 `w`（周）后缀，如 `1d`、`2w`；负数非法。
 - 解析失败 → 启动失败，指出字段名。
 
 ## 5. 校验规则
@@ -237,8 +237,13 @@ cache:
 | `concurrency <= 0` 或 `rate <= 0` | 启动失败 |
 | `hosts` 中含非法 DNS/IP、非法端口、URL 或部分通配符 | 启动失败；仅允许单独的 `*` 表示任意 host |
 | `admin.enabled=true` 且 listen 非 loopback 且无 token | 启动失败 |
+| `admin.listen` host 为空（如 `:8080`，监听所有接口） | 视为非 loopback，必须配置 token，否则启动失败 |
 | `admin.token_file` 存在但不可读 | 启动失败 |
+| `admin.token_file` 权限含 group/world 可访问位 | 启动失败（要求 `chmod 600`） |
 | 规则名为空或重复 | 启动失败 |
+| 任何规则（简单模式、JSON、YAML 均如此）未设置 `path_prefixes` 和 `paths` | 启动失败 |
+| `enabled=true` 但没有任何规则 | 启动失败 |
+| `probe.scheduler` 不是 `edf` | 启动失败 |
 | 规则同时设置 `assume_public_media=true` 和 `allow_cookie_public=true` | 启动失败（第一版不支持） |
 | 缓存目录不可写 | 记录错误，禁用缓存，Tunnel 继续 |
 | 元数据恢复失败 | 记录错误，禁用/清理失败对象，Tunnel 继续 |
@@ -537,7 +542,7 @@ cache:
 - `query: ignore` 只能用于明确无 query 语义的静态目录；
 - `headers` 白名单最多 50 个；
 - `cookies` 白名单只用于显式公开资源，Cookie 请求仍默认 BYPASS；
-- `Vary` 继续自动参与；`Accept-Encoding` 继续隐式参与；
+- `Vary` 继续自动参与；`Accept-Encoding` 继续隐式参与，但有效 variant 必须对应源站线上协商和 Transport 后的表示；见 Proposed D42，确认前不得假设入口原始头就是有效值；
 - 高基数值（UA、用户 Cookie）不得进入 key。
 
 ### 11.3 预设

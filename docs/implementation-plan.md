@@ -1,6 +1,6 @@
 # 实现计划：cloudflared-cache
 
-> 本文是任务/阶段计划。需求基线、决策、架构、配置、测试、运维、上游维护的权威细节分别在 `requirements.md`、`decisions.md`、`architecture.md`、`config-reference.md`、`testing.md`、`operations.md`、`upstream-maintenance.md`；本文第 17-22 节是摘要，第 23 节是当前执行准备与验证手册。
+> 本文是任务/阶段计划。需求基线、决策、架构、配置、测试、运维、上游维护的权威细节分别在 `requirements.md`、`decisions.md`、`architecture.md`、`config-reference.md`、`testing.md`、`operations.md`、`upstream-maintenance.md`；第 23 节是执行准备手册，独立排期和 MVP 范围见 [`schedule.md`](schedule.md)。
 > 核心定位：**静态文件 / 指定目录缓存**。参考 nginx `proxy_cache`、Varnish、ATS、Souin、Trickster 等实现，以 cloudflared 的 RoundTripper、ingress、配置和生命周期为准，不追求 nginx 兼容。未匹配规则默认旁路；无 Validator 探测是可选能力，默认关闭。详见 `static-cache.md`。
 > 上游勘察见 `phase0-recon.md`。
 > 原则：缓存默认关闭；关闭时完全走原路径；所有缓存代码放在独立 `cache/` 包；对上游只做最小接线。
@@ -221,9 +221,9 @@ baseKey = SHA-256(
 
 即使 origin 没有声明，也要把以下请求头纳入变体：
 
-- `Accept-Encoding`：规范化（小写、去空格、按 token 排序）。
+- `Accept-Encoding` 按 D13 隐式参与 variant；具体使用客户端值、Transport 自动补入的值还是安全旁路，由 Proposed D42 的行为测试和维护者确认决定。
 
-原因：Go 的 `Transport` 可能对没有 `Accept-Encoding` 的请求自动加 gzip 并透明解压，导致 `ContentLength=-1`；把该头纳入键可以避免把压缩 Body 发给不接受压缩的客户端。
+不要假设原始请求头直接等于源站实际收到的头，也不要假设所有无该头响应都会变成 `ContentLength=-1`。锁定上游 Transport 的配置和透明解压语义见 D42/`phase0-recon.md`；仅把入口头加入 key 尚不足以证明表示一致。
 
 ### 4.3 `Vary`
 
@@ -326,7 +326,7 @@ current_age           = corrected_initial_age + resident_time
 | D21 | `Cloudflare-CDN-Cache-Control` 默认关闭，仅显式规则注入 | Accepted |
 | D24 | 仅允许规则显式覆盖 GoToSocial `/assets` 的 `no-cache` | Accepted |
 
-其他决策的 Accepted、Proposed、Deferred、Superseded 状态均以 `decisions.md` 为准；当前待确认项为 D34-D36。
+其他决策的 Accepted、Proposed、Deferred、Superseded 状态均以 `decisions.md` 为准；当前待确认项为 D34-D36、D42、D43。
 
 ## 8. 存储设计
 
@@ -354,7 +354,7 @@ current_age           = corrected_initial_age + resident_time
   "host": "social.example.com",
   "path": "/fileserver/...",
   "query_hash": "...",
-  "variant": {"accept-encoding": "gzip"},
+  "variant": {"accept-encoding": "<D42 effective value>"},
   "generation": 7,
   "status": 200,
   "headers": {"Content-Type": ["..."], "Content-Length": ["..."]},
@@ -378,6 +378,8 @@ current_age           = corrected_initial_age + resident_time
   "vary": ["accept-encoding"]
 }
 ```
+
+示例中的 `accept-encoding` 是 D42 确认后的 Transport-effective 表示，不可直接写入与源站线上值不一致的入口原始头。
 
 元数据中**不保存**请求头中的 `Cookie`/`Authorization`，也不保存原始 query。
 
@@ -554,23 +556,25 @@ cache_write_errors_total
 
 ### T1：配置 + 引擎骨架 + 总开关
 
-- 文件：仓库根 `cache/config.go`、`cache/engine.go`；接入点通过 `patches/0001-proxy.patch`、`patches/0002-config.patch`、`patches/0003-orchestration-config.patch`、`patches/0004-orchestrator.patch`、`patches/0005-tunnel-config.patch` 应用。
+- 文件：仓库根 `cache/config.go`、`cache/engine.go`；接入点通过 `patches/0001-proxy.patch`、`patches/0003-orchestration-config.patch`、`patches/0004-orchestrator.patch`、`patches/0005-tunnel-config.patch` 应用（4 个补丁；`patches/0002-config.patch` 预留给 CLI/主配置接线，尚未生成）。
 - 内容：默认关闭；关闭时请求直接走原 origin；环境变量简单目录模式（`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`PATHS`/`EXTENSIONS`/`TTL`）与 `TUNNEL_CACHE_RULES` JSON 模式；`TUNNEL_CACHE_RULES_FILE`/`CLOUDFLARED_CACHE_CONFIG` 文件模式；配置大小保护（内联 64 KiB、警告 8 KiB、文件 4 MiB、1000 规则）；配置校验；初始化失败降级。
-- 测试：关闭状态与原始 RoundTripper 的请求/响应/错误逐字段一致；非法配置启动失败；缓存目录不可写时降级；两种规则来源冲突失败；10+ 站点文件配置；超限配置失败。当前实现只有配置解析、禁用透传和引擎骨架；存储初始化失败降级尚未实现。
-- 验收：LIFE-001、LIFE-002、CFG-001～006。
+- 测试：关闭状态与原始 RoundTripper 的请求/响应/错误逐字段一致；非法配置启动失败；缓存目录不可写时降级；规则来源冲突失败；JSON/YAML 文件单独触发加载、文件变更重启生效、10+ 站点配置；内联/文件/规则大小边界失败。D43 确认前只断言各来源独立解析/加载及已 Accepted 的显式 false；D43 确认后再测试字段/对象合并、缺失/false/零/空值、规则列表和最终传给 Engine 的 `Config`。当前实现只有配置解析、禁用透传和引擎骨架；存储初始化失败降级尚未实现。
+- 验收：LIFE-001、LIFE-002、CFG-001～008。CFG-009 仍为可选 Proposed，不计入 T1。
 
 ### T2：键 + 规则 + 请求准入（未实现）
 
-- 文件：`cache/key.go`、`cache/policy.go`、`cache/rules.go`。
+- 文件：`cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`rules.go` 保持配置解析职责，避免混入运行时匹配。
 - 测试：HTTP/2 与 QUIC 两种请求形态；Host 大小写/端口/IPv6；query 顺序；Range/Upgrade/Authorization/Cookie；规则首条命中；路径边界 `/media` vs `/mediator`。
 - 验收：CACHE-001/002、RULE-001/002/003、HTTP-001/002。
 
-### T3：响应准入、Vary 与新鲜度
+### T3：响应准入、响应头、Vary 与新鲜度
 
-- 文件：`cache/policy.go`、`cache/freshness.go`、`cache/cachecontrol.go`、`cache/vary.go`。
-- 内容：固定响应状态/头部/长度准入；解析 Vary 并形成变体身份；实现 RFC 9111 Age 与 freshness 优先级。
-- 测试：200/203/204 与 206/3xx/5xx；Set-Cookie/private/no-store；Vary: *、不同语言、缺失/多值请求头；Age 表驱动计算；s-maxage/max-age/Expires 优先级；no-cache/must-revalidate/immutable；Date/Age 异常值。
-- 验收：CACHE-003/004/005。Vary 和响应准入必须先于任何缓存 HIT 对外开放，避免错误共享。
+- 文件：`cache/policy.go`、`cache/response_headers.go`、`cache/freshness.go`、`cache/cachecontrol.go`、`cache/vary.go`。
+- 内容：固定响应状态/长度准入；统一过滤 hop-by-hop 及 `Connection` 动态声明的字段；只持久化/回放 end-to-end headers；严格解析 Cache-Control；解析 Vary 并形成变体身份；实现 RFC 9111 Age 与 freshness 优先级。
+- 过滤契约：固定/动态 hop-by-hop 字段存在本身不使其他条件合格的响应旁路；这些字段在存储和回放时移除。101 状态不在允许状态集合中、带 Upgrade 的请求按请求准入旁路，含 Trailer 的响应仍按既有规则旁路；普通响应中的 Upgrade 等 hop-by-hop 字段由过滤层移除。
+- Cache-Control 不得使用 `strings.Split(value, ",")` 作为解析器；使用有状态 parser 处理 token、quoted-string、转义逗号、重复 directive 和多字段值。语法错误、重复值冲突或无法安全解释的 directive 保守旁路。
+- 测试：200/203/204 与 206/3xx/5xx；Set-Cookie/private/no-store；Vary: *、不同语言、缺失/多值请求头；含固定和 `Connection` 动态 hop-by-hop 字段但其他条件可缓存的响应，断言这些字段不落盘/不回放而 end-to-end 字段保留；Trailer/101 仍旁路；Cache-Control 引号/逗号/重复字段/大小写/非法值/未知 directive；Age 表驱动计算；s-maxage/max-age/Expires 优先级；no-cache/must-revalidate/immutable；Date/Age 异常值。
+- 验收：CACHE-003/004/005、HTTP-004。Vary、响应头过滤和响应准入必须先于任何缓存 HIT 对外开放，避免错误共享或重放连接专属字段。
 
 ### T4：存储
 
@@ -596,7 +600,7 @@ cache_write_errors_total
 
 - 文件：`cache/revalidate.go`。
 - 内容：以已完成的 Vary/变体键为边界，按 ETag/Last-Modified 发条件请求；正确处理 304 合并、200 原子替换和异常保留旧对象。
-- 测试：304 保留 Body 并按白名单合并头；200 替换；404/410 按 v1 规则处理；5xx/超时保留旧对象；validator 不跨 variant；重启后变体仍命中。
+- 测试：304 保留 Body 并按白名单合并头；200 替换；404/410 按 v1 规则处理；5xx/超时保留旧对象；validator 不跨 variant；重启后变体仍命中；动态 hop-by-hop 字段不被重新引入。
 - 验收：CACHE-003、FRESH-001、STATIC-003。
 
 ### T8：Grace / Keep / 源站错误
@@ -921,19 +925,20 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 
 ## 22. 更新后的实施顺序
 
-以下顺序按依赖和风险排序，不按日历承诺。当前执行就绪度、每步测试命令、失败定位方法和依赖选择见第 23 节。
+以下顺序按依赖和风险排序；person-day 与周级排期见 [`schedule.md`](schedule.md)。当前执行就绪度、每步测试命令、失败定位方法和依赖选择见第 23 节。
 
-1. **P0 基线与配置接线**：重复组装/验证锁定上游；补齐 CFG-GATE 与真实启动接线测试；确认非法配置 fail-fast、存储故障才降级。
-2. **T2 键、规则、请求准入**：先固定哪些请求允许进入缓存，默认旁路和用户隔离先于任何读写。
-3. **T3 响应准入、Vary、新鲜度**：在缓存 HIT 可用前处理响应安全、变体身份和 RFC freshness。
-4. **T4 存储与恢复**：先证明原子提交、崩溃恢复、容量与文件系统边界可靠。
-5. **T5 单请求 MISS tee 写入**：流式写入完整对象，确定 Body 所有权和中断语义。
-6. **T6 HIT + singleflight**：在单请求读写正确后接入 HIT、并发合并、取消和等待者上限。
-7. **T7 条件再验证**：实现 ETag/Last-Modified、304 合并和 200 替换。
-8. **T8 Grace/Keep/stale-on-error**：依赖 freshness 和 revalidation 稳定后再开放 stale 行为。
-9. **T10/T11 强化**：PURGE/BAN、指标、生命周期、故障注入、race 与资源验证；日志/指标从首个运行时功能起逐步加入，不延后到最后。
-10. **T13 GoToSocial 与上游回归**：真实 `/assets` 冒烟；`/fileserver` 继续默认关闭，只有维护者另行确认其风险才测试开启场景。
-11. **T14 Cloudflare 响应头**：核心安全和缓存路径稳定后实现并通过 CF-001/002；D21 要求功能纳入 v1 验收，运行时默认仍关闭。
+1. **P0 基线与配置接线**：重复组装/验证锁定上游；补齐 CFG-GATE 和真实启动测试；先确认 D43 的字段/对象合并语义，再完成来源接线；确认非法配置 fail-fast、存储故障才降级。
+2. **D42 Accept-Encoding 设计门**：M0 推荐保留 Transport 默认行为、对表示不确定的请求旁路；用锁定的实际 `newHTTPTransport` 和 `httptest.Server` 测试后由维护者确认可缓存 AE 子集。缺失/空值、gzip、identity、q=0、多编码及源站不合规响应都要覆盖；禁用自动压缩不属于当前 M0 patch 范围；未确认前不启用相关 MISS 写入或 HIT。
+3. **T2 键、规则、请求准入**：先固定哪些请求允许进入缓存，默认旁路和用户隔离先于任何读写。
+4. **T3 响应准入、响应头、Vary、新鲜度**：在缓存 HIT 可用前处理安全过滤、Cache-Control 解析、变体身份和 RFC freshness。
+5. **T4 存储与恢复**：先证明原子提交、崩溃恢复、容量与文件系统边界可靠。
+6. **T5 单请求 MISS tee 写入**：流式写入完整对象，确定 Body 所有权和中断语义。
+7. **T6 HIT + singleflight**：在单请求读写正确后接入 HIT、并发合并、取消和等待者上限。
+8. **T7 条件再验证**：实现 ETag/Last-Modified、304 合并和 200 替换，响应头回放再次过滤 hop-by-hop 字段。
+9. **T8 Grace/Keep/stale-on-error**：依赖 freshness 和 revalidation 稳定后再开放 stale 行为。
+10. **T10/T11 强化**：PURGE/BAN、指标、生命周期、故障注入、race 与资源验证；日志/指标从首个运行时功能起逐步加入，不延后到最后。
+11. **T13 GoToSocial 与上游回归**：真实 `/assets` 冒烟；`/fileserver` 继续默认关闭，只有维护者另行确认其风险才测试开启场景。
+12. **T14 Cloudflare 响应头**：核心安全和缓存路径稳定后实现并通过 CF-001/002；D21 要求功能纳入 v1 验收，运行时默认仍关闭。
 
 **T9 PROBE 不属于 v1 顺序或发布阻塞项**；只有维护者重新批准范围后才另立计划。T12 的本地组装、文件规模和补丁边界工具已存在；GitHub Actions、自动同步 PR、漏洞扫描和发布工作流仍需在发布前落地。不得用里程碑日期取代逐项验收。
 
@@ -949,13 +954,13 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 本地组装与补丁 | 已准备 | `./scripts/verify.sh 2026.3.0` 成功组装并应用 0001、0003、0004、0005；补丁边界检查通过。`.build/` 是临时产物，任何 `cache/` 改动后都要重新组装。 |
 | 当前验证基线 | 已准备 | 本次 `verify.sh` 的文件规模、`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建均通过。上游已知 ICMPv6 用例按仓库规则跳过；这不是缓存测试通过的替代条件。 |
 | 配置 / 引擎 | 部分准备 | 环境变量、JSON/YAML 解析、校验和 `Engine` 骨架存在；配置门控有单元测试。`Engine.RoundTrip` 在开启时仍记录 `engine_not_implemented` 并透传，当前没有缓存读写功能。 |
-| 缓存运行时 | 未准备完成 | 当前没有独立运行时的 `key`、请求/响应 `policy`、freshness、`Store`/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics 实现。开始时按 T2 起步，不把配置骨架误称为缓存 MVP。 |
+| 缓存运行时 | 未准备完成 | 当前没有独立运行时的 `key`、请求/响应 `policy`、freshness、`Store`/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics 实现。完成 T1 配置后，先过 D42 设计门，再进入 T2/T3，不把配置骨架误称为缓存 MVP。 |
 | 配置接线 | 部分准备 | 环境变量和独立文件有解析路径；真实 `prepareTunnelConfig` 启动路径的集成测试缺失，CLI 与主配置来源尚未接线。CFG-006/007 在这些路径通过前不能标为完成。 |
 | 测试替身 | 部分准备 | 已有 6 个 `_test.go` 文件，使用标准 `testing`、临时目录和 `fakeOrigin`；可控 `Clock`、`StoreFS` 故障点及贯穿集成测试设施需在相关阶段添加。 |
-| CI / VCS | 发布前阻塞项 | 本地验证脚本存在；GitHub Actions 工作流尚未落地。项目文档记录当前工作区无 `.git` 元数据，`git status` 无法工作；本地测试仍可运行，但正式 diff review、PR 和变更追踪必须在真实 Git checkout 中完成。不得在这里自行初始化仓库或伪造 Git 状态。 |
-| 待维护者确认的范围 | v1 无新增阻塞决策 | `/fileserver` 默认关闭（D20）；启用它需要明确接受删除后 TTL 窗口内残留的风险。D34-D36 是 Proposed，T9 PROBE 是 Deferred；本计划不实现这些扩展。 |
+| CI / VCS | 部分准备 | 本地 Git 已初始化，分支 `main` 有初始提交 `955f077`；当前未配置 remote，本轮 D42/依赖规范文档改动尚待提交。GitHub Actions 工作流仍未落地；代码可在本地审查，但 PR/CI 需维护者配置远程和工作流。 |
+| 待维护者确认的范围 | D42/D43 Proposed 门槛 | D43：配置来源合并粒度须在 T1 接线前确认；D42：有效 Accept-Encoding 策略须在 T2/T3 前依据测试确认。`/fileserver` 默认关闭（D20），启用需接受删除后 TTL 窗口内残留风险；D34-D36 为后续 Proposed，T9 PROBE Deferred。 |
 
-**结论：** 规范、上游锁、工具链和本地验证路径足以开始第一个受控代码增量；缓存功能本身尚未就绪。开始代码前应先确认实际工作目录能提供可审查的 Git diff，并把 CFG-006/007 的未完成接线作为独立任务，不得把当前验证基线写成“缓存核心通过”。
+**结论：** 上游锁、工具链、本地 Git 和验证路径已具备，缓存功能本身尚未就绪。最近一次完整 `verify.sh` 在初始提交前执行，未绑定 `955f077`；代码实现前需在后续目标提交上重跑完整门禁。下一步先补 CFG-006/007 启动测试，确认 D43 后再接线配置来源；D42 测试和策略确认完成前，不启用依赖 AE 的缓存写入/HIT。不得把当前验证基线写成“缓存核心通过”。
 
 ### 23.2 v1 范围冻结与停止条件
 
@@ -963,7 +968,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 
 - 默认关闭；未匹配规则、不能证明安全的请求/响应一律旁路。关闭时仍调用原始 `Origin.RoundTrip`，不得改变请求对象、错误或响应 Body 所有权。
 - 只处理 GET/HEAD；请求带 Cookie、Authorization、Signature、Range/If-Range、Upgrade 时旁路；响应有 Set-Cookie、private/no-store、Vary `*`、不允许状态码、未知长度/过大 Body、Trailer 或 SSE 时不写缓存。
-- Host、scheme、escaped path 和原始 query 按 D16/architecture 规范形成键；隐式 `Accept-Encoding` 变体按 D13 实现；不记录原始 query，不增加 D35 自定义 key 能力。
+- Host、scheme、escaped path 和原始 query 按 D16/architecture 规范形成键；D13 的 implicit `Accept-Encoding` variant 必须按 D42 已确认的 Transport-effective 语义计算，不能只读取缓存入口的原始请求头；不记录原始 query，不增加 D35 自定义 key 能力。
 - 301/308、206、WebSocket、SSE、任意动态 API 不纳入 v1 缓存；`/fileserver` 不作为默认规则。
 - PROBE/EDF/周期扫描不是 v1 工作项；配置中存在探测字段不代表运行时已实现。
 - 配置错误（CFG-005）必须启动失败；存储初始化/恢复类故障才可按 LIFE-002 禁用缓存并让 Tunnel 继续。
@@ -974,24 +979,25 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 顺序 | 工作与范围 | 先写的测试 / 验收 | 为什么按此顺序 |
 | --- | --- | --- | --- |
 | 0. 基线 / 任务规格 | 每个任务写清需求编号、输入/输出、失败行为、文件范围、非目标；检查 lock、Go 版本、组装、patch boundary、file-size。 | `./scripts/verify.sh 2026.3.0`；确认组装 commit 与 lock 一致。 | 排除环境和上游漂移，避免把基础设施错误误判成代码缺陷。 |
-| 1. T1 未完成配置接线 | 先为现有 `Requested`/`FromEnv` 链路补真实 `prepareTunnelConfig` 集成测试；再按 CFG-006 接入 CLI/主配置来源并合并到同一 `cache.Config`；必要时只在 `patches/0002-config.patch` 允许路径接线。 | YAML-only 触发加载；显式 env false 最终关闭；非法总开关带字段错误；CLI/env/独立文件/主配置逐对优先级；严格配置错误启动失败；日志无配置敏感值。 | 配置决定缓存何时能启动；先固定配置合并和失败语义，避免运行时有多个互相矛盾的开关。 |
-| 2. T2 键、规则和请求准入 | 建 `key.go`、运行时规则匹配/策略代码；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
-| 3. T3 响应准入、Vary 与 freshness | 拆分响应可缓存性、Cache-Control/Age 和 Vary 解析；`Accept-Encoding` 隐式参与 variant。 | 状态码与禁止头表驱动；Vary 多值/缺失/`*`；头名大小写；Age/s-maxage/max-age/Expires/Date；no-store/private/no-cache/must-revalidate/immutable；200/203/204 及 206/3xx/5xx。 | 在任何响应可被 HIT 前先完成响应安全判断和变体隔离，避免缓存欺骗及用户内容串用。 |
-| 4. T4 Store / recovery / index | 先实现 Store API、元数据 schema、Generation、原子提交和启动恢复；I/O 通过 `StoreFS` seam，时钟通过 `Clock` seam。 | 临时目录布局、分片、权限/符号链接；Body 先于元数据；写入/rename/fsync/磁盘满 failpoint；进程中断后重开；孤儿 Body、缺 Body 元数据、损坏 JSON/schema；租约与旧对象不损坏。 | 先独立证明磁盘数据不出现半成品，再让 HTTP 请求路径依赖它；故障范围更小、复现更稳定。 |
-| 5. T5 单请求 MISS tee | 通过 T4 Store 流式复制 origin Body；只在成功读至 EOF、长度/限制校验通过后提交；客户端中断则 abort。 | 首次请求仍原样流式回源；完整响应写入；中断、读错、超限、长度不符不提交；内存不会随 Body 大小增长；HEAD/204 语义。 | 单请求先明确 Body 消费、关闭和提交责任，再引入并发，不把两个问题混在一个失败里。 |
-| 6. T6 HIT + singleflight | 先做已存对象的 freshness HIT/Body replay，再合并同 Key 并发 MISS；限制等待者数并支持取消；不可缓存响应不共享。 | 第二个请求 HIT 且 origin 调用数不增加；100 并发同 Key 只回源一次；等待者取消、上限、leader 错误、不可缓存响应、请求身份旁路。 | 用单请求路径验证数据正确，再测竞态；singleflight 必须在经过安全准入之后，防止 leader 私有结果泄漏。 |
-| 7. T7 条件再验证 | 对 ETag/Last-Modified 做条件请求；304 合并受允许的头，保留 Body；200 经重新准入后原子替换。 | ETag/Last-Modified 请求头；304 Body 不丢；200 替换；404/410 与 5xx/超时边界；validator 不跨 variant；旧 generation 不能覆盖新结果。 | 先实现正确的更新路径，再让 stale 策略复用验证结果。 |
-| 8. T8 Grace/Keep/refresh | 按 freshness 与 HTTP directive 决定 stale；只为允许的错误使用 stale；刷新任务有界并可取消。 | `fakeClock` 覆盖 Fresh/Grace/Keep 边界；must-revalidate/no-cache；503 与连接错误 stale；401/403/404/410 不 stale；max_stale；refresh 竞争。 | stale 错误可能掩盖源站权限/删除；必须在再验证和错误分类确定后实现。 |
-| 9. T10/T11 管理、观测、生命周期 | 实现低基数指标、脱敏结构化日志、受保护 Admin/PURGE/BAN、Stop 有界；PURGE 与在途写入通过 generation/CAS 协调。 | 未授权访问、loopback/token、常量时间验证；精确/前缀/host purge；在途提交不复活；指标计数/标签；日志敏感字段扫描；关闭/重启/SIGTERM。 | 管理操作和关闭会影响在途任务；要依赖已实现的 Store generation、flight 和 refresh 状态。日志/关键计数应从 T2/T5 起逐步添加，而非最后补。 |
-| 10. T13 GoToSocial 端到端集成 | 用真实组装二进制和 GoToSocial 验证 `/assets`；回归 cloudflared 原代理行为；`/fileserver` 默认零读写。 | ETag/304、状态与 headers、重复请求 HIT、Range/API/S3 302 bypass；关闭缓存前后行为对照；需要开启 `/fileserver` 时先由维护者确认风险。 | 单元和 httptest 不能证明真实接入点、Edge 请求形态和应用行为兼容。 |
-| 11. T14 / T9 | 核心完成后实现 D21 响应头；功能默认关闭且只能显式规则启用。T9 不执行，除非另有批准。 | D21/CF-001/002 的默认关闭、private/no-store/Set-Cookie/身份请求/源站同名头测试；PROBE 当前标 Deferred/N/A，不计 v1 通过或失败。 | 将响应头注入与核心缓存分开实现以控制风险，但 D21 仍是 v1 验收项；PROBE 则确实延期。 |
+| 1. T1 未完成配置接线 | 先为现有 `Requested`/`FromEnv` 链路补真实 `prepareTunnelConfig` 集成测试和配置来源单独加载测试；维护者确认 D43 的字段级/对象级合并及规则列表语义后，再接入 CLI/主配置并把最终值交给同一 `cache.Config`；必要时只在 `patches/0002-config.patch` 允许路径接线。 | YAML-only/JSON-file-only 加载；显式 env false；字段未设置、false、零、空和非法值；逐对来源优先级；规则列表不被静默拼接；文件变更重启生效；严格错误启动失败；最终 Engine Config 断言；日志无敏感值。 | 来源顺序已定，但 merge 粒度未定；先确认 D43 才能避免“解析通过、启动结果不同”的歧义。 |
+| 2. D42 Accept-Encoding 设计门 | 用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`（测试文件留在忽略目录，不改 tracked upstream/patch），`httptest.Server` 检查 AE Header map 的键存在性和值；M0 首选保留 Transport 并对不确定请求旁路。 | 缺失/显式空值/gzip/identity/`gzip;q=0`/`br, gzip`；源站 gzip 与 identity 响应矩阵，包括 gzip 请求→identity 响应、identity 请求→gzip 响应；Transport 后 Body/headers/`ContentLength`；MISS→HIT 客户端编码接受性；关闭缓存仍原样。 | 使用真实上游构造而非 mock；默认 Transport 无法证明表示一致时，旁路比修改上游或入口请求头更安全。 |
+| 3. T2 键、规则和请求准入 | 建 `key.go`、运行时规则匹配/策略代码；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
+| 4. T3 响应准入、响应头、Vary 与 freshness | 加 `response_headers.go`；拆分 hop-by-hop 过滤、Cache-Control parser、Vary 和 Age/freshness；按已确认的 D42 计算有效 AE variant。 | 状态码与禁止头表驱动；动态 `Connection` 字段；Cache-Control quoted-string/重复/非法值；Vary 多值/缺失/`*`；Age/s-maxage/max-age/Expires/Date；200/203/204 及 206/3xx/5xx。 | 在任何响应可被 HIT 前先完成响应安全判断、end-to-end header 过滤和变体隔离。 |
+| 5. T4 Store / recovery / index | 先实现 Store API、元数据 schema、Generation、原子提交和启动恢复；I/O 通过 `StoreFS` seam，时钟通过 `Clock` seam。用 `os.CreateTemp` 在缓存文件系统内建临时文件，并按平台验证 `os.Rename` 语义。 | 临时目录布局、分片、权限/符号链接；Body 先于元数据；写入/rename/fsync/磁盘满 failpoint；进程中断后重开；孤儿 Body、缺 Body 元数据、损坏 JSON/schema；租约与旧对象不损坏。 | 先独立证明磁盘数据不出现半成品，再让 HTTP 请求路径依赖它；故障范围更小、复现更稳定。 |
+| 6. T5 单请求 MISS tee | 通过 T4 Store 流式复制 origin Body；只在成功读至 EOF、长度/限制校验通过后提交；客户端中断则 abort。 | 首次请求仍原样流式回源；完整响应写入；中断、读错、超限、长度不符不提交；内存不会随 Body 大小增长；HEAD/204 语义。 | 单请求先明确 Body 消费、关闭和提交责任，再引入并发，不把两个问题混在一个失败里。 |
+| 7. T6 HIT + singleflight | 先做已存对象的 freshness HIT/Body replay，再合并同 Key 并发 MISS；限制等待者数并支持取消；不可缓存响应不共享。 | 第二个请求 HIT 且 origin 调用数不增加；100 并发同 Key 只回源一次；等待者取消、上限、leader 错误、不可缓存响应、请求身份旁路。 | 用单请求路径验证数据正确，再测竞态；singleflight 必须在经过安全准入之后，防止 leader 私有结果泄漏。 |
+| 8. T7 条件再验证 | 对 ETag/Last-Modified 做条件请求；304 合并受允许的头，保留 Body；200 经重新准入后原子替换；回放/合并前再次过滤 hop-by-hop headers。 | ETag/Last-Modified 请求头；304 Body 不丢；200 替换；404/410 与 5xx/超时边界；validator 不跨 variant；旧 generation 不能覆盖新结果；Connection 动态字段不被重放。 | 先实现正确的更新路径，再让 stale 策略复用验证结果。 |
+| 9. T8 Grace/Keep/refresh | 按 freshness 与 HTTP directive 决定 stale；只为允许的错误使用 stale；刷新任务有界并可取消。 | `fakeClock` 覆盖 Fresh/Grace/Keep 边界；must-revalidate/no-cache；503 与连接错误 stale；401/403/404/410 不 stale；max_stale；refresh 竞争。 | stale 错误可能掩盖源站权限/删除；必须在再验证和错误分类确定后实现。 |
+| 10. T10/T11 管理、观测、生命周期 | 实现低基数指标、脱敏结构化日志、受保护 Admin/PURGE/BAN、Stop 有界；PURGE 与在途写入通过 generation/CAS 协调。 | 未授权访问、loopback/token、常量时间验证；精确/前缀/host purge；在途提交不复活；指标计数/标签；日志敏感字段扫描；关闭/重启/SIGTERM。 | 管理操作和关闭会影响在途任务；要依赖已实现的 Store generation、flight 和 refresh 状态。日志/关键计数应从 T2/T5 起逐步添加，而非最后补。 |
+| 11. T13 GoToSocial 端到端集成 | 用真实组装二进制和 GoToSocial 验证 `/assets`；回归 cloudflared 原代理行为；`/fileserver` 默认零读写。 | ETag/304、状态与 headers、重复请求 HIT、Range/API/S3 302 bypass；关闭缓存前后行为对照；需要开启 `/fileserver` 时先由维护者确认风险。 | 单元和 httptest 不能证明真实接入点、Edge 请求形态和应用行为兼容。 |
+| 12. T14 / T9 | 核心完成后实现 D21 响应头；功能默认关闭且只能显式规则启用。T9 不执行，除非另有批准。 | D21/CF-001/002 的默认关闭、private/no-store/Set-Cookie/身份请求/源站同名头测试；PROBE 当前标 Deferred/N/A，不计 v1 通过或失败。 | 将响应头注入与核心缓存分开实现以控制风险，但 D21 仍是 v1 验收项；PROBE 则确实延期。 |
 
 阶段完成的定义：该阶段的新增测试先在错误实现/缺失实现下失败；相关测试通过；覆盖关键反例和错误路径；`go test -race` 覆盖新增并发代码；日志和错误不泄漏敏感字段；review 无未处理 High；测试状态和需求映射更新。不得用总覆盖率替代关键需求逐项验收。
 
 ### 23.4 每个代码增量的 TDD 循环与命令
 
 1. 从表中选一个可独立验收的最小切片，列出需求编号、非目标、要改的自有文件和允许的 patch 文件。
-2. 先新增一个能表达失败行为的测试：优先表驱动、确定性时钟、临时目录；断言响应、origin 调用次数、落盘/未落盘、状态和错误，不以“无 panic”当验收。
+- 先新增一个能表达失败行为的测试：优先表驱动、确定性时钟、临时目录；断言响应、origin 调用次数、落盘/未落盘、状态和错误，不以“无 panic”当验收。T2/T3 之前必须完成 D42 的 Transport/Accept-Encoding 行为测试并由维护者确认策略。
 3. 在 `.build/<tag>/` 验证测试确实编译并按预期失败；测试无法在旧实现失败时，先修测试或复核需求，不继续写实现。
 4. 只改达到该测试所需的最小代码；实现后重组装，避免对着过期的 `.build/.../cache` 运行测试。
 5. 验证顺序：目标测试 → `go test ./cache/...` → 新增并发路径的 `go test -race ./cache/...` → `go vet ./cache/...` → 里程碑运行 `./scripts/verify.sh 2026.3.0`。涉及上游 patch 时另跑 `./scripts/check-patch-boundary.sh 2026.3.0`。
@@ -1028,6 +1034,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off go vet ./cache/...
 | 并发偶发失败 | 先 `go test -run <具体用例> -count=1 -v` 复现，再 `go test -race -run <具体用例>`；需要时多次执行 | 锁顺序、flight 生命周期、等待者取消、Body lease、generation CAS。Race 失败阻断，不靠重试判通过。 |
 | 只有上游包失败 | 精确记录包/测试/环境；与未修改上游基线比较；核实补丁路径和请求/body 语义 | 区分本项目回归、上游变化和环境错误。已知 ICMPv6 用例仅按仓库规则 `-skip TestConcurrentRequestsToSameDst`，不得修改上游测试或扩大 skip。 |
 | 日志或指标泄漏/高基数 | 捕获测试 logger / registry 输出并扫描禁止字段和值；检查 label 集合 | 只允许 hash、枚举 reason/status 等；绝不输出 Body、Cookie、Authorization、Signature、完整 query、token 或源站内部路径。 |
+| Accept-Encoding 表示不一致 | 用源站记录线上请求头的 `httptest.Server`，同时断言缓存入口请求头、Transport 后 Body/headers/长度 | `httpService` 的 Transport 可能自动加 gzip 并解压；D42 未确认前不得把入口头原样当作源站有效 variant，不能安全判定时旁路。 |
 
 每个问题记录：需求编号、最小复现命令、期望/实际、日志或测试证据（脱敏）、分类（实现/规范/上游/环境）、根因、修复和回归结果。先复现并定位，再改逻辑；如果发现需求和 Accepted 决策冲突，暂停代码并更新决策，不改测试期望绕过安全边界。
 
@@ -1044,11 +1051,27 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off go vet ./cache/...
 | 测试 | 标准库 `testing`、`net/http/httptest`、`t.TempDir`、自建可控 `Clock`/`StoreFS`/`fakeOrigin` | 不加 `testify` 或模拟框架依赖；替身只覆盖真实可注错边界。 |
 | HTTP cache 库 | v1 不直接依赖客户端缓存/通用代理缓存库 | private/client-side 缓存语义不等于共享代理缓存；如确需引入 RFC parser，先提交依赖评估（维护状态、许可、依赖树、共享语义、安全性、替代方案）并获维护者批准。 |
 
-**为什么不先加库：** 项目已锁定依赖边界，单实例与对象规模按 D4 使用文件系统；新增抽象若没有具体调用点不会降低关键风险。只有测试证明标准库实现不可维护或不正确时，才走依赖评估和 ADR，不因上游间接依赖存在就默认允许 cache 直接 import。
+标准库优先映射（供 T2-T10 选用；不要为“用上 API”而增加无必要抽象）：
+
+| API | 任务 | 使用边界 |
+| --- | --- | --- |
+| `net/http`、`io` | T2/T3/T5-T8 | RoundTripper、Body 流和响应语义；Transport 可能改变线上请求/响应，须按 D42 验证。 |
+| `net/url` | T2 | 用 `RequestURI`/`EscapedPath` 建键；query 不解析、不重排。 |
+| `net/textproto`、`http.Header` | T3/T7 | header 名规范化与字段枚举；hop-by-hop 动态字段由 `Connection` 声明决定并需逐值过滤。 |
+| `mime.ParseMediaType` | T3 | 解析 Content-Type/SSE 判定，不以脆弱的前缀比较替代 media type 解析。 |
+| `encoding/json` | T4 | 元数据 schema 编解码与版本校验。 |
+| `os.CreateTemp`、`os.Rename`、`filepath`、`io/fs` | T4/T5 | 临时文件、同文件系统提交和路径操作；通过 `StoreFS` 注错，并验证目标 OS 的 rename/打开文件语义。 |
+| `crypto/sha256`、`hash/fnv` | T2/T4 | SHA-256 用于对象 key/body 校验；FNV 仅用于 shard 选择，绝不作为安全身份。 |
+| `sync`、`sync/atomic`、`context` | T4/T6/T8/T10 | 复合状态用锁；atomic 只用于独立计数/简单状态；异步任务必须可取消并有界。 |
+| `crypto/subtle.ConstantTimeCompare`、`errors.Is/As` | T10 / 全部 | token 常量时间比较；错误分类/包装保持可检查类型。 |
+| `container/heap` | T9（PROBE Deferred） | 只有维护者重新批准 PROBE 后才考虑；当前 v1 不实现 EDF。 |
+| `time`、`testing`、`net/http/httptest` | 全部 | 生产时间通过 `Clock`；测试用可控时钟、标准 testing、httptest 和 TempDir，不用 `time.Sleep`。 |
+
+**为什么不先加库：** v1 不增加任何直接依赖。项目已锁定依赖边界，单实例与对象规模按 D4 使用文件系统；新增抽象若没有具体调用点不会降低关键风险。只有测试证明标准库实现不可维护或不正确时，才走依赖评估和 ADR，不因上游间接依赖存在就默认允许 cache 直接 import。HTTP cache-control、Vary、Age 和 hop-by-hop 处理虽由内部实现，但必须按协议语法独立测试，不能用简化的字符串切分替代。
 
 ### 23.7 发布前的额外门槛
 
-- 在真实 Git checkout 中确认 `git diff`、状态、分支和忽略规则；当前无 `.git` 的编辑工作区不能作为最终 PR 审查证据。
+- 当前本地 Git 分支为 `main`，初始提交为 `955f077`，无 remote。配置 remote/PR 前确认工作区 diff、分支和忽略规则，并在对应目标提交上重跑完整门禁。
 - 落地并实际运行对应的 GitHub Actions / 上游同步 / 依赖扫描 / Release 工作流；`scripts/verify.sh` 通过不代表这些 CI 存在。
 - 完成适用于 v1 的需求矩阵、覆盖率关键路径核对（核心包 >70%，关键路径 >80%）、race、vet、故障注入、日志隐私扫描和 GoToSocial `/assets` 冒烟。
 - 只把实际执行过的项目标记为通过；PROBE、Admin rules reload 等 Deferred/Proposed 功能标记为 N/A/Deferred，不计入当前 v1 通过。

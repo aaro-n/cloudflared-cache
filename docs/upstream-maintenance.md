@@ -22,8 +22,8 @@
 ```text
 .build/<upstream-tag>/
 ├── cache/                    # 从本仓库 cache/ 复制
-├── proxy/proxy.go            # 已应用 patch
-├── config/configuration.go   # 已应用 patch
+├── proxy/proxy.go            # 已应用 patch (0001)
+├── config/configuration.go   # 未修改（0002 预留，尚未应用）
 ├── orchestration/            # 已应用 patch
 ├── cmd/cloudflared/tunnel/   # 已应用 patch
 └── ... 上游其余源码

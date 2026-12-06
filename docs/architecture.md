@@ -38,7 +38,9 @@ cache/
   config.go        // 配置结构、默认值、校验、ByteSize/Duration
   key.go           // 基础键、变体键、规范化
   policy.go        // 请求/响应准入、规则匹配
-  freshness.go     // Cache-Control、Age、Fresh/Stale
+  freshness.go     // Age、Fresh/Stale
+  cachecontrol.go  // Cache-Control 指令语法与策略解析
+  response_headers.go // hop-by-hop 过滤、end-to-end headers 规范化
   vary.go          // Vary 解析与变体
   store.go         // Body/Metadata 读写、原子提交
   index.go         // 分片内存索引、LRU
@@ -80,11 +82,23 @@ cache/
 | bbolt、Badger、Pebble、NutsDB、Redis | 当前禁止 | 与 D4 的标准库文件存储决策冲突；变更前必须提出并获批新 ADR |
 | `log/slog` | 不替换现有 logger | 虽为标准库，但本项目沿用 cloudflared 的 `zerolog`；迁移需另行评估，不在缓存任务内顺手替换 |
 
+标准库优先使用提示（按职责选用，不要求每个模块都用）：
+
+| 标准库能力 | 用途 | 限制 |
+| --- | --- | --- |
+| `os.CreateTemp`、`os.Rename`、`filepath`、`io/fs` | T4/T5 临时文件、路径和存储 | 临时文件必须在缓存文件系统内；rename 的同文件系统/平台语义需测试，不假设可覆盖仍打开的文件。 |
+| `hash/fnv` | T4 内存索引分片 | 只选择 shard，不得作为对象身份或安全 key；对象身份仍使用 SHA-256。 |
+| `sync`、`sync/atomic`、`context` | 锁、独立计数、取消与生命周期 | 复合不变量用锁；atomic 只用于独立计数/简单状态，不拼装跨字段事务。 |
+| `crypto/subtle`、`errors` | Admin token 常量时间比较、错误分类 | token 比较使用 `subtle.ConstantTimeCompare`；错误分类用 `errors.Is/As` 保留类型。 |
+| `net/url`、`net/http`、`net/textproto`、`mime` | URL/escaped path、HTTP、头字段规范化、Content-Type | 不用简单字符串切分替代 Cache-Control 或 HTTP token 语法解析。 |
+| `container/heap` | EDF 优先队列 | 只在 PROBE 获批后用于 T9；v1 不引入/实现该调度器。 |
+| `testing`、`net/http/httptest`、`t.TempDir` | 单元/集成/临时存储测试 | 使用可控 `Clock`/`StoreFS`/`fakeOrigin`，不用真实等待和外部 mock 依赖。 |
+
 新增第三方依赖或扩大 `cache/` 直接依赖白名单前，必须说明：具体调用点、是否已在锁定上游模块中、许可证、维护状态、传递依赖、Go 版本、构建体积/资源影响、共享代理缓存语义、安全性、替代方案和测试计划。仅“上游 go.mod 已有”不自动等于 `cache/` 可直接依赖。
 
 PROBE 专用依赖在 PROBE Deferred from v1 期间不进入 v1 依赖集合。
 
-## 4. 请求路径与引擎接口
+## 3. 请求路径与引擎接口
 
 ```go
 type Origin interface {
@@ -115,7 +129,7 @@ func (p *Proxy) roundTrip(origin ingress.HTTPOriginProxy, req *http.Request) (*h
 - 不改变 `ingress` 的 URL 改写逻辑；
 - 关闭缓存就是一次 nil 判断，行为完全不变。
 
-### 4.1 内部接口
+### 3.1 内部接口
 
 ```go
 type Origin interface {
@@ -148,7 +162,7 @@ type Scheduler interface {
 - 存储接口不向 HTTP 层暴露本地路径。
 - 适配层不持有 cloudflared 的 Tunnel 私有状态。
 
-### 4.2 错误分类
+### 3.2 错误分类
 
 | 错误 | 含义 | HTTP 行为 |
 | --- | --- | --- |
@@ -189,7 +203,7 @@ baseKey = SHA-256(
 - 解析响应 `Vary`，头名小写。
 - `Vary: *` → 不缓存。
 - 变体值：按头名排序，每个 `name=normalizedValues`，缺失用空标记。
-- 隐式加入 `Accept-Encoding`（规范化：小写、去空格、按 token 排序）。
+- 隐式加入 `Accept-Encoding`（规范化：小写、去空格、按 token 排序），但有效值必须反映源站线上请求与缓存所持表示。锁定上游 Transport 的自动压缩行为及待确认策略见 D42；未确认前不得仅以缓存入口原始头值宣称已解决该语义。
 - 变体头总大小超过 8 KiB → 不缓存。
 
 最终对象键：`baseKey || variantHash`。
@@ -222,6 +236,8 @@ baseKey = SHA-256(
 - 不是 206；
 - 请求不是 HEAD（HEAD 只读）。
 
+`response_headers.go` 在存储和回放时剥离固定 hop-by-hop 字段（Connection、Keep-Alive、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization 等）及 `Connection` 动态声明的字段；这些字段本身不使其他条件合格的响应旁路。含 Trailer 的响应仍因 Trailer 语义旁路；101 不在可缓存状态集合内。
+
 ### 6.3 静态文件 / 目录语义
 
 - 主匹配维度是 `hosts` + `path_prefixes` / `paths`；未匹配默认 BYPASS。
@@ -241,7 +257,8 @@ s-maxage > max-age > (Expires - Date) > 规则 TTL 回退
 ```
 
 - 规则 TTL 只在没有显式新鲜度时使用。
-- `no-cache` 允许存储，但每次复用前验证。
+- `no-cache` 允许存储，但每次复用前必须验证。
+- 存储/重放响应头使用独立的 `response_headers.go` 过滤层：移除固定 hop-by-hop 字段及 `Connection` 中动态点名的字段；回放和 304 合并前再次过滤，不能假设 Transport 已清理所有来源响应。Cache-Control 在 `cachecontrol.go` 按指令语法解析，不使用逗号简单切分；语法错误、重复值冲突或无法安全解释的指令保守旁路。
 - `must-revalidate`/`proxy-revalidate` 过期后不得 stale。
 - `immutable` 在新鲜期内不触发验证。
 

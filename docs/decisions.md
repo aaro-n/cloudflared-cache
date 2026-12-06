@@ -39,7 +39,7 @@
 | D31 | 缓存规则独立于可远程下发的 ingress，但复用 host/path 匹配与 origin 解析 | Accepted |
 | D32 | 配置规模策略：小规模用环境变量，10+ 站点用挂载文件；内联 JSON 64 KiB 上限 | Accepted |
 | D33 | 规则顺序采用第一条匹配生效，不照搬 Cloudflare 的叠加/最后匹配胜出 | Accepted |
-| D34 | TTL 支持 respect_origin/override_origin；clamp 和 status TTL 作为后续增强 | Proposed |
+| D34 | TTL 模式（respect_origin/override_origin/clamp/status_ttl）整体作为后续增强；v1 规则 TTL 仅作无显式新鲜度时的回退（D11） | Proposed |
 | D35 | cache key 的自定义 query/header/cookie 白名单作为后续增强；v1 保持安全默认 | Proposed |
 | D36 | 不做云端规则控制台；可选本地 Admin 规则查看/校验/reload，默认关闭 | Proposed |
 | D37 | 接入方式采用 Fork + 小补丁白名单；不使用 `-overlay` 全文件副本 | Superseded by D40 |
@@ -47,6 +47,8 @@
 | D39 | 发布形态：发布仓库为 cloudflared Fork 本身（`cache/` 在仓库根）；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 自编译二进制 | Superseded by D41 |
 | D40 | 仓库不保留上游代码；CI/发布时按 tag + commit 拉取上游，复制 `cache/`，应用 `patches/` 组装 | Accepted |
 | D41 | 发布形态：独立组装仓库 + GitHub Releases + 官方镜像固定 digest + COPY 二进制 | Accepted |
+| D42 | 缓存层与上游 Transport 的 Accept-Encoding 有效语义 | Proposed（T2/T3 前置门槛） |
+| D43 | 配置来源优先级的合并粒度 | Proposed（T1 接线前置门槛） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -110,9 +112,9 @@
 
 ### D13 隐式 `Accept-Encoding`
 
-- 即使源站没有 `Vary: Accept-Encoding`，缓存键也包含规范化后的 `Accept-Encoding`。
-- 原因：Go Transport 可能在无该头时自动加 gzip 并透明解压，导致长度和 Body 语义变化。
-- 后果：只降低命中率，不产生错误响应。
+- 即使源站没有 `Vary: Accept-Encoding`，缓存 variant 也必须区分有效的编码协商，以避免不同表示串用。
+- “有效值”不能未经验证地等同于缓存入口的原始请求头：锁定上游 `http.Transport` 在请求缺少该头时可能自动发送 gzip，并对自动请求的 gzip 响应透明解压。
+- D42 是该 Accepted 目标的实现语义补充，仍为 Proposed；D42 确认前，T2/T3 不得假设仅规范化入口头就满足 D13。
 
 ### D17 singleflight
 
@@ -201,10 +203,10 @@
 - 与 CloudFront 的 behavior 顺序、nginx 的“更具体优先”心智更接近。
 - 如果未来确实需要叠加，可增加显式 `continue`，但不作为第一版。
 
-### D34 TTL 模式
+### D34 TTL 模式（Proposed，后续增强）
 
-- 第一版支持 `respect_origin`（默认）和 `override_origin`。
-- 后续可选 `clamp`（min/default/max，参考 CloudFront）和 `status_ttl`（参考 Cloudflare）。
+- **v1 不实现 `ttl_mode` 字段**；规则 TTL 只在源站无显式新鲜度时作回退（D11），无 override/clamp 语义。
+- 后续增强（实现前需先确认本决策为 Accepted）：`respect_origin`（默认，等价 v1 行为）、`override_origin`、`clamp`（min/default/max，参考 CloudFront）和 `status_ttl`（参考 Cloudflare）。
 - 不照搬 CloudFront 的“min TTL > 0 可以覆盖 private/no-store”；本项目永远不覆盖 `private`/`no-store`。
 - `no-cache` 只有显式 `ignore_origin_no_cache` 才可覆盖。
 
@@ -265,6 +267,40 @@
 - 容器镜像可选：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时。
 - 版本命名：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
 
+### D42 Accept-Encoding 与上游 Transport（Proposed）
+
+状态：**Proposed；T2/T3 运行时实现前置门槛，未确认前不得把客户端请求头直接当作源站线上有效值。**
+
+事实（cloudflared `2026.3.0`）：
+
+- `ingress/origin_service.go` 构造 `http.Transport` 时未设置 `DisableCompression`；默认值为 `false`。
+- `httpService.RoundTrip` 将请求交给该 Transport。Go `net/http` 的默认行为是在请求没有 `Accept-Encoding` 时可能自动请求 gzip，并对 Transport 自行请求到的 gzip 响应透明解压；显式设置该头时不会按同一路径自动解压。
+- 缓存引擎位于 origin 调用前，看见的请求头可能不同于源站实际收到的头；响应 Body、`Content-Encoding` 和 `Content-Length` 也可能已被 Transport 变换。因此，仅把原始请求的 `Accept-Encoding` 加进 key 尚不足以证明 Vary 正确。
+
+必须先以锁定上游真实 `newHTTPTransport` 和 `httptest.Server` 验证。按请求 AE 覆盖：缺失、显式空值、`gzip`、`identity`、`gzip;q=0`、`br, gzip`；按源站响应覆盖 gzip 与 identity，包括 `gzip` 请求返回 identity、`identity` 请求违反约定返回 gzip。捕获源站线上 Header map（不能只用 `Header.Get`，要区分键缺失与空值），检查 Transport 后 Body/headers/`ContentLength`。随后验证 MISS 和 HIT 回放给客户端的 Body、`Content-Encoding`、`Content-Length` 与客户端接受能力一致。
+
+M0 的优先建议是**方案 B（保留 Transport 默认行为 + 保守旁路）**：只缓存能证明源站请求表示、缓存对象和客户端回放一致的请求；缺少证据时旁路。这不等于按原始 Header 字符串猜测。维护者应基于测试确认允许缓存的 AE 子集后，才将它改为 Accepted。
+
+其他候选方案：
+
+- **方案 A：** 缓存边界显式控制有效 `Accept-Encoding`；必须证明不把编码后的响应发给不接受该编码的客户端，且不会不当改变源站语义。当前不建议直接把 `identity` 写成默认请求头。
+- **方案 C：** 禁用上游 Transport 自动压缩；这需要修改当前补丁白名单外的 `ingress/origin_service.go`，属于未来架构选项，必须先获准扩展补丁边界并做代理回归，不得作为 M0 的私自改动。
+
+在策略获批前，禁止声称“仅按客户端原始 Accept-Encoding 生成 variant 已解决压缩问题”，也不得未经测试修改请求头或上游 Transport。
+
+### D43 配置来源合并粒度（Proposed）
+
+状态：**Proposed；完成 T1 的多来源合并接线前置确认。** CFG-006 已确定来源顺序 `CLI > env > standalone file > main config > defaults`，但尚未明确“来源优先级”在部分字段设置时如何合并。
+
+必须由维护者在实现前确认：
+
+- **字段级覆盖**：高优先级来源只覆盖自己显式设置的字段，低优先级来源的其他字段保留；规则数组如何选择仍需明文规定，不能默认拼接。
+- **整对象替换**：某一高优先级配置来源存在时，整个 `cache.Config` 由该来源替换；若总开关等环境变量仍需覆盖，必须明确作为例外。
+
+无论选哪种，都必须区分“未设置”“显式 false/零/空值”和“非法值”；尤其 `TUNNEL_CACHE_ENABLED=false` 覆盖低优先级 YAML `enabled: true` 已由 CFG-GATE-003 确认，D43 不得重新打开这项决定。规则来源之间仍遵守 CFG-004 的冲突规则，不得悄悄把两组规则拼接。规则数组是否整体替换或追加也须明确；追加会改变 D33 的第一条匹配结果，不得默认为 append。
+
+验收测试须检查解析函数结果和真实 `prepareTunnelConfig` 最终交给 Engine 的 `Config`：逐对同字段优先级、部分来源只给一字段、规则来源选择、字段缺失/显式 false/零/空列表和非法值、校验发生在合并前还是合并后。维护者确认前可以写各来源独立解析/加载测试、门控路径测试，以及已 Accepted 的显式 false 测试；不得给未定义的跨来源部分配置写最终合并断言，也不得实现多来源 merge。
+
 ## 3. 已确认的决策（2026-12-05）
 
 以下 6 项由用户于 2026-12-05 确认“全部按推荐”，状态改为 Accepted；实现必须按“推荐”列执行。
@@ -278,13 +314,15 @@
 | D21 | `Cloudflare-CDN-Cache-Control` 注入默认关闭 | Accepted |
 | D24 | 覆盖 `/assets` 的 `no-cache` 默认关闭，只做 304 验证 | Accepted |
 
-以下仍为 Proposed，属后续版本增强，不影响 v1 默认行为：
+以下仍为 Proposed；D34-D36 是后续增强，D42 是 T2/T3 前的协议语义门槛，D43 是 T1 配置合并前的语义门槛：
 
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
 | D34 | TTL clamp / status TTL | Proposed（v2） |
 | D35 | cache key 自定义 query/header/cookie 白名单 | Proposed（v2） |
 | D36 | 本地 Admin 规则查看/校验/reload | Proposed（可选 v1.1） |
+| D42 | Accept-Encoding 与上游 Transport 的有效表示协商 | Proposed（需在 T2/T3 前确认） |
+| D43 | 高优先级配置来源是字段级覆盖还是整份 `cache.Config` 替换；规则列表如何继承/替换 | Proposed（需在 T1 合并接线前确认） |
 
 ## 4. 决策变更流程
 

@@ -47,8 +47,8 @@ type failFS struct {
 | --- | --- |
 | CACHE-001 | GET/HEAD/POST；HEAD 不覆盖 Body；HEAD 命中 GET 元数据 |
 | CACHE-002 | HTTP/2 形态与 QUIC 形态；host 大小写/端口/IPv6；query 顺序；fragment；哈希碰撞 |
-| CACHE-003 | `Vary: Accept-Language`；`Vary: *`；多值头；重启后变体命中 |
-| CACHE-004 | s-maxage/max-age/Expires/Date/Age 表驱动；no-store/private/no-cache/must-revalidate/immutable |
+| CACHE-003 | `Vary: Accept-Language`；`Vary: *`；多值头；重启后变体命中；D42 的 AE 输入/源站响应矩阵（缺失、显式空值、gzip、identity、`gzip;q=0`、`br, gzip`；源站 gzip/identity 及不合规响应）、线上 Header map、Transport 后 Body/headers/`ContentLength` 和 MISS→HIT 客户端回放语义 |
+| CACHE-004 | s-maxage/max-age/Expires/Date/Age 表驱动；no-store/private/no-cache/must-revalidate/immutable；重复/多字段 Cache-Control、quoted-string 中逗号/转义、非法语法和未知 directive 保守旁路 |
 | CACHE-005 | 200/203/204；500 不覆盖；404/410 默认不缓存；206 不缓存 |
 
 ### 3.2 规则与安全
@@ -87,7 +87,7 @@ type failFS struct {
 | --- | --- |
 | STALE-001/002/003 | grace 内 stale；must-revalidate；keep 边界；503 stale；404/410 不 stale；max_stale |
 | CONC-001/002/003 | 100 并发同 Key；等待者取消；等待者上限；队列满；PROBE 相关的同对象任务去重仅在增强纳入版本后验收 |
-| HTTP-001/002/003/004/005 | Range/206；Upgrade/101；SSE/未知长度；逐跳头；HEAD 三种顺序 |
+| HTTP-001/002/003/004/005 | Range/206；Upgrade/101；SSE/未知长度；固定和 `Connection` 动态 hop-by-hop 字段被剥离且 end-to-end 字段保留；otherwise eligible 响应仍可缓存；Trailer/101 依各自规则旁路；HEAD 三种顺序 |
 
 ### 3.6 管理、观测、生命周期
 
@@ -130,7 +130,7 @@ type failFS struct {
 | CFG-003 | JSON 多规则；非法 JSON/未知字段/超限规则失败 |
 | CFG-004 | 简单变量与 JSON 同时设置 → 启动失败；全局变量两种模式生效 |
 | CFG-005 | 缺失路径/非法时长/非法大小/非法 Host 的字段级报错；覆盖 DNS/IP/IPv6、端口 1/65535、空/非数字/越界端口、URL、路径和部分通配符 |
-| CFG-006 | 优先级 CLI > env > 独立文件 > 主配置 > 默认；逐对覆盖测试；显式 `TUNNEL_CACHE_ENABLED=false` 的关闭优先级；日志无敏感值。CLI/主配置接线未实现前，将对应项标记为未实现，不得报告通过 |
+| CFG-006 | 优先级 CLI > env > 独立文件 > 主配置 > 默认；逐对来源覆盖；D43 确认字段级/整对象合并粒度和规则列表语义；显式 `TUNNEL_CACHE_ENABLED=false` 优先；断言传给 Engine 的最终 Config；日志无敏感值。D43/CLI/主配置接线未完成前不得报告通过 |
 | CFG-007 | 挂载 JSON/YAML 文件启动；只有文件来源时也能触发加载；YAML 的 `cache.enabled: true` 不依赖 `TUNNEL_CACHE_ENABLED`；显式环境变量 `false` 优先；文件变更重启生效；10+ 规则 |
 | CFG-008 | 64 KiB 内联上限/8 KiB 警告/4 MiB 文件/1000 规则/单规则 8 KiB 边界测试 |
 | CFG-009 | 可选 rules/reload 端点；默认关闭；非法文件不切换；无远程下发 |
@@ -146,6 +146,7 @@ type failFS struct {
 | `TestRequestedExplicitFalseOverridesConfigSource` | 显式 false 不因文件来源触发启动加载 | CFG-006 / CFG-007（仅启动门控） |
 | `TestRequestedInvalidEnableStillRequestsLoad`、`TestRequestedInvalidEnableThenFromEnvFails` | 非法总开关不会被预先判为“未启用”，并在解析阶段返回字段错误 | CFG-005 |
 | `TestFromEnvEnvOverridesYAML`、`TestFromEnvEnvDisabledOverridesYAML` | 环境变量覆盖 YAML 全局值，包括显式关闭 | CFG-006（部分优先级） |
+| `TestValidateProbeSchedulerEnum` | `probe.scheduler` 只接受 `edf`，其他值启动失败 | CFG-005 |
 | `TestValidateRuleHosts` | 支持 Host 与拒绝非法格式/端口 | CFG-005 |
 | `TestFromEnvJSONRules`、`TestFromEnvFileRules`、`TestFromEnvYAMLRules`、`TestRequestedJSONSourcesWithoutEnableEnv` | JSON、JSON 文件和独立 YAML 的解析路径与请求门控 | CFG-003 / CFG-007 |
 | `TestFromEnvJSONUnknownField`、`TestParseYAMLConfigUnknownField` | 严格拒绝未知配置字段 | CFG-003 / CFG-007 |
@@ -166,6 +167,20 @@ type failFS struct {
 
 上述三个配置门控单元用例已加入代码树；仍建议新增组装后的 `prepareTunnelConfig` 集成测试，验证真实上游启动接线。测试未实现或未执行前，表中“待补”不得改成“通过”。
 
+### 3.12 配置来源合并 D43（Proposed）
+
+> CFG-006 已确定来源顺序；D43 尚未确定部分来源如何合并。以下测试不得把某一种合并模型预先写成通过标准。D43 确认前可做独立解析和启动加载路径测试；跨来源的最终 Config 断言暂缓，但 CFG-GATE-003 的显式 `TUNNEL_CACHE_ENABLED=false` 优先行为已被 Accepted，继续按固定要求测试。
+
+| 用例 | 输入 / 动作 | 断言 | 当前状态 |
+| --- | --- | --- | --- |
+| D43-PARSE-001 | 分别只提供 CLI、env、JSON 文件、独立 YAML、main `cache:` 来源 | 每个来源独立解析成功或返回来源/字段错误 | 可先写，预期不依赖 merge 策略 |
+| D43-GATE-001 | 各来源单独经过 `prepareTunnelConfig` 启动门控 | 应请求加载的来源会加载；非法配置 fail-fast；不只测试 `Requested` helper | 可先写；最终合并结果除已 Accepted 项外待定 |
+| CFG-GATE-003 | YAML `enabled: true` + 显式 `TUNNEL_CACHE_ENABLED=false` | 最终总开关为 false | 已 Accepted，不属于 D43 可重新选择的事项 |
+| D43-MERGE-001 | 低优先级配置含多个字段，高优先级来源只设置其中一个 | 未覆盖字段保留还是重置，按 D43 决定后断言 | 等 D43 确认 |
+| D43-MERGE-002 | 低/高优先级都包含 rules，或高优先级省略/显式提供空 rules | 整体替换/其他获批规则语义；保持 D33 第一条匹配顺序 | 等 D43 确认；禁止默认追加或静默拼接 |
+| D43-MERGE-003 | 低优先级含有被高优先级覆盖的非法值 | 定义各来源解析、合并后校验顺序；最终仍保留 CFG-005 字段级错误和 fail-fast | 等 D43 确认；不得静默吞掉配置错误 |
+| D43-ENGINE-001 | 多来源合并完成后调用真实启动链路 | Engine 收到的 Config 与获批 merge 结果逐字段一致 | 等 D43 确认后编写最终期望 |
+
 ## 4. 集成测试场景
 
 可编程源站至少模拟：核心缓存/条件验证场景按当前版本验收；无 Validator 的同长度变化主动探测仅在 PROBE 获批纳入版本后执行。
@@ -182,7 +197,9 @@ type failFS struct {
 - Chunked/未知长度；
 - SSE；
 - WebSocket Upgrade；
-- Vary；
+- Vary（含 `Accept-Encoding` 与 Transport 线上值对照，D42）；
+- Cache-Control 重复字段、quoted-string 逗号/转义和非法语法；
+- hop-by-hop 响应头、多个 `Connection` 字段及其动态命名字段：断言清洗后可缓存字段仍命中、连接专属字段不回放；Trailer/101 按独立准入规则旁路；
 - Set-Cookie；
 - Authorization/Cookie/Signature；
 - 302 + Location（S3 预签名）；
@@ -251,6 +268,8 @@ go run ./scripts/filesize/main.go
 ```
 
 ## 8. 日志隐私扫描
+
+除敏感字段外，决策日志字段须符合 OBS-003 固定列表：`TestEngineLogFixedFields` 逐行断言不出现白名单外字段（如 `method`）；`TestEngineDisabledEmitsNoLog` 锁定 LIFE-001：关闭的引擎逐请求零开销透传、不产生决策日志。
 
 测试应自动扫描日志输出，确保不出现：
 

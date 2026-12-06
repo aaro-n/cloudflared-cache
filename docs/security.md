@@ -43,7 +43,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 威胁 | 缓解 |
 | --- | --- |
 | Range/206 被错误当作完整对象 | 第一版 Range/If-Range/206 一律旁路 |
-| 请求走私 / 逐跳头重放 | 存储/重放时剥离 Connection、Keep-Alive、Transfer-Encoding、TE、Trailer、Upgrade 等逐跳头 |
+| 请求走私 / 逐跳头重放 | 存储/重放时剥离 Connection、Keep-Alive、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization 等固定 hop-by-hop 字段，并剥离所有由 `Connection` 动态点名的字段 |
 | 未知长度/流式响应被无限缓冲 | 只缓存 `ContentLength >= 0` 且不超过 max_object_size 的响应；SSE/流式旁路 |
 | 101 Switching Protocols 被缓存 | Upgrade/101 一律旁路 |
 | Trailer 丢失或误用 | 有 Trailer 的响应不缓存 |

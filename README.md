@@ -21,14 +21,16 @@
 | [`docs/requirements.md`](docs/requirements.md) | 合并规范、讨论增量、GTS 实测后的需求基线与验收条件 |
 | [`docs/static-cache.md`](docs/static-cache.md) | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 |
 | [`docs/rule-model.md`](docs/rule-model.md) | Cloudflare Cache Rules、CloudFront cache policies/behaviors 对比与规则模型 |
-| [`docs/decisions.md`](docs/decisions.md) | D1-D41 架构决策，含状态和理由 |
+| [`docs/decisions.md`](docs/decisions.md) | D1-D43 架构决策，含状态和理由 |
 | [`docs/architecture.md`](docs/architecture.md) | 组件、状态机、接口、存储、并发、热更新 |
 | [`docs/config-reference.md`](docs/config-reference.md) | 完整 YAML/环境变量/默认值/校验/示例 |
 | [`docs/gotosocial.md`](docs/gotosocial.md) | GTS 响应头实测、隐私语义、预设、待确认问题 |
 | [`docs/security.md`](docs/security.md) | 威胁模型、跨用户泄漏、键污染、探测 SSRF、管理接口、存储安全 |
 | [`docs/phase0-recon.md`](docs/phase0-recon.md) | cloudflared 真实调用链和接入点 |
-| [`docs/implementation-plan.md`](docs/implementation-plan.md) | 分阶段任务、文件清单、里程碑 |
+| [`docs/implementation-plan.md`](docs/implementation-plan.md) | 分阶段任务、文件清单、准备度与逐步执行/测试手册 |
+| [`docs/schedule.md`](docs/schedule.md) | MVP 与完整 v1 的排期、测试门禁、库选择和文件规模预算 |
 | [`docs/testing.md`](docs/testing.md) | 测试矩阵、故障注入、性能、验收 |
+| [`docs/verification.md`](docs/verification.md) | 本地验证命令与结果记录（不替代 CI） |
 | [`docs/operations.md`](docs/operations.md) | Docker 部署、管理 API、指标、日志、升级、排障 |
 | [`docs/upstream-maintenance.md`](docs/upstream-maintenance.md) | 上游跟踪、补丁白名单、CI、分支、AI 边界 |
 | [`docs/file-size-gate.md`](docs/file-size-gate.md) | 单文件代码规模门禁；接入方式为 patches + CI 组装 |
@@ -111,8 +113,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off go test ./cache/...
 
 ## 下一步
 
-1. 已确认的决策见 [`docs/decisions.md`](docs/decisions.md)：D8/D9/D10/D20/D21/D24 按推荐 Accepted；D40/D41 为组装与发布形态。
+1. 决策状态见 [`docs/decisions.md`](docs/decisions.md)：D8/D9/D10/D20/D21/D24、D40/D41 已 Accepted；D42（Accept-Encoding 与上游 Transport 的有效表示）和 D43（配置来源合并粒度）仍为 Proposed。
 2. 代码现状：环境变量/JSON/YAML 解析和引擎骨架存在；`Engine.RoundTrip` 仍透传。仓库中有 4 个补丁文件，但只有组装验证通过后才算应用成功。
-3. 按 [`docs/implementation-plan.md`](docs/implementation-plan.md) 继续实现：
-   -   T2 起：键、规则匹配、请求准入；之后再实现新鲜度、存储、HIT/MISS、stale、Admin 和指标；周期性主动 PROBE 属于 v1 后可选增强；
-   - 默认只启用 `/assets` 安全配置，`/fileserver` 保持关闭。
+3. 按 [`docs/schedule.md`](docs/schedule.md) 与 [`docs/implementation-plan.md`](docs/implementation-plan.md) 继续实现：先补配置来源独立加载/启动测试；D43 确认后再接多源 merge；用真实 Transport 测试确认 D42，M0 推荐对表示不确定请求旁路。未确认前不得接入依赖猜测的配置 merge 或 Accept-Encoding variant HIT。
+   - 默认只启用 `/assets` 安全配置，`/fileserver` 保持关闭；周期性主动 PROBE 属于 v1 后可选增强。
