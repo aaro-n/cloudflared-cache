@@ -47,11 +47,11 @@ type failFS struct {
 | --- | --- |
 | CACHE-001 | GET/HEAD/POST；HEAD 不覆盖 Body；HEAD 命中 GET 元数据 |
 | CACHE-002 | HTTP/2 形态与 QUIC 形态；host 大小写/端口/IPv6；query 顺序；fragment；哈希碰撞 |
-| CACHE-003 | `Vary: Accept-Language`；`Vary: *`；多值头；重启后变体命中；D42 的 AE 输入/源站响应矩阵（缺失、显式空值、gzip、identity、`gzip;q=0`、`br, gzip`；源站 gzip/identity 及不合规响应）、线上 Header map、Transport 后 Body/headers/`ContentLength` 和 MISS→HIT 客户端回放语义。D42 实验分两层（Transport 行为层 / 缓存契约层）分开编写，失败可归因；D42b 必须明确存储表示与表示相关响应头（`Content-Encoding`/`Content-Length`）的删除/重建条件 |
+| CACHE-003 | `Vary: Accept-Language`；`Vary: *`；多值头；重启后变体命中；D42b 契约矩阵（见上注）：缺失/空/非法语法旁路；`gzip` vs `gzip;q=1` 同 Key；`gzip;q=1, br;q=0.5` vs `gzip;q=0.5, br;q=1` 不同 Key；`gzip, identity` ≡ `identity, gzip`；`identity` ≠ `gzip;q=0`；重复/冲突指令旁路；wildcard 与 allowlist 交互；源站违反协商（identity 请求→gzip 响应）响应准入旁路；HIT 二次校验失败回源；CL 与实际字节不符拒存；D42a Transport 层证据见 `phase0-recon.md` §4.4.1 |
 | CACHE-004 | s-maxage/max-age/Expires/Date/Age 表驱动；no-store/private/no-cache/must-revalidate/immutable；重复/多字段 Cache-Control、quoted-string 中逗号/转义、非法语法和未知 directive 保守旁路 |
 | CACHE-005 | 200/203/204；500 不覆盖；404/410 默认不缓存；206 不缓存 |
 
-> D42b 五项契约（请求准入/变体 Key/响应准入/存储表示/HIT 回放）必须作为整体验收；响应 CE 可接受性为独立纯函数，表驱动覆盖 `gzip;q=0`、identity 隐式可接受与显式排除、`*;q=0`、链式/多值 `Content-Encoding`、非法语法（解析失败 = 拒绝缓存）。注意区分：响应编码校验决定“能否返回给当前客户端”，变体 Key 决定“能否与另一请求共享”，两者独立。
+> D42b 已 Accepted（2026-12-06）：五项契约（请求准入/变体 Key/响应准入/存储表示/HIT 回放）整体实现与验收。变体 Key 为**规范化完整协商指令**（保留 q 值与 wildcard，废弃集合归并）：`gzip;q=1, br;q=0.5` 与 `gzip;q=0.5, br;q=1` 不同 Key；`gzip, identity` ≡ `identity, gzip`；`gzip` ≡ `gzip;q=1`；`identity` ≠ `gzip;q=0`。响应 CE 可接受性按 RFC 9110 §12.5.3（identity 隐式可接受；`identity;q=0`/`*;q=0` 排除 identity），为独立纯函数，覆盖链式/多值 `Content-Encoding`、非法语法（解析失败 = 拒绝存储）；客户端显式列出的未知合法 token 属协议可接受，v1 对其 BYPASS 属实现策略，需维护编码 allowlist 并测试 wildcard 交互。补充验收：HIT 二次校验失败按 MISS 回源；`Content-Length` 与实际存储字节数不符拒绝存储；`representation` 属 schema 版本，表示变更需迁移/隔离。
 
 ### 3.2 规则与安全
 
@@ -181,9 +181,12 @@ type failFS struct {
 | D43-GATE-001 | 各来源单独经过 `prepareTunnelConfig` 启动门控 | 应请求加载的来源会加载；非法配置 fail-fast；不只测试 `Requested` helper | 可先写；最终合并结果除已 Accepted 项外待定 |
 | CFG-GATE-003 | YAML `enabled: true` + 显式 `TUNNEL_CACHE_ENABLED=false` | 最终总开关为 false | 已 Accepted，不属于 D43 可重新选择的事项 |
 | D43-MERGE-001 | 低优先级配置含多个字段，高优先级来源只设置其中一个 | 未覆盖字段保留还是重置，按 D43 决定后断言 | 等 D43 确认 |
-| D43-LAYER-001 | 各来源解析为部分配置层，逐字段断言 Set 状态（未设置/显式 false/零/空串/空列表/null） | 每来源独立解析；Set 状态正确；运行时 Config 保持值字段 | 可先写；结构等 D43 确认机制后固定 |
-| D43-LAYER-002 | `rules: null`、`rules: []`、缺省 `rules` 三种输入 | `null` 报配置错误；`[]` 清空；缺省继承 | 等 D43 确认 |
-| D43-LAYER-003 | CLI 显式传入 flag 与 CLI 内置默认值的覆盖范围 | 只覆盖显式传入项，内置默认不覆盖文件 | 等 D43 确认 |
+| D43-LAYER-001 | 各来源解析为 `ConfigLayer`，逐字段断言 Set 状态（未设置/显式 false/零/空串/空列表） | 每来源独立解析；Set 状态正确；运行时 Config 保持值字段 | 已裁决（D43 Accepted）；随 T1b 实施 |
+| D43-LAYER-002 | `rules: null`、`rules: [null]`、`rules: []`、缺省 `rules` 四种输入 | `null`/`[null]` 报配置错误；`[]` 清空；缺省继承 | 已裁决；随 T1b 实施 |
+| D43-LAYER-003 | CLI 显式传入 flag 与 CLI 内置默认值的覆盖范围 | 只覆盖显式传入项，内置默认不覆盖文件 | 已裁决；随 T1b 接线实施 |
+| D43-LAYER-004 | JSON 重复键、键名大小写（`Max_Size`）、null 全位置、嵌套对象/数组/别名边界 | 全部拒绝；校验限定在缓存配置子树，不影响主配置其他部分 | 已裁决；随 T1b 实施 |
+| D43-LAYER-005 | ConfigLayer 与 Config 字段反射同步 | 两结构字段一一对应，新增字段漂移时测试失败 | 随机制实现落地 |
+| D43-LAYER-006 | 空缓存配置文件 | 视为 `{}`，不报错、不启用 | 已裁决；随 T1b 实施 |
 | D43-MERGE-002 | 低/高优先级都包含 rules，或高优先级省略/显式提供空 rules | 整体替换/其他获批规则语义；保持 D33 第一条匹配顺序 | 等 D43 确认；禁止默认追加或静默拼接 |
 | D43-MERGE-003 | 低优先级含有被高优先级覆盖的非法值 | 定义各来源解析、合并后校验顺序；最终仍保留 CFG-005 字段级错误和 fail-fast | 等 D43 确认；不得静默吞掉配置错误 |
 | D43-ENGINE-001 | 多来源合并完成后调用真实启动链路 | Engine 收到的 Config 与获批 merge 结果逐字段一致 | 等 D43 确认后编写最终期望 |

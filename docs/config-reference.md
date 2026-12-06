@@ -19,7 +19,7 @@
 - 未知字段在独立缓存文件中严格报错；在主配置中至少产生 warning。
 - 非法值一律启动失败，不得静默降级为“随便缓存”。
 
-> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG` 有解析代码；CLI `--cache-config` 与主配置 `cache:` 段尚未接入。未设置 `TUNNEL_CACHE_ENABLED` 时，存在规则来源会触发配置加载，独立 YAML 可自行设置 `enabled: true`；显式 `TUNNEL_CACHE_ENABLED=false` 则优先关闭。此处“已接入”仅指解析/启动门控，不代表缓存数据路径可用。CFG-006 的来源顺序已确定，但部分来源如何合并仍为 Proposed D43；接线前必须确认字段级/对象级语义及规则列表处理。D43 不改变已 Accepted 的 `TUNNEL_CACHE_ENABLED=false` 覆盖低优先级 YAML 行为。
+> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG` 有解析代码；CLI `--cache-config` 与主配置 `cache:` 段尚未接入。未设置 `TUNNEL_CACHE_ENABLED` 时，存在规则来源会触发配置加载，独立 YAML 可自行设置 `enabled: true`；显式 `TUNNEL_CACHE_ENABLED=false` 则优先关闭。此处“已接入”仅指解析/启动门控，不代表缓存数据路径可用。CFG-006 的来源顺序与合并粒度已确定（D43 Accepted：标量字段级覆盖、rules 整体替换、显式空列表=清空、CLI 仅显式 flag 生效、null/重复 JSON 键/非规范键名在缓存配置子树内拒绝、空缓存配置文件视为 `{}`、合并后统一校验）；CLI 与主配置接线（T1b）尚未实施。
 
 ## 2. 环境变量
 

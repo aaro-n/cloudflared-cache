@@ -59,6 +59,7 @@
 - v0.22.0（2026-12-06）：RULE-001 范围修正：v1 规则匹配仅限请求阶段属性，响应头规则匹配条件延期至 v2，新增 D44 并经维护者当日确认 Accepted；JSON 规则补齐 `request_headers` 解析（与 YAML 语义一致）；同步 requirements/testing/config-reference/implementation-plan/schedule。响应头安全准入不变，由响应准入（T3）独立执行。
 - v0.23.0（2026-12-06）：按维护者评审细化 D42/D43：D42 拆分为 D42a（Transport 事实调查，已于当日用真实 `newHTTPTransport` + `httptest` 完成并记录于 `phase0-recon.md` §4.4）与 D42b（缓存契约决策）；加入表示边界三协商点、存储表示/响应头重建问题与分层测试要求。D43 加入 ConfigLayer 方向（不指针化运行时 Config）与未决问题（CLI 覆盖范围、null/空值语义、字段同步防漂移）。D34–D36 补充延期与专项安全评审要求。
 - v0.24.0（2026-12-06）：D42b 契约结构定稿：五项契约（请求准入/变体 Key/响应准入/存储表示/HIT 回放）必须整体评审；登记保守候选基线（缺失/空 AE 先旁路）；区分响应编码校验与变体 Key 两个独立判断；要求 CE 可接受性为独立纯函数 + 表驱动测试。D43 解析器探针完成（YAML/JSON 字段显式状态/null/重复键/大小写行为实测，见 verification.md），探针不修改正式 Config。
+- v0.25.0（2026-12-06）：维护者裁决入库：D42 Accepted（含 D42b 缓存表示契约；变体 Key 修正为保留 q 值与 wildcard 的规范化完整协商指令，集合归并方案否决；CE 可接受性按 RFC 9110 §12.5.3 并区分协议可接受性与实现支持范围；HIT 二次校验失败回源；CL 一致性检查；representation 属 schema 版本）；D43 Accepted（ConfigLayer + 前置严格校验：JSON 重复键/严格小写键名/null 拒绝、严格校验限定在缓存配置子树、空缓存配置文件视为 {}、CLI 仅显式 flag、反射同步测试）。当前待决仅剩 D34-D36（后续增强）。
 - 待代码实现后回填：真实指标名、错误码、测试文件路径、性能实测数据。
 - 已确认：`decisions.md` 第 3 节的 6 项决策于 2026-12-05 按推荐改为 Accepted。
 - `file-size-gate.md` 已定稿：单文件门禁 Accepted；接入方式采用 patches + CI 组装（D40），`-overlay` 全文件副本方案已否决。
@@ -118,12 +119,13 @@
 - 上游 CI/每日同步、自动 PR、漏洞扫描和发布工作流尚未落地；相关文档是设计/草案，不代表已有自动化。
 - 已确认（2026-12-05，按推荐）：
   - D8 探测 SLA：预算允许时尽力覆盖，暴露风险指标，不承诺绝对时限；PROBE 本身 Deferred from v1。
+- 已确认（2026-12-06，维护者裁决）：D42（含 D42b 缓存表示契约：缺失/空 AE 旁路、保留 q 值/wildcard 的规范化协商 Key、CE 整链可接受性、原样存储 + HIT 二次校验回源）；D43（ConfigLayer 字段级覆盖 + rules 替换 + 前置严格校验限定缓存配置子树）。
   - D9 404/410：若未来启用 PROBE，连续 2 次、间隔 ≥1m 才失效。
   - D10 301/308：第一版不缓存。
   - D20 `/fileserver`：默认关闭，显式 opt-in 才匿名只读缓存。
   - D21 `Cloudflare-CDN-Cache-Control` 注入：默认关闭。
   - D24 覆盖 `/assets` 的 `no-cache`：默认关闭，只做 304 验证。
-- 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口（后续增强）；D42 Accept-Encoding 与 Transport 协商（T2/T3 前置门槛）、D43 配置来源合并粒度（T1 merge 接线前置门槛）。
+- 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口（后续增强）。D42（含 D42b 契约）、D43、D44 已于 2026-12-06 Accepted。
 
 ## 文档变更记录
 

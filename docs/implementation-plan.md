@@ -558,7 +558,7 @@ cache_write_errors_total
 
 - 文件：仓库根 `cache/config.go`、`cache/engine.go`；接入点通过 `patches/0001-proxy.patch`、`patches/0003-orchestration-config.patch`、`patches/0004-orchestrator.patch`、`patches/0005-tunnel-config.patch` 应用（4 个补丁；`patches/0002-config.patch` 预留给 CLI/主配置接线，尚未生成）。
 - 内容：默认关闭；关闭时请求直接走原 origin；环境变量简单目录模式（`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`PATHS`/`EXTENSIONS`/`TTL`）与 `TUNNEL_CACHE_RULES` JSON 模式；`TUNNEL_CACHE_RULES_FILE`/`CLOUDFLARED_CACHE_CONFIG` 文件模式；配置大小保护（内联 64 KiB、警告 8 KiB、文件 4 MiB、1000 规则）；配置校验；初始化失败降级。
-- 测试：关闭状态与原始 RoundTripper 的请求/响应/错误逐字段一致；非法配置启动失败；缓存目录不可写时降级；规则来源冲突失败；JSON/YAML 文件单独触发加载、文件变更重启生效、10+ 站点配置；内联/文件/规则大小边界失败。D43 确认前只断言各来源独立解析/加载及已 Accepted 的显式 false；D43 确认后再测试字段/对象合并、缺失/false/零/空值、规则列表和最终传给 Engine 的 `Config`。当前实现只有配置解析、禁用透传和引擎骨架；存储初始化失败降级尚未实现。
+- 测试：关闭状态与原始 RoundTripper 的请求/响应/错误逐字段一致；非法配置启动失败；缓存目录不可写时降级；规则来源冲突失败；JSON/YAML 文件单独触发加载、文件变更重启生效、10+ 站点配置；内联/文件/规则大小边界失败。D43 已 Accepted：按 ConfigLayer 实现并测试字段级覆盖、规则列表整体替换、显式空列表、CLI 显式 flag、null/重复键/大小写拒绝与最终传给 Engine 的 `Config`。当前实现只有配置解析、禁用透传和引擎骨架；存储初始化失败降级尚未实现。
 - 验收：LIFE-001、LIFE-002、CFG-001～008。CFG-009 仍为可选 Proposed，不计入 T1。
 
 ### T2：键 + 规则 + 请求准入（未实现）
@@ -927,8 +927,8 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 
 以下顺序按依赖和风险排序；person-day 与周级排期见 [`schedule.md`](schedule.md)。当前执行就绪度、每步测试命令、失败定位方法和依赖选择见第 23 节。
 
-1. **P0 基线与配置接线**：重复组装/验证锁定上游；补齐 CFG-GATE 和真实启动测试；先确认 D43 的字段/对象合并语义，再完成来源接线；确认非法配置 fail-fast、存储故障才降级。
-2. **D42 Accept-Encoding 设计门**：分两阶段。D42a（Transport 事实调查）已于 2026-12-06 用真实 `newHTTPTransport` + `httptest.Server` 完成，证据见 `phase0-recon.md` §4.4.1；当前进入 D42b 契约评审，按（请求准入/变体 Key/响应准入/存储表示/HIT 回放）五项整体批准，基线为保守候选（缺失/空 AE 先旁路），经维护者确认后才翻 Accepted。缺失/空值、gzip、identity、q=0、多编码及源站不合规响应都要覆盖；禁用自动压缩不属于当前 M0 patch 范围；未确认前不启用相关 MISS 写入或 HIT。
+1. **P0 基线与配置接线**：重复组装/验证锁定上游；补齐 CFG-GATE 和真实启动测试；D43 已 Accepted（字段级覆盖 + rules 替换 + Optional 层），按其实现 ConfigLayer、来源合并与真实启动接线；非法配置 fail-fast、存储故障才降级。
+2. **D42 AE 语义实现**：D42a 事实调查与 D42b 契约均已完成并 Accepted（2026-12-06）；按 D42b 契约实现 AE 解析、规范化变体 Key（保留 q 值/wildcard）与 ceAcceptable 纯函数，表驱动测试先行，暂不接入磁盘缓存；纯函数与真实 Transport 回归通过后才进 MISS/HIT 路径。缺失/空值、gzip、identity、q=0、多编码及源站不合规响应都要覆盖；禁用自动压缩不属于当前 M0 patch 范围。
 3. **T2 键、规则、请求准入**：先固定哪些请求允许进入缓存，默认旁路和用户隔离先于任何读写。
 4. **T3 响应准入、响应头、Vary、新鲜度**：在缓存 HIT 可用前处理安全过滤、Cache-Control 解析、变体身份和 RFC freshness。
 5. **T4 存储与恢复**：先证明原子提交、崩溃恢复、容量与文件系统边界可靠。
@@ -958,7 +958,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 配置接线 | 部分准备 | 环境变量和独立文件有解析路径；真实 `prepareTunnelConfig` 启动路径的集成测试缺失，CLI 与主配置来源尚未接线。CFG-006/007 在这些路径通过前不能标为完成。 |
 | 测试替身 | 部分准备 | 已有 6 个 `_test.go` 文件，使用标准 `testing`、临时目录和 `fakeOrigin`；可控 `Clock`、`StoreFS` 故障点及贯穿集成测试设施需在相关阶段添加。 |
 | CI / VCS | 部分准备 | 本地 Git 已初始化，分支 `main` 有初始提交 `955f077`；当前未配置 remote，本轮 D42/依赖规范文档改动尚待提交。GitHub Actions 工作流仍未落地；代码可在本地审查，但 PR/CI 需维护者配置远程和工作流。 |
-| 待维护者确认的范围 | D42/D43 Proposed 门槛 | D43：配置来源合并粒度须在 T1 接线前确认；D42：有效 Accept-Encoding 策略须在 T2/T3 前依据测试确认。`/fileserver` 默认关闭（D20），启用需接受删除后 TTL 窗口内残留风险；D34-D36 为后续 Proposed，T9 PROBE Deferred。 |
+| 待维护者确认的范围 | 已清空（2026-12-06） | D42（含 D42b 契约）、D43、D44 均已 Accepted；`/fileserver` 默认关闭（D20），启用需接受删除后 TTL 窗口内残留风险；D34-D36 为后续 Proposed，T9 PROBE Deferred。 |
 
 **结论：** 上游锁、工具链、本地 Git 和验证路径已具备，缓存功能本身尚未就绪。最近一次完整 `verify.sh` 在初始提交前执行，未绑定 `955f077`；代码实现前需在后续目标提交上重跑完整门禁。下一步先补 CFG-006/007 启动测试，确认 D43 后再接线配置来源；D42 测试和策略确认完成前，不启用依赖 AE 的缓存写入/HIT。不得把当前验证基线写成“缓存核心通过”。
 

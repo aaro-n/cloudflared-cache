@@ -16,8 +16,8 @@
 - 锁定上游：cloudflared `2026.3.0` / commit `d2a87e9b93456ad7f82417400f4209d513668487` / Go 指令 `1.24.0`；本机 Go `1.24.4`。
 - 配置解析和 `Engine` 透传骨架已存在；缓存 key、运行时规则匹配、freshness、持久化、MISS/HIT 和再验证尚未实现。
 - `./scripts/verify.sh 2026.3.0` 曾在本地通过，但运行时尚未绑定 `955f077`，详见 `verification.md`。正式开始代码前在当前 `main` 重跑，建立可追溯基线。
-- **D42 仍为 Proposed，是 T2/T3 cache data path 的阻塞门，分两阶段**：D42a（Transport 事实调查）已于 2026-12-06 完成，证据见 `phase0-recon.md` §4.4.1；下一步 D42b 按（请求准入/变体 Key/响应准入/存储表示/HIT 回放）五项契约整体评审，基线为保守候选方案（缺失/空 AE 先一律旁路），经维护者确认后才翻 Accepted；未确认前不启用依赖 AE 的缓存写入/HIT。禁用 Transport 压缩需改白名单外的 `ingress/origin_service.go`，不在 M0 擅自做。
-- **D43 仍为 Proposed，是 T1 多来源 merge 代码的阻塞门**：CFG-006 来源顺序已定，但字段级覆盖/整对象替换及规则列表语义未定。可以先写各来源独立解析和真实启动门控测试；未确认前不写多来源 merge 代码。实现方向倾向字段级覆盖 + 规则整体替换，采用独立部分配置层（`ConfigLayer`）而非把运行时 `Config` 指针化；机制实现前须确认。
+- **D42 已 Accepted（2026-12-06，含 D42b 缓存表示契约）**：缺失/空 AE 旁路；变体 Key 为保留 q 值与 wildcard 的规范化完整协商指令（集合归并方案已否决）；响应 CE 整链可接受性检查；存储原样字节并记录 representation；HIT 二次校验失败回源。实施顺序：AE 解析/规范化/ceAcceptable 纯函数与表驱动测试先行，暂不接入磁盘缓存，纯函数与真实 Transport 回归通过后才进 MISS/HIT 路径。
+- **D43 已 Accepted（2026-12-06）**：字段级覆盖 + rules 整体替换；泛型 `Optional[T]` + `ConfigLayer` + 前置严格校验（JSON 重复键、严格小写键名、null、嵌套/数组/别名边界），严格校验限定在缓存配置子树；空缓存配置文件视为 `{}`；CLI 仅显式 flag；合并后统一 Validate；反射同步测试防漂移。实施顺序：解析器测试 → 来源合并 → 真实启动接线，分阶段独立提交。
 - **D44 已确认 Accepted（2026-12-06）**：v1 规则匹配仅限请求阶段属性，响应头规则匹配条件延期至 v2；JSON 与 YAML 均支持 `request_headers`（JSON 解析已落地）。T2 据此实现；响应头安全准入由 T3 响应准入负责，不受影响。
 
 ## 2. 最小实现（M0：本地/受控试点，不是可发布 v1）
@@ -50,9 +50,9 @@
 | --- | ---: | --- | --- |
 | P0：基线 | 0.5–1 天 | 在 `main` 对当前源码重跑 `verify.sh`，记录目标 commit 和现有差异；复核组装与补丁边界。 | 锁定 commit、组装、patch boundary、基线 build/test/race/vet 可复现。 |
 | T1a：配置来源测试 | 0.5–1 天 | 补真实 `prepareTunnelConfig` 启动集成和各来源独立解析/加载测试；暂不写多来源合并。 | 默认关闭、YAML/JSON file-only 加载、已 Accepted 的显式 false、非法字段、文件重启生效、CFG-008 边界；不对未决部分 merge 写最终值断言。 |
-| D43：配置合并语义门 | 0.5–1 天 + 维护者确认 | 决定高优先级来源按字段覆盖还是整对象替换；明确 rules list 是替换或其他获批语义；确定显式空列表和校验时机。 | 用部分字段、规则列表、缺失/false/零/空值、错误覆盖场景确定最终 Engine `Config`；未确认不接 CLI/main merge。显式 `TUNNEL_CACHE_ENABLED=false` 仍按 CFG-GATE-003 固定覆盖。 |
+| D43：配置合并语义门 | 已完成（2026-12-06 裁决 Accepted） | 字段级覆盖 + rules 整体替换 + Optional 层已定；实现工作并入下方 T1b。 | 决策记录见 `decisions.md` D43；测试规格见 `testing.md` D43-LAYER-001..006。 |
 | T1b：配置来源接线 | 1–2 天 | 按已确认 D43 接 CLI > env > standalone file > main config > default，并保留 CFG-004 冲突检查；若 D43 未确认，此阶段停止在 merge 实现前。 | 来源逐对覆盖、部分来源只给一字段、规则列表语义、显式 false/零/空值、10+ 规则和 CFG-008、最终 Engine Config、配置错误 fail-fast、存储错误按 LIFE-002 降级。 |
-| D42：压缩语义决策门 | 1–2 天 + 维护者确认 | 保留 Transport 默认行为，先用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`，由 `httptest.Server` 记录源站线上 Header map（检查键存在性和值）；不改 tracked upstream/patch。 | 覆盖缺失、显式空值、gzip、identity、`gzip;q=0`、`br, gzip`；源站 gzip/identity 响应矩阵（gzip 请求→identity 响应、identity 请求→gzip 响应）；Transport 后 Body/headers/CL；断言 MISS/HIT 客户端 Body/CE/CL。M0 推荐保守旁路：只缓存可证明一致的请求；确认前无 AE 相关写入/HIT。 |
+| D42：AE 语义决策与实现 | 决策已完成（2026-12-06 Accepted，含 D42b 契约）；实现 1–2 天 | D42a 证据已采集（`phase0-recon.md` §4.4.1）；按 D42b 契约实现 AE 解析、规范化变体 Key（保留 q 值/wildcard）与 ceAcceptable 纯函数，表驱动测试先行，暂不接入磁盘缓存。 | 覆盖 testing.md CACHE-003 契约矩阵全部行；纯函数与真实 Transport 回归通过后才进 MISS/HIT 路径。 |
 | T2：键、匹配、请求准入 | 1–2 天 | 建议 `key.go`、`matcher.go`、`policy.go`；保留 `rules.go` 做配置解析。匹配仅限请求阶段属性（D44 Accepted）；响应头规则条件不在 v1。 | HTTP/2/QUIC 形态、Host/端口/IPv6、escaped path/raw query、路径边界、首条匹配；请求头条件各组合及 YAML/JSON 解析一致；身份头/Range/Upgrade/未匹配旁路。相关纯函数测试通过。 |
 | T3：HTTP 表示和响应准入 | 2–3 天 | `cachecontrol.go`、`response_headers.go`、`vary.go`、`freshness.go`；`engine.go` 只负责流程编排。 | Cache-Control 表驱动语法与保守策略；hop-by-hop 固定字段及 Connection 动态字段剥离；Vary/AE、RFC Age/freshness、状态码/长度准入；`go test ./cache/...`。 |
 | T4：存储、恢复、索引 | 2–4 天 | `store_fs.go`、`metadata.go`、`store.go`、`recover.go`、`index.go`、`evict.go`、`lease.go`，按职责拆分。 | `t.TempDir` + `StoreFS` failpoints：写/rename/fsync/磁盘满/损坏/中断/重开/符号链接/权限；旧 generation 不损坏；恢复不命中半成品；初始化失败按 LIFE-002 禁用缓存且 Tunnel 继续。新状态逻辑用 `Clock`。 |
