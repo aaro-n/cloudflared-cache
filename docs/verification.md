@@ -31,6 +31,14 @@
 - 执行命令：`./scripts/verify.sh 2026.3.0`，结果 `verify OK (2026.3.0)`：文件门禁 0 warnings、组装 4 补丁、patch boundary、`go build ./...`、相关包测试（按约定 `-skip TestConcurrentRequestsToSameDst`）、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建均通过。
 - 仍然未覆盖：见下节；缓存数据路径仍未实现。
 
+## 2026-12-06：RULE-001 范围修正与 D44（Accepted）
+
+- 本轮内容：新增 D44（v1 规则匹配仅限请求阶段属性；响应头规则匹配条件延期至 v2；JSON/YAML 均支持 `request_headers`），经维护者当日确认状态为 Accepted；`requirements.md` RULE-001 收窄；`testing.md`/`config-reference.md`/`implementation-plan.md`/`schedule.md` 同步；`cache/rules.go` JSON 规则补齐 `request_headers` 解析。
+- TDD 记录：`TestParseRulesJSONRequestHeaders` 先确认失败（`unknown field "request_headers"`），实现后通过。
+- 提交拆分：`01ab7a4`（docs：D42/D43 决策记录、排期与配置文档对齐）、`eda8c46`（cache：scheduler 枚举校验与决策日志字段修正）已先行提交；本条对应的 D44 变更在包含上述两个提交的工作树上执行下述门禁，并以同一内容提交。
+- 执行命令：`./scripts/verify.sh 2026.3.0`，结果 `verify OK (2026.3.0)`：文件门禁 0 warnings、组装 4 补丁、patch boundary、`go build ./...`、相关包测试（按约定 skip ICMPv6 用例）、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建均通过。门禁在提交前于与提交内容一致的工作树上执行。
+- 待办：D42/D43 仍为 Proposed 门槛，未决前不进入 T1 merge 接线与 T2/T3 运行时。
+
 ## 未覆盖范围
 
 - 本次不是缓存功能验收：`Engine.RoundTrip` 仍为透传骨架，缓存 key/policy/store/HIT/MISS/revalidation/stale/Admin/metrics 运行时尚未实现。

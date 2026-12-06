@@ -200,7 +200,8 @@ cache:
 - `paths`：精确路径。
 - `extensions`：可选附加过滤（例如 `[".css", ".js", ".webp"]`）；只有同时命中 host/路径规则才生效，不能单独构成缓存规则。
 - `methods`：默认 `GET`、`HEAD`。
-- `request_headers`：全部匹配才算命中；值做大小写不敏感的精确比较。
+- `request_headers`：全部匹配才算命中；值做大小写不敏感的精确比较。YAML 与 JSON 规则模式均支持该字段，解析结果一致（D44 Accepted）。
+- 响应头规则匹配条件不属于 v1（D44）；响应侧安全检查由统一响应准入独立执行，不因收窄减少。
 - 规则按数组顺序匹配，第一条命中生效。
 - 未匹配任何规则 → BYPASS。
 
@@ -286,6 +287,7 @@ cache:
 | `path` / `paths` | `rules[].match.paths` |
 | `extensions` | `rules[].match.extensions` |
 | `methods` | `rules[].match.methods` |
+| `request_headers` | `rules[].match.request_headers` |
 | `enabled` | `rules[].cache.enabled` |
 | `local_ttl` | `rules[].cache.ttl` |
 | `grace` / `keep` | `rules[].cache.grace/keep` |

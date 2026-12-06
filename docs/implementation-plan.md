@@ -326,7 +326,7 @@ current_age           = corrected_initial_age + resident_time
 | D21 | `Cloudflare-CDN-Cache-Control` 默认关闭，仅显式规则注入 | Accepted |
 | D24 | 仅允许规则显式覆盖 GoToSocial `/assets` 的 `no-cache` | Accepted |
 
-其他决策的 Accepted、Proposed、Deferred、Superseded 状态均以 `decisions.md` 为准；当前待确认项为 D34-D36、D42、D43。
+其他决策的 Accepted、Proposed、Deferred、Superseded 状态均以 `decisions.md` 为准；当前待确认项为 D34-D36、D42、D43；D44（规则匹配仅限请求阶段）已于 2026-12-06 确认为 Accepted，T2 按此实现。
 
 ## 8. 存储设计
 
@@ -563,8 +563,8 @@ cache_write_errors_total
 
 ### T2：键 + 规则 + 请求准入（未实现）
 
-- 文件：`cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`rules.go` 保持配置解析职责，避免混入运行时匹配。
-- 测试：HTTP/2 与 QUIC 两种请求形态；Host 大小写/端口/IPv6；query 顺序；Range/Upgrade/Authorization/Cookie；规则首条命中；路径边界 `/media` vs `/mediator`。
+- 文件：`cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`rules.go` 保持配置解析职责，避免混入运行时匹配。规则匹配只使用请求阶段属性（D44 Accepted）：响应头规则条件不在 v1，响应侧检查归 T3 的响应准入。
+- 测试：HTTP/2 与 QUIC 两种请求形态；Host 大小写/端口/IPv6；query 顺序；Range/Upgrade/Authorization/Cookie；规则首条命中；路径边界 `/media` vs `/mediator`；请求头条件缺失/相等/不等/多条件/头名大小写/重复多值；YAML 与 JSON `request_headers` 解析一致。
 - 验收：CACHE-001/002、RULE-001/002/003、HTTP-001/002。
 
 ### T3：响应准入、响应头、Vary 与新鲜度
@@ -981,7 +981,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 0. 基线 / 任务规格 | 每个任务写清需求编号、输入/输出、失败行为、文件范围、非目标；检查 lock、Go 版本、组装、patch boundary、file-size。 | `./scripts/verify.sh 2026.3.0`；确认组装 commit 与 lock 一致。 | 排除环境和上游漂移，避免把基础设施错误误判成代码缺陷。 |
 | 1. T1 未完成配置接线 | 先为现有 `Requested`/`FromEnv` 链路补真实 `prepareTunnelConfig` 集成测试和配置来源单独加载测试；维护者确认 D43 的字段级/对象级合并及规则列表语义后，再接入 CLI/主配置并把最终值交给同一 `cache.Config`；必要时只在 `patches/0002-config.patch` 允许路径接线。 | YAML-only/JSON-file-only 加载；显式 env false；字段未设置、false、零、空和非法值；逐对来源优先级；规则列表不被静默拼接；文件变更重启生效；严格错误启动失败；最终 Engine Config 断言；日志无敏感值。 | 来源顺序已定，但 merge 粒度未定；先确认 D43 才能避免“解析通过、启动结果不同”的歧义。 |
 | 2. D42 Accept-Encoding 设计门 | 用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`（测试文件留在忽略目录，不改 tracked upstream/patch），`httptest.Server` 检查 AE Header map 的键存在性和值；M0 首选保留 Transport 并对不确定请求旁路。 | 缺失/显式空值/gzip/identity/`gzip;q=0`/`br, gzip`；源站 gzip 与 identity 响应矩阵，包括 gzip 请求→identity 响应、identity 请求→gzip 响应；Transport 后 Body/headers/`ContentLength`；MISS→HIT 客户端编码接受性；关闭缓存仍原样。 | 使用真实上游构造而非 mock；默认 Transport 无法证明表示一致时，旁路比修改上游或入口请求头更安全。 |
-| 3. T2 键、规则和请求准入 | 建 `key.go`、运行时规则匹配/策略代码；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
+| 3. T2 键、规则和请求准入 | 建 `key.go`、运行时规则匹配/策略代码；匹配只使用请求阶段属性（D44 Accepted），响应头规则条件不在 v1；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；请求头条件各组合及 YAML/JSON 解析一致；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
 | 4. T3 响应准入、响应头、Vary 与 freshness | 加 `response_headers.go`；拆分 hop-by-hop 过滤、Cache-Control parser、Vary 和 Age/freshness；按已确认的 D42 计算有效 AE variant。 | 状态码与禁止头表驱动；动态 `Connection` 字段；Cache-Control quoted-string/重复/非法值；Vary 多值/缺失/`*`；Age/s-maxage/max-age/Expires/Date；200/203/204 及 206/3xx/5xx。 | 在任何响应可被 HIT 前先完成响应安全判断、end-to-end header 过滤和变体隔离。 |
 | 5. T4 Store / recovery / index | 先实现 Store API、元数据 schema、Generation、原子提交和启动恢复；I/O 通过 `StoreFS` seam，时钟通过 `Clock` seam。用 `os.CreateTemp` 在缓存文件系统内建临时文件，并按平台验证 `os.Rename` 语义。 | 临时目录布局、分片、权限/符号链接；Body 先于元数据；写入/rename/fsync/磁盘满 failpoint；进程中断后重开；孤儿 Body、缺 Body 元数据、损坏 JSON/schema；租约与旧对象不损坏。 | 先独立证明磁盘数据不出现半成品，再让 HTTP 请求路径依赖它；故障范围更小、复现更稳定。 |
 | 6. T5 单请求 MISS tee | 通过 T4 Store 流式复制 origin Body；只在成功读至 EOF、长度/限制校验通过后提交；客户端中断则 abort。 | 首次请求仍原样流式回源；完整响应写入；中断、读错、超限、长度不符不提交；内存不会随 Body 大小增长；HEAD/204 语义。 | 单请求先明确 Body 消费、关闭和提交责任，再引入并发，不把两个问题混在一个失败里。 |

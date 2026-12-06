@@ -53,9 +53,11 @@ type failFS struct {
 
 ### 3.2 规则与安全
 
+> D44（Accepted）：v1 规则匹配仅限请求阶段属性；响应头规则匹配条件不属于 RULE-001 的 T2 验收范围。响应侧安全准入（Set-Cookie、private/no-store、Vary、SSE、Trailer 等）由 T3 的响应准入测试覆盖，不混入规则匹配测试。
+
 | 需求 | 测试重点 |
 | --- | --- |
-| RULE-001 | 顺序匹配；路径边界；Host 大小写；请求头/响应头条件（各条件缺失、相等、不等、多条件组合） |
+| RULE-001 | 顺序匹配；路径边界；Host 大小写；请求头条件（缺失、相等、不等、多条件组合、头名大小写、重复/多值、第一条命中后不再选择后续规则、条件不满足时按既定匹配策略处理）；YAML 与 JSON 的 `request_headers` 解析结果一致 |
 | RULE-002 | Authorization/Cookie/Signature 隔离；Set-Cookie 不写；两个用户不共享 |
 | RULE-003 | read/write/all bypass 分离；bypass reason 指标 |
 | RULE-004 | 第一条匹配；未匹配旁路；结构化字段；无表达式注入 |

@@ -85,6 +85,9 @@ type jsonRule struct {
 	Paths        []string `json:"paths"`
 	Extensions   []string `json:"extensions"`
 	Methods      []string `json:"methods"`
+	// D44: request-phase header conditions must be expressible in every
+	// formal config source; matching semantics stay identical to YAML.
+	RequestHeaders map[string]string `json:"request_headers"`
 
 	Enabled             *bool      `json:"enabled"`
 	LocalTTL            string     `json:"local_ttl"`
@@ -110,6 +113,7 @@ func (jr jsonRule) toRule() (Rule, error) {
 		Paths:               normalizePaths(appendString(jr.Paths, jr.Path)),
 		Extensions:          normalizeExtensions(jr.Extensions),
 		Methods:             normalizeMethods(jr.Methods),
+		RequestHeaders:      jr.RequestHeaders,
 		Enabled:             boolValue(jr.Enabled, true),
 		IgnoreOriginNoCache: boolValue(jr.IgnoreOriginNoCache, false),
 		AnonymousOnly:       boolValue(jr.AnonymousOnly, true),

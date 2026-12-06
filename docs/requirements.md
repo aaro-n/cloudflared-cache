@@ -92,7 +92,7 @@ ANY -- explicit purge ------> INVALID
 
 | 编号 | 要求 | 验收 |
 | --- | --- | --- |
-| RULE-001 | 支持 Host、路径前缀、精确路径、方法、请求头/响应头条件；按顺序第一匹配生效；未匹配默认旁路 | 冲突结果确定；Host 大小写不敏感；`/media` 不匹配 `/mediator` |
+| RULE-001 | v1 规则匹配只使用请求阶段属性：Host、路径前缀、精确路径、方法、请求头条件；响应头规则匹配条件延期至 v2（D44 Accepted），响应头安全检查由响应准入独立执行、不因收窄减少；按顺序第一匹配生效；未匹配默认旁路 | 冲突结果确定；Host 大小写不敏感；`/media` 不匹配 `/mediator`；YAML 与 JSON 规则均支持 `request_headers` 且语义一致 |
 | RULE-002 | 默认 Authorization/Cookie/Signature 请求读写旁路；Set-Cookie 不存储；不得缓存私有响应 | 不同认证用户不共享对象；Cookie 请求默认旁路；Set-Cookie 不写入 |
 | RULE-003 | 分离 `bypass_read`、`bypass_write`、`bypass_all`；bypass reason 可观测 | read bypass 仍可按规则写；write bypass 不污染旧对象 |
 | RULE-004 | 规则模型参考 Cloudflare Cache Rules / CloudFront cache policies，但采用第一条匹配；v1 只支持结构化子集；表达式/正则/UA/Geo/Bot 不进入 v1 | 规则顺序确定；未匹配旁路；不存在表达式注入 |

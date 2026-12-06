@@ -51,6 +51,26 @@ func TestParseRulesJSONValid(t *testing.T) {
 	}
 }
 
+// D44: request-side header conditions must be expressible in every formal
+// config source; JSON rules must parse request_headers with the same pass-
+// through semantics as YAML.
+func TestParseRulesJSONRequestHeaders(t *testing.T) {
+	data := []byte(`[
+		{"name":"a","path_prefix":"/a","request_headers":{"X-Requested-With":"XMLHttpRequest"}},
+		{"name":"b","path_prefix":"/b"}
+	]`)
+	rules, _, err := ParseRulesJSON(data, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := rules[0].RequestHeaders; got["X-Requested-With"] != "XMLHttpRequest" || len(got) != 1 {
+		t.Fatalf("request_headers not parsed: %v", got)
+	}
+	if rules[1].RequestHeaders != nil {
+		t.Fatalf("unset request_headers should stay nil: %v", rules[1].RequestHeaders)
+	}
+}
+
 func TestParseRulesJSONUnknownField(t *testing.T) {
 	_, _, err := ParseRulesJSON([]byte(`[{"name":"a","path_prefix":"/a","bogus":1}]`), true)
 	if err == nil || !strings.Contains(err.Error(), "unknown field") {
