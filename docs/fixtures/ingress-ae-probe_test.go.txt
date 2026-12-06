@@ -1,0 +1,118 @@
+package ingress
+
+// D42a evidence fixture (2026-12-06): observe the real locked
+// newHTTPTransport behavior for Accept-Encoding variants against an
+// httptest origin. Purely observational - it asserts nothing about cache
+// behavior; results are recorded in docs/phase0-recon.md section 4.4.
+// This file lives in .build only; recreate it from the docs when needed.
+
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/rs/zerolog"
+)
+
+func gz(t *testing.T, s string) []byte {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write([]byte(s)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAEProbeTransportBehavior(t *testing.T) {
+	log := zerolog.Nop()
+	gzBody := gz(t, "gz-payload-0123456789")
+	plainBody := []byte("plain-payload-0123456789")
+
+	originModes := []struct {
+		name string
+		body []byte
+		ce   string // "" = omit Content-Encoding
+	}{
+		{"gzip", gzBody, "gzip"},
+		{"identity", plainBody, ""},
+	}
+
+	aeCases := []struct {
+		name string
+		set  bool
+		val  string
+	}{
+		{"missing", false, ""},
+		{"empty", true, ""},
+		{"gzip", true, "gzip"},
+		{"identity", true, "identity"},
+		{"gzip;q=0", true, "gzip;q=0"},
+		{"br,gzip", true, "br, gzip"},
+	}
+
+	for _, mode := range originModes {
+		mode := mode
+		t.Run("origin-"+mode.name, func(t *testing.T) {
+			var originAE string
+			var originAEKeyPresent bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				vals, ok := r.Header["Accept-Encoding"]
+				originAEKeyPresent = ok
+				originAE = strings.Join(vals, ",")
+				if mode.ce != "" {
+					w.Header().Set("Content-Encoding", mode.ce)
+				}
+				_, _ = w.Write(mode.body)
+			}))
+			defer srv.Close()
+
+			tr, err := newHTTPTransport(MockOriginHTTPService{}, OriginRequestConfig{}, &log)
+			if err != nil {
+				t.Fatalf("newHTTPTransport: %v", err)
+			}
+
+			for _, ae := range aeCases {
+				ae := ae
+				t.Run("ae-"+ae.name, func(t *testing.T) {
+					req, err := http.NewRequest(http.MethodGet, srv.URL+"/x", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if ae.set {
+						req.Header["Accept-Encoding"] = []string{ae.val}
+					}
+					resp, err := tr.RoundTrip(req)
+					if err != nil {
+						t.Fatalf("roundtrip: %v", err)
+					}
+					defer resp.Body.Close()
+					body, err := io.ReadAll(resp.Body)
+					if err != nil {
+						t.Fatalf("read body: %v", err)
+					}
+					ceVals, cePresent := resp.Header["Content-Encoding"]
+					clVals, clPresent := resp.Header["Content-Length"]
+					t.Logf("RESULT origin_seen_ae=%t:%q | sent_ae=%t:%q | resp CE present=%t vals=%v | resp CL header present=%t vals=%v | resp.ContentLength=%d | resp.Uncompressed=%t | body_is_gz=%t | body_len=%d | body_head=%q",
+						originAEKeyPresent, originAE, ae.set, ae.val,
+						cePresent, ceVals, clPresent, clVals,
+						resp.ContentLength, resp.Uncompressed,
+						bytes.Equal(body, gzBody), len(body), string(body[:min(len(body), 24)]))
+				})
+			}
+		})
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

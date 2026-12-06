@@ -119,6 +119,31 @@
 
 D13 的 implicit `Accept-Encoding` 目标仍有效，但“有效值”如何与当前 Transport 行为对应为 D42 Proposed。T2/T3 前需使用锁定 Transport 行为和 `httptest.Server` 覆盖头缺失、显式空值、`gzip`、`identity`、`gzip;q=0`、`br, gzip`；分别测试源站返回 gzip/identity，以及请求 gzip 返回 identity、请求 identity 却返回 gzip。捕获 Header map 以区分键缺失与显式空值，观察源站线上头与 Transport 后的 Body/headers/`ContentLength`，并断言 MISS→HIT 回放给客户端的 Body、`Content-Encoding`、`Content-Length` 和编码可接受性。优先使用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`，测试文件留在忽略目录、不进补丁；单纯用 mock RoundTripper 不足以验证自动压缩。策略获批前，单纯把客户端原始头放进 key 不算解决该问题。`DisableCompression` 方案会改动白名单外的 `ingress/origin_service.go`，需先获准扩展补丁边界。
 
+### 4.4.1 D42a 实测补充（2026-12-06，Go 1.24.4，锁定 `newHTTPTransport`）
+
+> 夹具：`docs/fixtures/ingress-ae-probe_test.go.txt`，复制为 `.build/2026.3.0/ingress/zz_ae_probe_test.go`（package ingress，调用未导出 `newHTTPTransport`）后运行 `go test ./ingress/ -run TestAEProbeTransportBehavior -v`。纯观察、无缓存断言；`.build` 重组装后夹具消失，从 docs 重建。
+
+实测矩阵（源站 gzip Body 45 字节，identity Body 24 字节；`origin_seen_ae` 为源站线上 Header map 中的键与值）：
+
+| 请求 AE | 源站响应 | 源站线上 AE | 响应 CE 头 | 响应 CL 头 | `ContentLength` | `Uncompressed` | 缓存层 Body |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 缺失 | gzip | `gzip`（自动补） | **删除** | **删除** | **-1** | true | 解压后明文（21 B） |
+| 缺失 | identity | `gzip`（自动补） | 无 | 保留 | 24 | false | identity |
+| `""`（空值） | gzip | `",gzip"` | **删除** | **删除** | **-1** | true | 解压后明文 |
+| `""`（空值） | identity | `",gzip"` | 无 | 保留 | 24 | false | identity |
+| `gzip` | gzip | `gzip` | `gzip` | 保留 | 45 | false | gzip 原样 |
+| `identity` | gzip（违规） | `identity` | `gzip` | 保留 | 45 | false | **gzip 原样，对该客户端不可回放** |
+| `gzip;q=0` | gzip（违规） | `gzip;q=0` | `gzip` | 保留 | 45 | false | 同上 |
+| `br, gzip` | gzip | `br, gzip` | `gzip` | 保留 | 45 | false | gzip 原样 |
+| 任一显式 AE | identity | 同请求值 | 无 | 保留 | 24 | false | identity 原样 |
+
+关键结论（供 D42b 使用）：
+
+1. 缺失与显式空值对 Transport 行为**等价**：都触发自动补 `gzip` 与透明解压；解压后响应被删除 `Content-Encoding` 与 `Content-Length` 头，`ContentLength=-1`——按现有响应准入（`ContentLength >= 0`）自然旁路，不能作为已知长度对象存储。
+2. 显式空值会被改写为 `",gzip"`，即空值不构成“显式声明、禁止自动压缩”，与缺失同一类。
+3. 显式非空 AE 时 Transport 完全透传：缓存层看到的就是源站线上表示（CE/CL 保留、长度确切）；但源站违反协商（`identity`/`gzip;q=0` 请求却返回 gzip）时，gzip Body 原样到达缓存层，**HIT 回放会把不兼容表示发给该客户端**，D42b 必须在响应准入加“响应 CE ∈ 客户端可接受集合否则旁路”的检查或同等机制。
+4. 显式 AE + 合规响应的透传表示，与 HIT 回放（无 Transport 参与）一致，是相对最安全的可缓存候选子集；最终子集由 D42b 契约确认。
+
 ### 4.5 配置热更新与探测目标
 
 - 每次远程配置更新都会重建 origin service 和 `Proxy`。
