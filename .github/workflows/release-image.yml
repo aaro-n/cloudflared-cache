@@ -1,15 +1,19 @@
-name: image
+name: release-image
 
-# Builds both the test image and the release image from the LATEST published
-# Cloudflare release tag (not main/latest source code). The tag and commit are
-# resolved at build time via scripts/detect-upstream.sh and recorded in OCI
-# labels and `cloudflared version`.
+# Release (formal) image, kept separate from the test image workflow.
+#
+# Builds from a Cloudflare *released* tag (never main) plus this project's code
+# at the checked-out commit. The CF tag/commit is resolved at build time and
+# recorded in OCI labels and the `cloudflared version` string.
 #
 # Triggers:
-#   - schedule (daily): build/push the test image of the latest CF release
-#   - workflow_dispatch: channel=test or channel=release
+#   - push tags v*      : build immediately from the tag's upstream version
+#                         (tag format: v<upstream>-cache.<rev>)
+#   - schedule (daily)  : build only if the latest published :latest image was
+#                         built from a different CF stable release; otherwise skip
+#   - workflow_dispatch : build manually from the latest CF stable release
 #
-# Both image types carry:
+# Every release image carries:
 #   - Cloudflare upstream release tag + SHA
 #   - this project's SHA
 #   - the resolved official base image digest
@@ -17,19 +21,15 @@ name: image
 # Scope: linux/amd64 only. Multi-arch (linux/arm64) is a follow-up.
 
 on:
+  push:
+    tags:
+      - "v*"
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
-      channel:
-        description: "Image channel"
-        type: choice
-        options:
-          - test
-          - release
-        default: test
       cache_rev:
-        description: "Cache release revision (release channel only; default: run number)"
+        description: "Cache release revision (default: run number)"
         type: string
         required: false
         default: ""
@@ -42,42 +42,99 @@ env:
   GOTOOLCHAIN: "auto"
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+      upstream_tag: ${{ steps.upstream.outputs.tag }}
+      upstream_commit: ${{ steps.upstream.outputs.commit }}
+      release_tag: ${{ steps.decide.outputs.release_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream tag and commit
+        id: upstream
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -eu
+          REPO="https://github.com/cloudflare/cloudflared"
+          if [ "$EVENT_NAME" = "push" ]; then
+            # Tag format: v<upstream>-cache.<rev>
+            TAG="${REF_NAME#v}"
+            TAG="${TAG%-cache.*}"
+            COMMIT="$(git ls-remote --tags "$REPO" "refs/tags/${TAG}^{}" | awk '{print $1}')"
+            if [ -z "$COMMIT" ]; then
+              COMMIT="$(git ls-remote --tags --refs "$REPO" "refs/tags/${TAG}" | awk '{print $1}')"
+            fi
+            if [ -z "$COMMIT" ]; then
+              echo "cannot resolve upstream commit for tag $TAG" >&2
+              exit 1
+            fi
+          else
+            OUT="$(./scripts/detect-upstream.sh)"
+            TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
+            COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
+          fi
+          echo "resolved upstream tag=$TAG commit=$COMMIT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_REV: ${{ inputs.cache_rev }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          set -eu
+          SKIP=false
+          if [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="$REF_NAME"
+          else
+            REV="$INPUT_REV"
+            if [ -z "$REV" ]; then
+              REV="$GITHUB_RUN_NUMBER"
+            fi
+            RELEASE_TAG="v${UPSTREAM_TAG}-cache.${REV}"
+          fi
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+            PUBLISHED=""
+            if docker pull "$IMAGE" >/dev/null 2>&1; then
+              PUBLISHED="$(docker inspect --format '{{index .Config.Labels "io.cloudflared-cache.upstream.tag"}}' "$IMAGE" 2>/dev/null || true)"
+            fi
+            echo "published upstream tag: '${PUBLISHED}' ; latest CF stable: '${UPSTREAM_TAG}'"
+            if [ "$PUBLISHED" = "$UPSTREAM_TAG" ]; then
+              SKIP=true
+            fi
+          fi
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          echo "skip=$SKIP release_tag=$RELEASE_TAG"
+
   build:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Detect latest Cloudflare release
-        id: upstream
-        run: ./scripts/detect-upstream.sh
-
-      - name: Export upstream metadata
+      - name: Export build inputs
+        env:
+          UPSTREAM_TAG: ${{ needs.check.outputs.upstream_tag }}
+          UPSTREAM_COMMIT: ${{ needs.check.outputs.upstream_commit }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
         run: |
-          echo "UPSTREAM_TAG=${{ steps.upstream.outputs.tag }}" >> "$GITHUB_ENV"
-          echo "UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
-
-      - name: Resolve channel and image tags
-        run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            CHANNEL=test
-          else
-            CHANNEL="${{ inputs.channel }}"
-          fi
-          if [ "$CHANNEL" = "release" ]; then
-            CACHE_REV="${{ inputs.cache_rev }}"
-            if [ -z "$CACHE_REV" ]; then
-              CACHE_REV="$GITHUB_RUN_NUMBER"
-            fi
-            RELEASE_TAG="v${UPSTREAM_TAG}-cache.${CACHE_REV}"
-            IMAGE_TAG="$RELEASE_TAG"
-          else
-            RELEASE_TAG=""
-            IMAGE_TAG="test"
-          fi
-          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+          echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
+          echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
-          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
           echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Set up Go
@@ -86,7 +143,7 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
 
-      - name: Assemble latest released upstream tag + cache + patches
+      - name: Assemble released upstream tag + cache + patches
         run: ./scripts/assemble.sh "$UPSTREAM_TAG"
 
       - name: Verify upstream is the resolved released commit
@@ -123,11 +180,7 @@ jobs:
           SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
           PROJECT_SHA="$(git rev-parse HEAD)"
           SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
-          if [ "$CHANNEL" = "release" ]; then
-            BASE="${RELEASE_TAG#v}"
-          else
-            BASE="test"
-          fi
+          BASE="${RELEASE_TAG#v}"
           VERSION="${BASE}+cf.${SHORT_UP}.cache.${SHORT_PROJ}"
           BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC')"
           echo "UPSTREAM_SHA=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
@@ -136,10 +189,8 @@ jobs:
           echo "BUILDTIME=$BUILDTIME" >> "$GITHUB_ENV"
           {
             echo "TAGS<<EOF"
-            echo "${IMAGE_NAME}:${IMAGE_TAG}"
-            if [ "$CHANNEL" = "release" ]; then
-              echo "${IMAGE_NAME}:latest"
-            fi
+            echo "${IMAGE_NAME}:${RELEASE_TAG}"
+            echo "${IMAGE_NAME}:latest"
             echo "EOF"
           } >> "$GITHUB_ENV"
 
@@ -168,7 +219,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push image
+      - name: Build and push release image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -184,9 +235,12 @@ jobs:
           tags: ${{ env.TAGS }}
 
       - name: Publish GitHub Release
-        if: env.CHANNEL == 'release'
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >
-          gh release create "$RELEASE_TAG"
-          cloudflared-linux-amd64 SHA256SUMS --generate-notes
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" cloudflared-linux-amd64 SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_TAG" cloudflared-linux-amd64 SHA256SUMS --generate-notes
+          fi

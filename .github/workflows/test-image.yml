@@ -1,0 +1,135 @@
+name: test-image
+
+# Test image: triggered by code changes (push to main / pull request / manual).
+# Builds from the LATEST published Cloudflare release tag + the latest project
+# code. Pushes :test on main/manual runs; pull requests build without pushing.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  GOTOOLCHAIN: "auto"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect latest Cloudflare stable release
+        id: upstream
+        run: ./scripts/detect-upstream.sh
+
+      - name: Export upstream metadata
+        run: |
+          echo "UPSTREAM_TAG=${{ steps.upstream.outputs.tag }}" >> "$GITHUB_ENV"
+          echo "UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
+
+      - name: Resolve push mode and image name
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            PUSH=false
+          else
+            PUSH=true
+          fi
+          echo "PUSH=$PUSH" >> "$GITHUB_ENV"
+          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+
+      - name: Assemble latest stable upstream + cache + patches
+        run: ./scripts/assemble.sh "$UPSTREAM_TAG"
+
+      - name: Verify upstream commit
+        run: |
+          REV="$(git -C ".build/$UPSTREAM_TAG" rev-parse HEAD)"
+          if [ "$REV" != "$UPSTREAM_COMMIT" ]; then
+            echo "upstream HEAD=$REV, want $UPSTREAM_COMMIT" >&2
+            exit 1
+          fi
+
+      - name: Test cache package
+        run: |
+          cd ".build/$UPSTREAM_TAG"
+          go test -count=1 ./cache/...
+
+      - name: Race and vet
+        run: |
+          cd ".build/$UPSTREAM_TAG"
+          go test -race -count=1 ./cache/...
+          go vet ./cache/...
+
+      - name: Resolve official base image by digest
+        run: |
+          docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
+          IMG="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
+          if [ -z "$IMG" ]; then
+            echo "failed to resolve official image digest for $UPSTREAM_TAG" >&2
+            exit 1
+          fi
+          echo "CLOUDFLARED_IMAGE=$IMG" >> "$GITHUB_ENV"
+
+      - name: Compute build metadata
+        run: |
+          UPSTREAM_SHA="$(git -C ".build/$UPSTREAM_TAG" rev-parse HEAD)"
+          PROJECT_SHA="$(git rev-parse HEAD)"
+          SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
+          SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
+          VERSION="test+cf.${SHORT_UP}.cache.${SHORT_PROJ}"
+          BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC')"
+          echo "UPSTREAM_SHA=$UPSTREAM_SHA" >> "$GITHUB_ENV"
+          echo "PROJECT_SHA=$PROJECT_SHA" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILDTIME=$BUILDTIME" >> "$GITHUB_ENV"
+
+      - name: Build linux/amd64 binary
+        run: |
+          cd ".build/$UPSTREAM_TAG"
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.Version=$VERSION -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
+            -o "$GITHUB_WORKSPACE/cloudflared-linux-amd64" ./cmd/cloudflared
+
+      - name: Verify binary metadata
+        run: ./cloudflared-linux-amd64 version
+
+      - name: Checksums
+        run: sha256sum cloudflared-linux-amd64 > SHA256SUMS
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ env.PUSH == 'true' }}
+          platforms: linux/amd64
+          build-args: |
+            CLOUDFLARED_IMAGE=${{ env.CLOUDFLARED_IMAGE }}
+            UPSTREAM_TAG=${{ env.UPSTREAM_TAG }}
+            UPSTREAM_SHA=${{ env.UPSTREAM_SHA }}
+            PROJECT_SHA=${{ env.PROJECT_SHA }}
+            PROJECT_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            VERSION=${{ env.VERSION }}
+          tags: ${{ env.IMAGE_NAME }}:test
