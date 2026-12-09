@@ -1,3 +1,7 @@
+# 只读参考源码（本地浅克隆，仅最新版；不提交、不作为依赖）
+references/*
+!references/README.md
+
 # .build/ 是组装产物与上游代码检出（按 tag + commit 拉取）
 .build/
 

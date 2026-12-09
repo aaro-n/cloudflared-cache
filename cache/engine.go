@@ -14,8 +14,9 @@ type Origin interface {
 // Engine is the cache entry point. It is process-scoped and survives ingress
 // reloads. When disabled it is a strict passthrough.
 type Engine struct {
-	cfg Config
-	log zerolog.Logger
+	cfg     Config
+	log     zerolog.Logger
+	sampler *sampler
 }
 
 // New validates the config and creates an engine. Callers should treat an
@@ -24,7 +25,23 @@ func New(cfg Config, log zerolog.Logger) (*Engine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, &ConfigError{Err: err}
 	}
-	return &Engine{cfg: cfg, log: log.With().Str("component", "cache").Logger()}, nil
+	e := &Engine{cfg: cfg, log: log.With().Str("component", "cache").Logger()}
+	e.attachSampler(newSamplerFromEnv(e.log))
+	return e, nil
+}
+
+// attachSampler starts temporary sampling only while caching is disabled.
+func (e *Engine) attachSampler(s *sampler) {
+	if s == nil {
+		return
+	}
+	if e.cfg.Enabled {
+		e.log.Warn().Msg("cache sample: disabled because cache is enabled")
+		return
+	}
+	s.engineEnabled = false
+	e.sampler = s
+	s.start()
 }
 
 // Enabled reports whether caching is on.
@@ -36,6 +53,18 @@ func (e *Engine) Config() Config { return e.cfg }
 // RoundTrip is the single integration point (docs/architecture.md section 3).
 // T1 implements the total switch and passthrough; policy/store land in T2+.
 func (e *Engine) RoundTrip(req *http.Request, origin Origin) (*http.Response, error) {
+	var view *requestView
+	if e.sampler != nil {
+		view = e.sampler.safeObserveRequest(req)
+	}
+	resp, err := e.roundTrip(req, origin)
+	if e.sampler != nil {
+		e.sampler.safeObserveResponse(view, resp, err)
+	}
+	return resp, err
+}
+
+func (e *Engine) roundTrip(req *http.Request, origin Origin) (*http.Response, error) {
 	if !e.cfg.Enabled {
 		return origin.RoundTrip(req)
 	}

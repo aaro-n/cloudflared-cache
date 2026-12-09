@@ -1,8 +1,8 @@
 # Single-file size thresholds; the only source of numbers.
 # Counted as newline bytes (wc -l), including comments and blank lines.
-# Scope: self-authored code; .build and local upstream checkouts excluded.
+# Scope: self-authored code; .build, local upstream checkouts, and reference sources excluded.
 scan_roots=.
-exclude_dirs=.git,.build,upstream-cloudflared
+exclude_dirs=.git,.build,upstream-cloudflared,references
 extensions=go,sh
 warn_source_lines=400
 max_source_lines=800

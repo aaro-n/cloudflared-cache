@@ -1,5 +1,5 @@
 diff --git a/orchestration/config.go b/orchestration/config.go
-index b87b69a..b6227b7 100644
+index d454b3c..9dc6605 100644
 --- a/orchestration/config.go
 +++ b/orchestration/config.go
 @@ -3,6 +3,7 @@ package orchestration
@@ -15,6 +15,6 @@ index b87b69a..b6227b7 100644
  	WarpRouting         ingress.WarpRoutingConfig
  	OriginDialerService *ingress.OriginDialerService
 +	Cache               *cache.Engine
+ 	// DisablePathNormalization is a process-local override for ingress matching.
+ 	DisablePathNormalization bool
  
- 	// Extra settings used to configure this instance but that are not eligible for remotely management
- 	// ie. (--protocol, --loglevel, ...)

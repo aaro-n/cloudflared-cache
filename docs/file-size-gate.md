@@ -1,7 +1,7 @@
 # 单文件代码规模门禁（本项目自有代码）
 
 > 状态：**Accepted（单文件门禁）**；接入方式：**patches + CI 组装**（D40）
-> 适用范围：本项目仓库内的全部自有代码（`.go`、`.sh`），即 `cache/`、`scripts/`、`.github/` 等；排除 `.build/`、`.git/`、生成文件，以及可选的本地上游检出目录
+> 适用范围：本项目仓库内的全部自有代码（`.go`、`.sh`），即 `cache/`、`scripts/`、`.github/` 等；排除 `.build/`、`.git/`、生成文件、可选的本地上游检出目录，以及只读参考源码目录 `references/`
 > 相关：`upstream-maintenance.md`（上游组装）、`implementation-plan.md` T12
 
 ## 路径约定与项目布局
@@ -13,6 +13,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── scripts/                  # 上游检测/组装/门禁脚本
 ├── .github/                  # CI（待落地）
 ├── docs/                     # 文档
+├── references/               # 只读参考源码（浅克隆，git 忽略，不检查）
 ├── upstream.lock             # 上游 tag + commit + go 版本
 ├── .build/                   # 组装产物与本地上游检出（git 忽略，不检查）
 └── README.md
@@ -21,6 +22,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 - **门禁覆盖本仓库全部自有代码**，递归扫描 `.go` 与 `.sh`。
 - `cache/`、`scripts/`、`.github/` 以及以后新增的任何自有代码目录都默认受检。
 - `.build/` 是组装产物与上游代码，不检查；本地若保留 `upstream-cloudflared/` 检出，也按排除处理。
+- `references/` 是只读的第三方参考源码（Nginx、Varnish、Caddy、Souin），不归本项目维护，也排除检查；清单见 `references/README.md`。
 - `patches/*.patch` 不是 `.go`/`.sh`，不参与本门禁；补丁边界由 `scripts/check-patch-boundary.sh` 单独检查。
 
 ## 1. 目的
@@ -31,7 +33,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 - 审查成本与上下文消耗随行数快速增长；
 - 膨胀往往发生在职责已混杂之后，拆分成本更高。
 
-**范围硬约束**：门禁作用于本仓库内所有自有代码，重点是 `cache/`、`scripts/`、`.github/`。`.build/`、`.git/`、生成文件和本地上游检出目录不检查，原因见第 3 节。
+**范围硬约束**：门禁作用于本仓库内所有自有代码，重点是 `cache/`、`scripts/`、`.github/`。`.build/`、`.git/`、生成文件、本地上游检出目录和 `references/` 不检查，原因见第 3 节。
 
 门禁只解决「文件过大」，**不替代**架构审查、测试和资源测量。
 
@@ -41,14 +43,14 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 | :-- | :-- | :-- | :-- |
 | 源码 | `**/*.go`（不含 `_test.go`）、`**/*.sh` | > 400 行 | > 800 行 |
 | 测试 | `**/*_test.go` | > 600 行 | > 1200 行 |
-| 不检查 | `.build/**`、`.git/**`、`upstream-cloudflared/**`（本地检出）、生成文件 | — | — |
+| 不检查 | `.build/**`、`.git/**`、`upstream-cloudflared/**`（本地检出）、`references/**`（只读参考源码）、生成文件 | — | — |
 
 - Go 测试与源码同目录，因此按 `_test.go` 后缀分类，而不是按目录。
 - benchmark 也写在 `_test.go` 中，并入测试阈值，不单独设类。
 - 两档反馈：告警只提示，硬上限才阻断，避免小超即卡死迭代。
 - shell 脚本没有测试概念，统一按源码阈值。
 
-## 3. 为什么排除 `.build/` 与本地上游检出
+## 3. 为什么排除 `.build/`、本地上游检出与参考源码
 
 本仓库不保存上游代码（D40）。`.build/` 存放：
 
@@ -68,7 +70,9 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 
 这些文件不归我们维护，也不允许为过门禁去拆分。因此排除 `.build/`；同时允许本地保留一个 `upstream-cloudflared/` 检出用于调试，也一并排除。
 
-注意这是 denylist：新增自有目录默认纳入，只有 `.build/`、`.git/`、本地上游检出被排除。
+`references/` 存放浅克隆的第三方参考源码（如 Caddy、Nginx、Souin），同样不归本项目维护、不允许拆分，且不参与构建，因此一并排除。该目录被 `.gitignore` 忽略，CI 中通常不存在。
+
+注意这是 denylist：新增自有目录默认纳入，只有 `.build/`、`.git/`、本地上游检出和 `references/` 被排除。
 
 ## 4. 数字来源与计数口径
 
@@ -77,9 +81,9 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 ```sh
 # Single-file size thresholds; the only source of numbers.
 # Counted as newline bytes (wc -l), including comments and blank lines.
-# Scope: self-authored code only; .build and local upstream checkouts excluded.
+# Scope: self-authored code only; .build, local upstream checkouts, and reference sources excluded.
 scan_roots=.
-exclude_dirs=.git,.build,upstream-cloudflared
+exclude_dirs=.git,.build,upstream-cloudflared,references
 extensions=go,sh
 warn_source_lines=400
 max_source_lines=800
@@ -92,6 +96,7 @@ max_test_lines=1200
 - `exclude_dirs`：遍历时直接剪枝，相对仓库根。
 - `extensions`：纳入检查的源码后缀；`_test.go` 归测试类，其余归源码类。
 - 生成的代码放 `.build/`，靠 `exclude_dirs` 排除，不靠目录名硬编码。
+- `references` 同 `.build`、`upstream-cloudflared` 一样按相对仓库根剪枝；它不入库，仅用于本地架构对照。
 
 ## 5. 执行链路
 

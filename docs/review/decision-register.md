@@ -1,0 +1,500 @@
+# 决策登记册（PD 唯一事实来源）
+
+- 建立日期：2026-12-08
+- 规范：`docs/review/decision-management.md`
+- 说明：本文件是 PD 状态的**唯一事实来源**。`pending-decisions.md` 是派生视图；不要在两处分别维护状态。
+- 约束：本文件只登记，不批准任何事项。`recommendation` 不等于 `Accepted`。
+- 基线：`main` / HEAD `4f6a1c996c1e867353a22720604fc56baa918c22`；上游 `2026.3.0` / `d2a87e9b93456ad7f82417400f4209d513668487`
+
+## 1. 使用规则
+
+1. 修改状态只改本文件，再同步派生视图。
+2. 三个状态轴正交：`decision_status`、`evidence_status`、`implementation_status`；RCP 另有 `rcp_status`。
+3. Gate 是准入条件，不是状态；`reasons` 是数组。
+4. Accepted 决策在 `docs/decisions.md`，本文件只引用；不得就地改写 Accepted。
+5. 所有 `ids` 必须可被 `docs/review/` 其他文件解析。
+6. 逐项推荐与依据见 `gate-0-recommendations.md`；推荐不等于 Accepted。
+7. 维护者已选定推荐方案；`decision_status` 仍为 `proposed`，正式批准前不得标 `accepted`。
+
+## 2. 总表
+
+| ID | 主题 | types | decision_status | evidence_status | impl_status | gate | accepted_conflict |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PD-01 | v1 Vary 范围 | decision | proposed | needed | n/a | gate-0（decision, evidence） | none |
+| PD-02 | CE 固定支持集合 | decision | proposed | needed | n/a | none | none |
+| PD-03 | AE 语法子集/q 规范 | work-item | n/a | sufficient | verified | none | none |
+| PD-04 | 304 Set-Cookie 客户端策略 | decision | proposed | needed | n/a | none | none |
+| PD-05 | 请求 no-store v1 范围 | decision | proposed | sufficient | n/a | none | none |
+| PD-06A | target URI 失效 | work-item | n/a | sufficient | not-started | none | none |
+| PD-06B | 同源 Location 失效 | decision | proposed | sufficient | n/a | none | none |
+| PD-07 | 未实现功能配置策略 | decision | proposed | sufficient | n/a | none | none |
+| PD-08 | 是否要求显式 hosts | decision | proposed | needed | n/a | none | none |
+| PD-09 | background refresh 范围 | decision, requirement-change | proposed | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
+| PD-10 | 引入 pquerna/cachecontrol | decision | deferred | needed | n/a | none | none |
+| PD-11 | 缓存关闭窗口 | decision, requirement-change | proposed | needed | n/a | gate-0（decision, requirement-change, evidence） | requirement-change |
+| PD-12 | qualified private 路径 | decision | proposed | sufficient | n/a | none | none |
+| PD-13 | 多行 AE | decision | proposed | needed | n/a | none | none |
+| PD-14 | 客户端条件请求 | decision | proposed | sufficient | n/a | none | none |
+| PD-15 | X-Forwarded-Proto 信任 | decision, assumption | pending-evidence | needed | n/a | gate-0（evidence, potential-supersede） | potential-supersede |
+| PD-16 | CONC-001 验收 | requirement-change, test-change | n/a | sufficient | n/a | gate-0（correction） | none |
+| PD-17 | 非法 Date | decision | proposed | sufficient | n/a | none | none |
+| PD-18 | Windows/平台范围 | decision | proposed | needed | n/a | none | none |
+| PD-19 | 404/410 负缓存承诺 | decision, requirement-change | proposed | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
+| PD-20 | YAML Anchor/Alias/merge key | decision | proposed | needed | n/a | none | none |
+
+> 统计：decision 类型 18（17 开放 + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
+
+## 3. 逐项登记
+
+### PD-01 v1 的 Vary 范围
+
+```yaml
+id: PD-01
+title: v1 的 Vary 范围
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: gate-0, reasons: [decision, evidence] }
+accepted_conflict: none
+recommendation: A  # 完整 Vary；无法安全处理则 BYPASS（详见 gate-0-recommendations.md）
+options:
+  - A 完整 Vary（baseKey 到候选索引、逐头规范化、304 重建、候选上限）
+  - B AE-only + 非 AE Vary 整体旁路
+relations: { depends_on: [E-002, E-003] }
+links:
+  findings: [F-010, F-011, F-014]
+  requirements: [CACHE-003]
+  architecture: ["§5.1"]
+  adr: [D42, D42b, D35]
+  evidence: [E-002, E-003]
+  assumptions: [A-02]
+  source: [MD-01]
+next: 维护者已选定 A（完整 Vary）；保持 CACHE-003 原需求，无需 RCP；待正式确认后实现
+```
+
+**事实**：D42/D42b 没有批准完整 Vary，只批准 AE 变体 Key 与表示契约。完整 Vary 来自 `CACHE-003` / `architecture.md` §5.1。选 B 是需求范围收窄，不是 D42 修订。
+
+### PD-02 CE 固定支持集合
+
+```yaml
+id: PD-02
+title: CE 固定支持集合
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: identity（未编码）与 gzip；`Content-Encoding: identity` 不当作正常编码存储；br/deflate/zstd BYPASS
+relations: { depends_on: [E-003] }
+links:
+  findings: [F-013]
+  adr: [D42]
+  evidence: [E-003]
+  assumptions: [A-03]
+  source: [MD-02]
+next: 采样 GTS 实际 Content-Encoding 后再批准
+```
+
+**边界**：不新增用户可配置 allowlist；不把“未知编码”表述为“客户端不接受”。
+
+### PD-03 AE 语法子集/q 规范（work-item）
+
+```yaml
+id: PD-03
+title: AE 语法子集与 q 规范化
+types: [work-item]
+decision_status: n/a
+evidence_status: sufficient
+implementation_status: verified
+gate: { level: none, reasons: [] }
+implements: [F-013]
+links:
+  adr: [D42]
+  tasks: [T-C1]
+  source: [MD-03]
+next: P3 已实现 AE parser/canonical/AE 维度预算早停并通过 P6 复审（2026-12-08，范围限定）；**不含 PD-13 多字段合并，也不代表 T2/CE 完成**；T-C1 完整验收仍待 CE、多字段与 T2。
+```
+
+**已由 D42 决定**：token 小写、去无意义空白、q 规范化、按 token 排序、保留 `*`/identity/q=0、重复或冲突旁路、解析失败旁路。**不是待批准决策。**
+
+### PD-04 304 Set-Cookie 的客户端策略
+
+```yaml
+id: PD-04
+title: 304 Set-Cookie 客户端策略
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 不持久化 + 本次客户端按 origin 304 头处理
+options:
+  - 不持久化，客户端按 origin 304 头处理
+  - 不持久化且丢弃（须文档化并测试）
+  - 304 带 Set-Cookie 时整体不缓存
+relations: { depends_on: [E-003] }
+links:
+  findings: [F-032]
+  adr: [D12]
+  evidence: [E-003]
+  source: [MD-19]
+next: 采样 GTS 304 响应后批准；不得把 Set-Cookie 写入共享元数据
+```
+
+**事实**：`Set-Cookie` 不在 RFC 9111 §3.2 通用例外；D12“不持久化”是项目策略。
+
+### PD-05 请求 no-store 的 v1 范围
+
+```yaml
+id: PD-05
+title: 请求 no-store 的 v1 范围
+types: [decision]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 写侧不存储 + 读全旁路（读旁路是项目策略）
+links:
+  findings: [F-021]
+  source: [MD-05]
+next: 批准后写入需求；读旁路不得表述为 RFC MUST
+```
+
+**事实**：RFC 9111 §5.2.1 请求指令整体 advisory；§5.2.1.5 只强制“不存储”，并允许已存响应满足当前请求。
+
+### PD-06A target URI 失效（work-item）
+
+```yaml
+id: PD-06A
+title: 非安全方法 target URI 失效
+types: [work-item]
+decision_status: n/a
+evidence_status: sufficient
+implementation_status: not-started
+gate: { level: none, reasons: [] }
+implements: [F-020]
+links:
+  requirements: [RFC 9111 §4.4]
+  source: [MD-06]
+next: RFC MUST，直接进入实施；覆盖该 URI 全部 Vary 变体；跨源 MUST NOT
+```
+
+### PD-06B 同源 Location/Content-Location 失效
+
+```yaml
+id: PD-06B
+title: 同源 Location/Content-Location 失效
+types: [decision]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: v1 仅做 target URI；同源 MAY 文档化不实现
+links:
+  findings: [F-020]
+  source: [MD-06]
+next: 批准后写入需求；实现成本低时可追加，仍不得跨源
+```
+
+### PD-07 未实现功能的配置策略
+
+```yaml
+id: PD-07
+title: 未实现功能的配置策略
+types: [decision]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: fail-fast；显式启用未实现功能即启动失败；不改 metrics 默认值，先确认其实现状态
+links:
+  findings: [F-053, F-054]
+  requirements: [CFG-005]
+  source: [MD-07]
+next: 先确认 metrics 实现状态与现有默认值依赖；批准后同步 config-reference 迁移说明
+```
+
+### PD-08 是否要求显式 hosts
+
+```yaml
+id: PD-08
+title: JSON/YAML 是否要求显式 hosts
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 缓存启用时必填 hosts；缓存关闭时允许省略
+links:
+  findings: [F-057]
+  source: [MD-09]
+next: 需要实际使用数据再批准；改默认值是配置兼容性变更
+```
+
+### PD-09 background refresh / use_stale 范围
+
+```yaml
+id: PD-09
+title: background refresh / use_stale 范围
+types: [decision, requirement-change]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: gate-0, reasons: [decision, requirement-change] }
+accepted_conflict: requirement-change
+recommendation: M0 关闭；完整 v1 保留需先定义触发/并发/Context/超时/失败/指标
+relations: { changes: [RCP-02] }
+links:
+  findings: [F-048]
+  requirements: ["§2.1", STATIC-003, CONC-002]
+  rcp: [RCP-02]
+  source: [MD-10]
+next: 区分 M0 关闭与完整 v1；若完整 v1 取消，先由 RCP-02 修订需求
+```
+
+**事实**：requirements §2.1、STATIC-003、CONC-002 都把后台刷新列为 v1 目标；M0 关闭不等于 v1 取消。
+
+### PD-10 是否引入 pquerna/cachecontrol（deferred）
+
+```yaml
+id: PD-10
+title: 是否引入 pquerna/cachecontrol
+types: [decision]
+decision_status: deferred
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 先不引入；先写 20–30 个 RFC 覆盖用例
+links:
+  findings: [F-013, F-042]
+  source: [MD-11]
+next: Deferred；重新评估时改回 proposed，并补覆盖矩阵与依赖评估
+```
+
+### PD-11 缓存关闭窗口
+
+```yaml
+id: PD-11
+title: 缓存关闭窗口的恢复语义
+types: [decision, requirement-change]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: gate-0, reasons: [decision, requirement-change, evidence] }
+accepted_conflict: requirement-change
+recommendation: a  # 关闭窗口后清理恢复对象，不复用关闭前对象
+options:
+  - a 启动清理全部旧对象
+  - b 关闭期最小失效追踪
+  - c 恢复对象一律强制验证/视为 stale
+relations: { changes: [RCP-03] }
+links:
+  findings: [F-023]
+  requirements: [STORE-004, LIFE-001]
+  rcp: [RCP-03]
+  source: [dp A6]
+next: 由 RCP-03 修订 STORE-004 为“关闭后清理恢复对象”；清理后 MISS 回源，状态不确定则 BYPASS
+```
+
+**方案 a 语义**：关闭期间不读写缓存；再次启用时不复用关闭前对象；清理完成后正常 MISS 回源；清理状态不确定时 BYPASS。
+
+### PD-12 qualified private 路径
+
+```yaml
+id: PD-12
+title: qualified private 的合规路径
+types: [decision]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 任何 private（含 private="f"）整条不存
+links:
+  findings: [F-041]
+  source: [dp A2]
+next: 批准后写入需求；整条不存比字段级剥离更保守
+```
+
+### PD-13 多行 AE
+
+```yaml
+id: PD-13
+title: 多行 Accept-Encoding
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 按 RFC 9110 §5.3 顺序合并后严格解析；不能安全解析则 BYPASS；先用固定 Go 版本实测
+relations: { depends_on: [E-004] }
+links:
+  findings: [F-012]
+  adr: [D42]
+  evidence: [E-004]
+  source: [AUD-H02]
+next: 用项目固定 Go 版本实测 Transport 多行行为（E-004）；必须保持 D42 的 Key 语义
+```
+
+**事实**：`["", "identity"]` 会被 Transport 追加 gzip 并透明解压，按后续 identity 建 Key 会错误归属。
+
+### PD-14 客户端条件请求
+
+```yaml
+id: PD-14
+title: 客户端条件请求
+types: [decision]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: v1 客户端条件请求整体 BYPASS，只实现缓存自发验证
+links:
+  findings: [F-027]
+  adr: [D14]
+  source: [MD-04]
+next: 批准后写入需求；若实现必须按 RFC 9111 §4.3.2
+```
+
+### PD-15 X-Forwarded-Proto 信任
+
+```yaml
+id: PD-15
+title: X-Forwarded-Proto 信任边界
+types: [decision, assumption]
+decision_status: pending-evidence
+evidence_status: needed
+implementation_status: n/a
+gate: { level: gate-0, reasons: [evidence, potential-supersede] }
+accepted_conflict: potential-supersede
+recommendation: maintain-D16-until-evidence
+relations: { depends_on: [E-001], supersedes: [], superseded_by: [] }
+links:
+  findings: [F-046]
+  requirements: [CACHE-002]
+  adr: [D16]
+  evidence: [E-001]
+  assumptions: [A-01]
+  source: [MD-06, AUD-M06]
+next: 先做 E-001；实验前 D16 继续有效；若假设被否定，新 Proposed ADR supersedes D16
+```
+
+**约束**：不得静默固定 https；固定 https 是修改 D16，必须走新 Proposed 并同步 architecture/security/tests。
+
+### PD-16 CONC-001 验收（requirement-change）
+
+```yaml
+id: PD-16
+title: 按 D17 修正 CONC-001 验收
+types: [requirement-change, test-change]
+decision_status: n/a
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: gate-0, reasons: [correction] }
+accepted_conflict: none
+rcp_status: proposed
+kind: substantive
+recommendation: 拆分三条验收，不创建新 ADR
+links:
+  findings: [F-070]
+  requirements: [CONC-001]
+  adr: [D17]
+  rcp: [RCP-04]
+  source: [MD-16]
+next: 由 RCP-04 修改 CONC-001 与 testing；不进入普通开发任务队列
+```
+
+**拆分**：成功且可缓存时 origin 恰好一次；leader 失败/不可缓存时等待者各自回源；队列满时直接回源（或明确可选 503）。
+
+### PD-17 非法 Date
+
+```yaml
+id: PD-17
+title: 非法 Date
+types: [decision]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 非法 Date 用接收时间替代；缺失 Date 记录接收时间并在缓存/转发时补 Date；Age 使用一致数据
+links:
+  findings: [F-037]
+  source: [MD-18]
+next: 分别测试非法 Date、缺失 Date 补齐、Age 一致性；缓存元数据与转发头分开断言
+```
+
+### PD-18 Windows/平台范围
+
+```yaml
+id: PD-18
+title: Windows/平台支持范围
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 只承诺实际测试通过的平台（当前仅 Linux）；不笼统写类 Unix 或 Windows
+links:
+  findings: [F-075, F-082]
+  source: [kimi 未决]
+next: 以实际测试记录为准；macOS/BSD/Windows 需各自验收后才承诺
+```
+
+### PD-19 404/410 负缓存承诺
+
+```yaml
+id: PD-19
+title: 404/410 负缓存承诺
+types: [decision, requirement-change]
+decision_status: proposed
+evidence_status: sufficient
+implementation_status: n/a
+gate: { level: gate-0, reasons: [decision, requirement-change] }
+accepted_conflict: requirement-change
+recommendation: v1 删除承诺或 Deferred；保留则增加 negative_ttl/negative_cache
+relations: { changes: [RCP-05] }
+links:
+  findings: [F-047]
+  requirements: [CACHE-005]
+  rcp: [RCP-05]
+  source: [dsf M-09]
+next: 由 RCP-05 修订 requirements/config-reference
+```
+
+**事实**：CACHE-005 承诺“404/410 仅显式负缓存”，但 Config/Rule 无对应字段。
+
+### PD-20 YAML Anchor/Alias/merge key
+
+```yaml
+id: PD-20
+title: YAML Anchor/Alias/merge key
+types: [decision]
+decision_status: proposed
+evidence_status: needed
+implementation_status: n/a
+gate: { level: none, reasons: [] }
+accepted_conflict: none
+recommendation: 用 yaml.v3 语义支持 Anchor/Alias/merge；merge key 属 YAML 1.1 扩展；未定义 Alias 报错；重复键严格拒绝
+links:
+  findings: [F-051]
+  source: [MD-12]
+next: 以项目固定 yaml.v3 版本实测；明确 merge key 为 YAML 1.1 扩展
+```
+
+## 4. 变更历史
+
+| 日期 | 变更 |
+| --- | --- |
+| 2026-12-08 | 初版：迁移 PD-01～PD-20，PD-06 拆为 06A/06B，PD-16 转 RCP-04 |

@@ -1,0 +1,192 @@
+name: image
+
+# Builds both the test image and the release image from the LATEST published
+# Cloudflare release tag (not main/latest source code). The tag and commit are
+# resolved at build time via scripts/detect-upstream.sh and recorded in OCI
+# labels and `cloudflared version`.
+#
+# Triggers:
+#   - schedule (daily): build/push the test image of the latest CF release
+#   - workflow_dispatch: channel=test or channel=release
+#
+# Both image types carry:
+#   - Cloudflare upstream release tag + SHA
+#   - this project's SHA
+#   - the resolved official base image digest
+#
+# Scope: linux/amd64 only. Multi-arch (linux/arm64) is a follow-up.
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Image channel"
+        type: choice
+        options:
+          - test
+          - release
+        default: test
+      cache_rev:
+        description: "Cache release revision (release channel only; default: run number)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  GOTOOLCHAIN: "auto"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect latest Cloudflare release
+        id: upstream
+        run: ./scripts/detect-upstream.sh
+
+      - name: Export upstream metadata
+        run: |
+          echo "UPSTREAM_TAG=${{ steps.upstream.outputs.tag }}" >> "$GITHUB_ENV"
+          echo "UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
+
+      - name: Resolve channel and image tags
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            CHANNEL=test
+          else
+            CHANNEL="${{ inputs.channel }}"
+          fi
+          if [ "$CHANNEL" = "release" ]; then
+            CACHE_REV="${{ inputs.cache_rev }}"
+            if [ -z "$CACHE_REV" ]; then
+              CACHE_REV="$GITHUB_RUN_NUMBER"
+            fi
+            RELEASE_TAG="v${UPSTREAM_TAG}-cache.${CACHE_REV}"
+            IMAGE_TAG="$RELEASE_TAG"
+          else
+            RELEASE_TAG=""
+            IMAGE_TAG="test"
+          fi
+          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+
+      - name: Assemble latest released upstream tag + cache + patches
+        run: ./scripts/assemble.sh "$UPSTREAM_TAG"
+
+      - name: Verify upstream is the resolved released commit
+        run: |
+          REV="$(git -C ".build/$UPSTREAM_TAG" rev-parse HEAD)"
+          if [ "$REV" != "$UPSTREAM_COMMIT" ]; then
+            echo "upstream HEAD=$REV, want $UPSTREAM_COMMIT" >&2
+            exit 1
+          fi
+
+      - name: Test cache package
+        run: |
+          cd ".build/$UPSTREAM_TAG"
+          go test -count=1 ./cache/...
+
+      - name: Race and vet
+        run: |
+          cd ".build/$UPSTREAM_TAG"
+          go test -race -count=1 ./cache/...
+          go vet ./cache/...
+
+      - name: Resolve official base image by digest
+        run: |
+          docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
+          IMG="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
+          if [ -z "$IMG" ]; then
+            echo "failed to resolve official image digest for $UPSTREAM_TAG" >&2
+            exit 1
+          fi
+          echo "CLOUDFLARED_IMAGE=$IMG" >> "$GITHUB_ENV"
+
+      - name: Compute build metadata
+        run: |
+          SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
+          PROJECT_SHA="$(git rev-parse HEAD)"
+          SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
+          if [ "$CHANNEL" = "release" ]; then
+            BASE="${RELEASE_TAG#v}"
+          else
+            BASE="test"
+          fi
+          VERSION="${BASE}+cf.${SHORT_UP}.cache.${SHORT_PROJ}"
+          BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC')"
+          echo "UPSTREAM_SHA=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          echo "PROJECT_SHA=$PROJECT_SHA" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILDTIME=$BUILDTIME" >> "$GITHUB_ENV"
+          {
+            echo "TAGS<<EOF"
+            echo "${IMAGE_NAME}:${IMAGE_TAG}"
+            if [ "$CHANNEL" = "release" ]; then
+              echo "${IMAGE_NAME}:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_ENV"
+
+      - name: Build linux/amd64 binary
+        run: |
+          cd ".build/$UPSTREAM_TAG"
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.Version=$VERSION -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
+            -o "$GITHUB_WORKSPACE/cloudflared-linux-amd64" ./cmd/cloudflared
+
+      - name: Verify binary metadata
+        run: |
+          ./cloudflared-linux-amd64 version
+          go version -m ./cloudflared-linux-amd64 | grep -E 'CGO_ENABLED|ldflags' || true
+
+      - name: Checksums
+        run: sha256sum cloudflared-linux-amd64 > SHA256SUMS
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          build-args: |
+            CLOUDFLARED_IMAGE=${{ env.CLOUDFLARED_IMAGE }}
+            UPSTREAM_TAG=${{ env.UPSTREAM_TAG }}
+            UPSTREAM_SHA=${{ env.UPSTREAM_SHA }}
+            PROJECT_SHA=${{ env.PROJECT_SHA }}
+            PROJECT_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            VERSION=${{ env.VERSION }}
+          tags: ${{ env.TAGS }}
+
+      - name: Publish GitHub Release
+        if: env.CHANNEL == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          gh release create "$RELEASE_TAG"
+          cloudflared-linux-amd64 SHA256SUMS --generate-notes

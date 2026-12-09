@@ -1,5 +1,5 @@
 diff --git a/cmd/cloudflared/tunnel/configuration.go b/cmd/cloudflared/tunnel/configuration.go
-index 9356673..a260edc 100644
+index e9c5a25..bc52f50 100644
 --- a/cmd/cloudflared/tunnel/configuration.go
 +++ b/cmd/cloudflared/tunnel/configuration.go
 @@ -17,6 +17,7 @@ import (
@@ -10,7 +10,7 @@ index 9356673..a260edc 100644
  	"github.com/cloudflare/cloudflared/client"
  	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
  	"github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
-@@ -270,10 +271,38 @@ func prepareTunnelConfig(
+@@ -263,10 +264,36 @@ func prepareTunnelConfig(
  	} else {
  		tunnelConfig.ICMPRouterServer = icmpRouter
  	}
@@ -26,7 +26,6 @@ index 9356673..a260edc 100644
 +			if errors.As(err, &cfgErr) {
 +				return nil, nil, errors.Wrap(err, "invalid cache configuration")
 +			}
-+			// Non-config init failure (e.g. storage): disable cache, keep tunnel.
 +			log.Warn().Err(err).Msg("cache disabled: initialization failed")
 +		} else {
 +			for _, w := range cacheCfg.Warnings {
@@ -40,12 +39,11 @@ index 9356673..a260edc 100644
 +				Msg("cache configuration loaded")
 +		}
 +	}
-+
  	orchestratorConfig := &orchestration.Config{
- 		Ingress:             &ingressRules,
- 		WarpRouting:         warpRoutingConfig,
- 		OriginDialerService: originDialerService,
-+		Cache:               cacheEngine,
- 		ConfigurationFlags:  parseConfigFlags(c),
+ 		Ingress:                  &ingressRules,
+ 		WarpRouting:              warpRoutingConfig,
+ 		OriginDialerService:      originDialerService,
++		Cache:                    cacheEngine,
+ 		DisablePathNormalization: c.Bool(flags.DisablePathNormalization),
+ 		ConfigurationFlags:       parseConfigFlags(c),
  	}
- 	return tunnelConfig, orchestratorConfig, nil

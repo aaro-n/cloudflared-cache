@@ -204,7 +204,30 @@ baseKey = SHA-256(
 - `Vary: *` → 不缓存。
 - 变体值：按头名排序，每个 `name=normalizedValues`，缺失用空标记。
 - 隐式加入 `Accept-Encoding`（规范化：小写、去空格、按 token 排序），但有效值必须反映源站线上请求与缓存所持表示。锁定上游 Transport 的自动压缩行为及待确认策略见 D42；未确认前不得仅以缓存入口原始头值宣称已解决该语义。
-- 变体头总大小超过 8 KiB → 不缓存。
+- 变体预算（8 KiB，维护者 2026-12-08 冻结）：
+
+  ```text
+  variant_size = sum(
+    len(lowercase_header_name)
+    + 1
+    + len(normalized_value)
+  )
+  ```
+
+  单位为 UTF-8 字节，按以下规则计算：
+
+  1. 隐式 `Accept-Encoding` 必须计入。
+  2. 显式 `Vary` 请求头必须计入。
+  3. header name 必须计入。
+  4. `=` 必须计入。
+  5. 多值之间的 `,` 必须计入。
+  6. 缺失字段按 `name=` 空值计入。
+  7. 重复的 `Accept-Encoding` 维度只计一次。
+  8. 值使用实际参与变体 Key 的规范化表示，不使用原始头值。
+  9. 超过 8192 字节 → 不缓存（BYPASS）。
+  10. 不计 HTTP framing 字节。
+
+  实现分两阶段：P3 按 `L_AE = len("accept-encoding") + 1 + len(normalizedAE) = 15 + 1 + len(normalizedAE)` 计算 AE 维度预算，`L_AE > 8192` 时提前 BYPASS（AE 是变体的子集，提前旁路不会误伤合法请求，且与 T2 总预算公式一致）；完整 Vary 预算（去重、排序、与隐式 AE 合并）在 T2 统一实现。超限只旁路缓存，不影响原始请求转发。
 
 最终对象键：`baseKey || variantHash`。
 

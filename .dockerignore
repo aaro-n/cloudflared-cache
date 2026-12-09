@@ -1,0 +1,3 @@
+# Only the prebuilt binary is needed in the image build context.
+*
+!cloudflared-linux-amd64

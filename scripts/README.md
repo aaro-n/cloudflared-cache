@@ -8,6 +8,8 @@
 | :-- | :-- |
 | `file-size.policy` | 单文件规模阈值与扫描范围（唯一数字来源） |
 | `filesize/main.go` | 门禁检查器 |
+| `decisioncheck/` | 决策登记册只读校验（见 `docs/review/README.md`） |
+| `check-decisions.sh` | 运行 `decisioncheck` 的薄包装脚本 |
 | `check-file-size.sh` | 薄包装（可选） |
 | `detect-upstream.sh` | 读取上游最新 tag + commit，与 `upstream.lock` 比较 |
 | `assemble.sh` | 拉取上游 tag/commit 到 `.build/<tag>/`，复制 `cache/`，应用 `patches/*.patch` |
@@ -20,6 +22,6 @@
 - 本仓库**不保存上游代码**；`cache/`、`scripts/`、`.github/` 是自有代码，受门禁约束。
 - 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按 `upstream.lock` 拉取。
 - 接入方式为 `patches/` + 组装，不使用仓库内 Fork、不使用 `-overlay` 全文件副本。
-- `.build/` 与本地调试用的上游检出目录被门禁排除。
+- `.build/`、本地调试用的上游检出目录和只读参考源码 `references/` 被门禁排除。
 
 详见 `docs/file-size-gate.md` 和 `docs/upstream-maintenance.md`。

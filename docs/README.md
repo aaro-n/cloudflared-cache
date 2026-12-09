@@ -32,6 +32,8 @@
 | `verification.md` | 有日期的本地基线验证记录；不替代 CI/PR 证据 | 验证记录 |
 | `operations.md` | Docker 部署、管理 API、指标、日志、升级、排障 | 运维基线 |
 | `upstream-maintenance.md` | 上游跟踪、补丁白名单、CI、分支、AI 边界 | 维护基线 |
+| `architecture-review/README.md` | 只读架构审查：RFC 标准、参考实现、标准库/库、cloudflared 接入与最小实现；不改决策 | 审查记录 |
+| `../references/README.md` | 只读参考源码（Nginx、Varnish、Caddy、Souin）清单与浅克隆同步方式；不参与构建 | 参考清单 |
 | `file-size-gate.md` | 单文件规模门禁（`cache/`、`scripts/`、`.github/` 等自有代码），阈值、例外、CI 接入；接入方式为 patches + CI 组装 | 工程约束基线 |
 
 ## 完成度

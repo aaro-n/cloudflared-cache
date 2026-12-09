@@ -238,7 +238,22 @@ variantHash = SHA-256(
 )
 ```
 
-- 变体头总字节数超过 8KiB → 不缓存。
+- 变体预算（8 KiB，维护者 2026-12-08 冻结）：
+
+  ```text
+  variant_size = sum(
+    len(lowercase_header_name)
+    + 1
+    + len(normalized_value)
+  )
+  ```
+
+  单位为 UTF-8 字节：隐式 `Accept-Encoding` 与显式 `Vary` 请求头都计入；header name、`=`、多值之间的 `,` 计入；缺失字段按 `name=` 空值计入；重复的 `Accept-Encoding` 维度只计一次；值使用实际参与变体 Key 的规范化表示，不使用原始头值；不计 HTTP framing 字节。
+
+  超过 8192 字节 → 不缓存（BYPASS），且不影响原始请求转发。
+
+  实现时机：P3 按 `L_AE = len("accept-encoding") + 1 + len(normalizedAE) = 15 + 1 + len(normalizedAE)` 计算，`L_AE > 8192` 时提前 BYPASS，不把原始输入字节数当作规范化长度；完整 Vary 预算（去重、排序、隐式 AE 合并）在 T2 统一实现。
+
 - 元数据保存实际参与变体的名称和值，便于诊断；日志中不输出值。
 
 最终对象键：`baseKey || variantHash`。
