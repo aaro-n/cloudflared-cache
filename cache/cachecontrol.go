@@ -2,6 +2,7 @@ package cache
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -44,9 +45,118 @@ func parseCacheControl(values []string) (cacheControl, error) {
 	return out, nil
 }
 
+// cacheControlPolicy is the full admission/freshness-relevant directive set.
+// T3a uses only the admission fields; freshness fields are retained for T3b.
+type cacheControlPolicy struct {
+	NoStore         bool
+	NoCache         bool
+	Private         bool
+	Public          bool
+	MustRevalidate  bool
+	ProxyRevalidate bool
+	Immutable       bool
+	MaxAge          *int64 // seconds
+	SMaxAge         *int64 // seconds
+}
+
+// parseCacheControlPolicy parses all Cache-Control field lines with a strict,
+// stateful grammar. Syntactically valid unknown directives are ignored; known
+// directives with invalid arguments, duplicate conflicting delta-seconds, or
+// malformed syntax return an error so the response is undecidable.
+func parseCacheControlPolicy(values []string) (cacheControlPolicy, error) {
+	var out cacheControlPolicy
+	seenDelta := map[string]string{}
+
+	for _, raw := range values {
+		directives, err := splitCacheControlDirectives(raw)
+		if err != nil {
+			return cacheControlPolicy{}, err
+		}
+		for _, d := range directives {
+			switch strings.ToLower(d.name) {
+			case "no-store":
+				if d.hasValue {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: no-store must not have an argument")
+				}
+				out.NoStore = true
+			case "no-cache":
+				if d.hasValue && !d.quoted {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: no-cache argument must be a quoted field list")
+				}
+				out.NoCache = true
+			case "private":
+				if d.hasValue && !d.quoted {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: private argument must be a quoted field list")
+				}
+				out.Private = true
+			case "public":
+				if d.hasValue {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: public must not have an argument")
+				}
+				out.Public = true
+			case "must-revalidate":
+				if d.hasValue {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: must-revalidate must not have an argument")
+				}
+				out.MustRevalidate = true
+			case "proxy-revalidate":
+				if d.hasValue {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: proxy-revalidate must not have an argument")
+				}
+				out.ProxyRevalidate = true
+			case "immutable":
+				if d.hasValue {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: immutable must not have an argument")
+				}
+				out.Immutable = true
+			case "max-age", "s-maxage":
+				if !d.hasValue || d.quoted {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: %s requires an unquoted delta-seconds value", d.name)
+				}
+				n, err := parseDeltaSeconds(d.value)
+				if err != nil {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: %s: %w", d.name, err)
+				}
+				canonical := strconv.FormatInt(n, 10)
+				name := strings.ToLower(d.name)
+				if prev, ok := seenDelta[name]; ok && prev != canonical {
+					return cacheControlPolicy{}, fmt.Errorf("cache-control: conflicting %s directives", name)
+				}
+				seenDelta[name] = canonical
+				if name == "max-age" {
+					out.MaxAge = &n
+				} else {
+					out.SMaxAge = &n
+				}
+			default:
+				// Unknown but syntactically valid directives are ignored (RFC 9111).
+			}
+		}
+	}
+	return out, nil
+}
+
+func parseDeltaSeconds(s string) (int64, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty delta-seconds")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("invalid delta-seconds")
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid delta-seconds")
+	}
+	return n, nil
+}
+
 type cacheDirective struct {
 	name     string
 	hasValue bool
+	value    string
+	quoted   bool
 }
 
 // splitCacheControlDirectives tokenizes a single Cache-Control field line. It
@@ -78,6 +188,8 @@ func splitCacheControlDirectives(s string) ([]cacheDirective, error) {
 		}
 
 		hasValue := false
+		value := ""
+		quoted := false
 		if i < n && s[i] == '=' {
 			hasValue = true
 			i++
@@ -92,6 +204,8 @@ func splitCacheControlDirectives(s string) ([]cacheDirective, error) {
 				if err != nil {
 					return nil, err
 				}
+				quoted = true
+				value = s[i:next]
 				i = next
 			} else {
 				vstart := i
@@ -101,6 +215,7 @@ func splitCacheControlDirectives(s string) ([]cacheDirective, error) {
 				if i == vstart {
 					return nil, fmt.Errorf("cache-control: invalid directive value")
 				}
+				value = s[vstart:i]
 			}
 		}
 
@@ -110,7 +225,7 @@ func splitCacheControlDirectives(s string) ([]cacheDirective, error) {
 		if i < n && s[i] != ',' {
 			return nil, fmt.Errorf("cache-control: unexpected character %q", s[i])
 		}
-		out = append(out, cacheDirective{name: name, hasValue: hasValue})
+		out = append(out, cacheDirective{name: name, hasValue: hasValue, value: value, quoted: quoted})
 	}
 	return out, nil
 }

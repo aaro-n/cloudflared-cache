@@ -233,6 +233,27 @@ type failFS struct {
 
 **未覆盖：** 候选索引/查找、响应准入、存储、HIT/MISS；PD-01 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open。
 
+### 3.15 T3a 响应准入纯函数（已实现，无存储/HIT）
+
+以下用例在 `cache/response_admission_test.go`、`cache/cachecontrol_test.go` 中执行；只证明“响应是否可成为候选”，不证明 freshness 或最终写入。
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| `TestEvaluateResponseAdmission` 状态码 | 200/203/204 与 206/3xx/4xx/5xx/101 | 仅 200/203/204 为候选；其余 notAdmissible |
+| `TestEvaluateResponseAdmission` Set-Cookie | 非空与空值 | 均 notAdmissible |
+| `TestEvaluateResponseAdmission` Cache-Control | `no-store`/`private`（含 qualified）/`no-cache`（含 qualified）/`public`/`max-age`/`s-maxage`/validator/未知 directive/多字段行/引号逗号/转义引号/未闭合引号/空元素/跨行冲突重复 | `no-cache` 可存储但 `revalidate=true`；`private` 不可存储；`public` 不能覆盖 `no-store`/`private`；未知 directive 不绕过已知禁止；语法/冲突 → undecidable |
+| `TestEvaluateResponseAdmission` Vary | `*`、非法成员、正常 names | `*`/非法 notAdmissible；正常名称保留 |
+| `TestEvaluateResponseAdmission` Content-Encoding | 缺失/空/纯空白/空+值/identity/gzip/多行 | 缺失继续；其余 undecidable；空与缺失不合并 |
+| `TestEvaluateResponseAdmission` Content-Length | 未知 `-1`/非法 `<-1`/超限/精确上限/204 未知/204 非零/无效配置 | 逐项 reason；配置 `MaxObjectSize <= 0` 对 200 与 204 均 undecidable |
+| `TestEvaluateResponseAdmission` Content-Type | SSE/非法/多值/正常 | SSE notAdmissible；非法/多值 undecidable |
+| `TestEvaluateResponseAdmission` Trailer | 声明（含空值）/非 nil（含空 map）/HTTP2 nil/HTTP2 非 nil 空/HTTP1 无/HTTP1 chunked/未知协议 | 声明或非 nil notAdmissible；HTTP2 nil 为候选但 `trailerPending=true`；其余保守 |
+| `TestEvaluateResponseAdmission` 边界 | HEAD、T2 bypass、nil 请求/响应 | HEAD/bypass notAdmissible；nil 输入 undecidable |
+| `TestResponseDecisionZeroValueFailsClosed` | 零值决定 | 不是候选，admission 为 undecidable |
+| `TestEvaluateResponseAdmissionDoesNotMutateOrConsume` | 请求/响应字段与 Body | Header/Status/Body/ContentLength/Trailer/TransferEncoding/ProtoMajor 与请求 Header/Method 不变；Body 未读未关 |
+| `TestParseCacheControlPolicy` | 指令集合、quoted-string、delta-seconds 边界、冲突、未知 | 与 T3a 语义一致；非法输入返回错误 |
+
+**未覆盖：** Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储、HIT/MISS、304；PD-01/PD-02/PD-12 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
+
 ## 4. 集成测试场景
 
 可编程源站至少模拟：核心缓存/条件验证场景按当前版本验收；无 Validator 的同长度变化主动探测仅在 PROBE 获批纳入版本后执行。

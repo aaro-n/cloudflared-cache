@@ -258,13 +258,20 @@ baseKey = SHA-256(
 
 - 状态码 200/203/204；
 - 无 Set-Cookie；
-- Cache-Control 不含 no-store/private；
+- Cache-Control 不含 no-store/private（任何 `private`，含 `private="f"`，整条不可存储；`no-cache` 可存储但每次使用前必须验证，不等同 no-store）；
 - Vary 不含 `*`；
-- ContentLength >= 0 且 <= max_object_size（204 例外）；
+- ContentLength >= 0 且 <= max_object_size（204 例外；`max_object_size <= 0` 视为配置错误，所有响应不可判定）；
 - 无 Trailer；
 - Content-Type 不是 `text/event-stream`；
 - 不是 206；
 - 请求不是 HEAD（HEAD 只读）。
+
+T3a 以纯函数 `evaluateResponseAdmission` 实现上述判定，输出 `admissible`/`notAdmissible`/`undecidable` 三态；零值为 `undecidable`，失败关闭。未定事项按保守方向处理：
+
+- `Content-Encoding` 缺失才继续；存在但为空、`identity`、`gzip`/`br`/`deflate`/`zstd`、多字段行或编码链当前均为 `undecidable`，直到 PD-02 决策。
+- HTTP/2 且 `resp.Trailer == nil` 可成为候选但 `trailerPending=true`；`resp.Trailer` 非 nil（含空 map）或存在 `Trailer` 头即不可存储；HTTP/1.1 chunked 或其他无法确认的协议为 `undecidable`。T5 必须在 Body 读到 EOF 后再次检查 Trailer，候选资格不是最终写入许可。
+- 合法但未知的 Cache-Control directive 忽略；已知 directive 的非法参数、语法错误或重复冲突 delta-seconds 为 `undecidable`；`public`/`s-maxage` 不能覆盖 `no-store`/`private`。
+- 本阶段不接 Engine、不读写缓存、不开放 HIT，也不做 freshness 或响应头过滤（T3b/T3c/T3d）。
 
 `response_headers.go` 在存储和回放时剥离固定 hop-by-hop 字段（Connection、Keep-Alive、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization 等）及 `Connection` 动态声明的字段；这些字段本身不使其他条件合格的响应旁路。含 Trailer 的响应仍因 Trailer 语义旁路；101 不在可缓存状态集合内。
 
