@@ -48,22 +48,47 @@
 - 探针结果用于确认 §4.4 检测逻辑；不能可靠判断时判为 `undecidable`，不得默认无 Trailer。
 - 探针是**实现前置**，不是普通单元测试的替代；结果须回写本记录（§4.1）并经复审。
 
-### 4.1 探针结果记录（待填）
+### 4.1 探针结果记录
 
 | 项目 | HTTP/1.1 | HTTP/2 |
 | --- | --- | --- |
-| 测试环境与 Go 版本 | 待填 | 待填 |
-| Trailer 声明方式 | 待填 | 待填 |
-| RoundTrip 返回时 Trailer 状态 | 待填 | 待填 |
-| 是否需要读取 Body | 待填 | 待填 |
-| 是否能够可靠判定 | 待填 | 待填 |
-| 对应测试与证据位置 | 待填 | 待填 |
+| 测试环境与 Go 版本 | go1.27.4 linux/amd64, WSL2 | 同左（TLS；h2c 未测） |
+| Trailer 声明方式 | `Trailer` 头声明；未声明时 Go 客户端可能读后丢弃 | 依赖源站发送 `trailer` 头；真实源站不保证 |
+| RoundTrip 返回时 Trailer 状态 | 已声明：非 nil 带键；未声明/无声明：nil | 已宣告：非 nil 带键；未宣告：nil（读完 Body 才可能填充） |
+| 是否需要读取 Body | 否（用 `TransferEncoding` 与 `Header`/`Trailer` 判定，不消费 Body） | 否（判定不消费 Body；`nil` 未宣告时不可判定） |
+| 是否能够可靠判定 | 分情况（见判定规则）：非 nil → 存在可观察 Trailer 声明/元数据（非候选）；`nil` 时依 `TransferEncoding` 与 `Trailer` 键区分 | 部分：非 nil → 存在可观察 Trailer 声明/元数据（非候选）；`nil` → **不可判定** |
+| 对应测试与证据位置 | `docs/review/probes/trailer-observability/`（`main.go` sha256 `6d2a29d5f0f2fc9b16b28ff14d7de49991cb175d466b7f1abb247c1c64b010b0`） | 同左 |
 
-**结论：** 待探针完成后填写。
+**判定规则（分协议，已修订）：**
+- 通用：`resp.Trailer != nil` → Go 已识别 Trailer 声明并建立 Trailer 元数据映射；不消费 Body 无法确认最终是否实际发送 Trailer 字段，按保守策略归为**非候选**（BYPASS）。
+- HTTP/1.1：`resp.Trailer == nil` 时：
+  - `resp.TransferEncoding` 含 `chunked` → 不能证明 Trailer Section 不存在 → `undecidable`。
+  - `resp.TransferEncoding` 不含 `chunked`，且 `resp.Header` **不存在** `Trailer` 键 → 按消息格式无 Trailer（可判定）。
+  - `resp.TransferEncoding` 不含 `chunked`，但 `resp.Header` **存在** `Trailer` 键 → 协议格式异常，不能认定为正常无 Trailer → `undecidable`。
+- HTTP/2：`resp.Trailer == nil` → `undecidable`（`TransferEncoding` 区分不适用）。
+- 不得为判定 Trailer 消费 Body。
+- 检查 `resp.Header` 中的 `Trailer` 必须用**键存在性**（如 `_, ok := resp.Header["Trailer"]` 或 `len(resp.Header.Values("Trailer")) > 0`），不能只判断 `Header.Get("Trailer") != ""`（空值字段也可能存在）。
 
-**复审状态：** pending。
+**依据：**
+- HTTP/1.1 的 Trailer Section 是 chunked 消息的一部分（RFC 9112 §7.1）。使用 chunked 时，即使未声明 Trailer 字段，`resp.Trailer == nil` 也不能证明 Trailer Section 不存在；不使用 chunked 时，按消息格式不存在 Trailer Section。
+- `resp.TransferEncoding` 可观察是否使用 chunked；Go 在 chunked 响应上将其设为 `[]string{"chunked"}`。
+- `resp.Trailer != nil` 在 Body 读完前通常只包含已声明的 Trailer 名（值为 nil），不消费 Body 无法确认最终值是否实际发送；因此它是"可观察声明/元数据"，按保守策略排除，而非"已确认实际 Trailer"。
+- Go `net/http` 在非 chunked 响应中遇到 `Trailer` 头字段时，会保留该字段于 `Response.Header`，但不填充 `Response.Trailer`（`transfer.go` `fixTrailer`）。该情况属于协议格式异常，不能仅凭非 chunked 判定为正常无 Trailer；应归 `undecidable`。本探针未单独覆盖此场景。
+- HTTP/2 的 trailer 是数据后的 HEADERS 帧，`RoundTrip` 返回时不可见；不消费 Body 无法判断。
 
-> 若 HTTP/2 不受支持或测试环境无法建立，应记录实际限制，**不得**将其写成 HTTP/2 探针通过。
+**当前取证部署判定（仅限当前证据范围）：**
+- 根据当前运行容器启动参数、生产 Compose 配置及上游 `newHTTPTransport` 实现，未启用 `http2Origin`，因此 `ForceAttemptHTTP2=false`；在当前锁定的 Go Transport 配置下，源站连接不启用 HTTP/2，使用 HTTP/1.1。该判断不扩展到未来配置变化或其它部署。
+- 当前源站为 HTTP/1.1 时：`resp.Trailer != nil`（可观察 Trailer 声明/元数据）按保守策略排除；`resp.Trailer == nil` 且非 chunked 且 `Header` 不存在 `Trailer` 键 → 按消息格式无 Trailer；`resp.Trailer == nil` 且 chunked，或非 chunked 但 `Header` 存在 `Trailer` 键 → `undecidable`。
+- 因此，当前部署**不能**把 HTTP/1.1 的 `nil` 一律认定为"无 Trailer"，但**可以**依据 `TransferEncoding` 与 `Trailer` 头，对"非 chunked 且无 `Trailer` 头"的响应作出可判定结论。
+- chunked 且 `nil`、以及非 chunked 但异常带 `Trailer` 头的响应仍归 `undecidable`，**候选数量可能下降**；现阶段不估算下降幅度。
+
+**限制与未核实项：**
+- h2c（明文 HTTP/2）未单独测试；结论基于 HTTP/2 over TLS。
+- 探针的 HTTP/1.1 "未声明" 场景实际以 `Content-Length` 发送（`transferEncoding` 为空，非 chunked，且无 `Trailer` 头），因此它覆盖的是"非 chunked 且无 `Trailer` 头 → 无 Trailer"路径；**未覆盖 chunked 未声明 Trailer**、以及**非 chunked 但携带 `Trailer` 头**的运行时场景，后两者仍依赖协议依据，建议后续单独补强运行时测试。
+- 历史记录中的 ingress URL 为 `http://gotosocial:8080`；本次**未直接取得当前生效 ingress URL**。这不影响基于 `http2Origin=false` 得出的协议判断。
+- 当前生产容器运行 `ghcr.io/aaro-n/cloudflared-cache:test`；本次**未能判断**这是有意保留的采样部署还是待恢复的临时状态。该事实与 Trailer 探针结论分开处理，本记录不据此宣称任何镜像恢复或生产变更。
+
+**复审状态：** 已补充 HTTP/1.1 `TransferEncoding` 区分、非 chunked 但存在 `Trailer` 头的异常分支，并修正 `Trailer != nil` 的语义（可观察声明/元数据，非"已确认实际 Trailer"）；待针对性复审；本记录仍为 `proposed`。
 
 ## 5. 兼容边界
 
@@ -154,3 +179,8 @@
 | --- | --- |
 | 2026-12-10 | 初稿（`proposed`）：裁决对象、实现范围、硬约束、前置探针、兼容边界、验证门槛、回滚、未批准事项、遗留跟踪、执行顺序、与冻结设计关系 |
 | 2026-12-10 | 复审修订：§6 验证顺序调整为"本地门禁 → 测试 Tunnel → 正式取证"，纳入 `./scripts/verify.sh <tag>` 并禁止未过门禁的构建上测试 Tunnel；§7 增加"只重启 Tunnel、不连带重建 GoToSocial"及回滚前后记录；§4 增 §4.1 探针结果回填位；§2 明确候选判定仅离线分析 |
+| 2026-12-10 | 探针回填：§4.1 记录 Go 1.27.4 探针结果（HTTP/1.1 可靠判定；HTTP/2 `nil → undecidable`）、当前部署基于 `http2Origin=false` 的 HTTP/1.1 判定（限定证据范围）、ingress URL 未直接取证、生产 `:test` 镜像待确认、h2c 未测；探针持久化至 `docs/review/probes/trailer-observability/` |
+| 2026-12-10 | 复审修订（判定规则）：因 `nil` 不能证明无 Trailer，HTTP/1.1 与 HTTP/2 统一为 `nil → undecidable`；撤回"HTTP/1.1 可可靠判定所有 Trailer"；当前部署仅确认源站 HTTP/1.1，不将 `nil` 认作无 Trailer；候选量可能下降、不估算；标注探针 HTTP/1.1 未声明场景以 `Content-Length` 发送、未触发 chunked 未声明 trailer 路径 |
+| 2026-12-10 | 定向修订：HTTP/1.1 依据 `TransferEncoding` 区分——`nil` + 非 chunked → 无 Trailer；`nil` + chunked → `undecidable`；HTTP/2 维持 `nil → undecidable`；README 同步说明 chunked 未声明场景尚未运行时覆盖 |
+| 2026-12-10 | 边界补充：非 chunked 但 `resp.Header` 仍有 `Trailer` 字段 → `undecidable`（Go `fixTrailer` 保留该头部不填充 `resp.Trailer`，属协议格式异常）；探针未覆盖该场景 |
+| 2026-12-10 | 术语修正：`resp.Trailer != nil` 改述为"Go 已识别 Trailer 声明/元数据，按保守策略非候选"，不再声称"已确认实际 Trailer"；`Header` 的 `Trailer` 检测改为键存在性（非 `Get != ""`） |
