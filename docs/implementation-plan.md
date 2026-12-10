@@ -617,6 +617,17 @@ cache_write_errors_total
 - 复审：`docs/review/t3a-independent-review.md`，无 High；两项 Medium 已修复，Low 已记录或补测。
 - 未完成：Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储/HIT/MISS/304；PD-01、PD-02、PD-12 仍 `proposed`；PD-15 仍 `pending-evidence`；F-103 仍 Open；XFP 信任边界未解决。
 
+### T3b：Freshness Lifetime 与 Current Age（已实现，无存储/HIT）
+
+- 文件：`cache/freshness.go`、`cache/freshness_test.go`、`cache/freshness_age_test.go`。
+- 内容：以显式 `RequestTime`/`ResponseTime`/`Now` 计算 RFC 9111 §4.2.1 freshness lifetime 与 §4.2.3 current age；优先级 `s-maxage > max-age > Expires-Date > RuleTTL > undecidable`；Date 缺失用接收时间，非法/多值 Date 为 undecidable（PD-17 仍 `proposed`）；非法 `Expires` 视为已过期；规则 TTL 只在无显式新鲜度时回退并取整秒。
+- Age：缺失为 0；列表取首成员；首个成员非法或为负则忽略整个字段（仍可判 fresh/stale）；溢出饱和到 `2^31`。
+- 复用资格：`no-cache` → `revalidate`（`ignore_origin_no_cache` 只清除该要求，不放开 stale）；`must-revalidate`/`proxy-revalidate`/`s-maxage` 过期后 `staleAllowed=false`；`immutable` 不延长 lifetime；`public` 不产生 freshness；不启用启发式。
+- 非放宽：`evaluateFreshness` 要求 `admission.candidate()`；`usableWithoutValidation` 再次校验；零值 fail-closed；不修改 admission/响应/Header/Body。
+- 测试：lifetime 优先级/边界/多值、Age 公式/列表/非法/负数/溢出、复用 flags、时间异常、非放宽、对象与 Body 不变性。
+- 复审：`docs/review/t3b-independent-review.md`，无 High/Medium。
+- 未完成：T3c/T3d、存储/HIT/MISS/304；Age/Date 写出留到 T3c/T6；PD-01、PD-02、PD-12、PD-17 仍 `proposed`；PD-15 仍 `pending-evidence`；F-103 仍 Open；XFP 信任边界未解决。
+
 ### T3：响应准入、响应头、Vary 与新鲜度
 
 - 文件：`cache/policy.go`、`cache/response_headers.go`、`cache/freshness.go`、`cache/cachecontrol.go`、`cache/vary.go`。
@@ -1004,7 +1015,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 本地组装与补丁 | 已准备 | `./scripts/assemble.sh 2026.12.0` 成功组装并应用 0001、0003、0004、0005；`.build/` 是临时产物，任何 `cache/` 改动后都要重新组装。 |
 | 当前验证基线 | 已准备 | 本轮在 `2026.12.0` 上执行 `./scripts/verify.sh 2026.12.0` 通过：文件规模门禁（仅既有 warning）、组装、补丁边界、`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...` 与二进制构建。上游已知 ICMPv6 用例按仓库规则跳过。 |
 | 配置 / 引擎 | 部分准备 | 环境变量、JSON/YAML 解析、校验和 `Engine` 骨架存在；T2 在 enabled 时计算请求准入并记录 reason，但仍原样透传 origin，没有缓存读写。 |
-| 缓存运行时 | 部分准备 | T2 已实现 `key.go`、`matcher.go`、`policy.go` 与启动期规则编译；T2b 已实现 `variant_runtime.go`（Vary 运行时身份计算，复用 T2a 纯函数，结果暂不消费/不记录生产日志）；T3a 已实现 `response_admission.go` 与 `parseCacheControlPolicy`（响应准入纯函数，含三态与 Trailer pending）。`Engine.RoundTrip` 仍不 lookup/store/HIT，也没有 freshness、响应头过滤、Store/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics。 |
+| 缓存运行时 | 部分准备 | T2 已实现 `key.go`、`matcher.go`、`policy.go` 与启动期规则编译；T2b 已实现 `variant_runtime.go`（Vary 运行时身份计算，复用 T2a 纯函数，结果暂不消费/不记录生产日志）；T3a 已实现 `response_admission.go` 与 `parseCacheControlPolicy`（响应准入纯函数，含三态与 Trailer pending）；T3b 已实现 `freshness.go`（lifetime/current age、复用资格与 2^31 饱和）。`Engine.RoundTrip` 仍不 lookup/store/HIT，也没有响应头过滤、Store/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics。 |
 | 配置接线 | 部分准备 | 环境变量和独立文件有解析路径；真实 `prepareTunnelConfig` 启动路径的集成测试缺失，CLI 与主配置来源尚未接线。CFG-006/007 在这些路径通过前不能标为完成。 |
 | 测试替身 | 部分准备 | 使用标准 `testing`、临时目录和 `fakeOrigin`；T2 新增 `key_test.go`、`matcher_test.go`、`policy_test.go`，T2b 新增 `variant_runtime_test.go`。可控 `Clock`、`StoreFS` 故障点及贯穿集成测试设施需在相关阶段添加。 |
 | CI / VCS | 部分准备 | 本地 Git 已初始化，分支 `main` 有初始提交 `955f077`；当前未配置 remote，本轮 D42/依赖规范文档改动尚待提交。GitHub Actions 工作流仍未落地；代码可在本地审查，但 PR/CI 需维护者配置远程和工作流。 |
@@ -1034,6 +1045,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 3. T2 键、规则和请求准入（已实现，仍无读写） | 建 `key.go`、运行时规则匹配/策略代码；匹配只使用请求阶段属性（D44 Accepted），响应头规则条件不在 v1；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；请求头条件各组合及 YAML/JSON 解析一致；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
 | 3b. T2b Vary 运行时身份（已实现，无查找/存储） | 新增 `variant_runtime.go`；复用 T2a 纯函数，使用 T2 已规范化的 AE；仅读取响应 Vary 计算身份；不新增生产日志；结果暂不消费；Engine 仍透传。 | 无 Vary 隐式 AE；显式 AE 去重；不同 AE/语言；缺失 vs 空；字段行边界/顺序；`Vary: *`/非法/超预算；bypass 不计算；对象与 Body 不被修改；Engine 原样透传；race。 | 先证明变体身份隔离，再进入响应准入；不把身份计算与候选查找/存储混在一起。 |
 | 4a. T3a 响应准入纯函数（已实现，无存储/HIT） | 新增 `response_admission.go` 与严格 Cache-Control 策略解析；对 eligible 请求的响应做 admissible/notAdmissible/undecidable 三态判定；不接 Engine、不读 Body、不返回部分 Key。 | 状态码/Set-Cookie/`no-store`/`private`/`no-cache`/`public`/delta/validator；多字段行、引号逗号、转义、未闭合、空元素、冲突重复、未知 directive；Vary `*`/非法；CE 缺失/空/非空；CL 未知/非法/超限/204；Content-Type SSE/非法/多值；Trailer 声明/非 nil/HTTP2 pending/chunked；HEAD/bypass/nil；对象与 Body 不变性。 | 先锁定“什么响应不能存”，且保持 Engine 纯透传；为 T3b/T3c 提供纯函数接口。 |
+| 4b. T3b Freshness/Age 纯函数（已实现，无存储/HIT） | 新增 `freshness.go`；以显式时间计算 lifetime/current age；不接 Engine、不读 Body、不发/改 Header。 | `s-maxage`/`max-age`/`Expires`/Date 缺失与非法/多值/max-age=0；RuleTTL 回退与取整；Age 缺失/合法/列表/非法/负数/溢出；`no-cache`/`must-revalidate`/`proxy-revalidate`/`s-maxage`/`immutable`；时间倒序/零值；非候选不放大；对象与 Body 不变。 | 先证明“何时算新鲜”和“过期后能否复用”，再进入响应头过滤与 Engine 接线。 |
 | 4. T3 响应准入、响应头、Vary 与 freshness | 加 `response_headers.go`；拆分 hop-by-hop 过滤、Cache-Control parser、Vary 和 Age/freshness；按已确认的 D42 计算有效 AE variant。 | 状态码与禁止头表驱动；动态 `Connection` 字段；Cache-Control quoted-string/重复/非法值；Vary 多值/缺失/`*`；Age/s-maxage/max-age/Expires/Date；200/203/204 及 206/3xx/5xx。 | 在任何响应可被 HIT 前先完成响应安全判断、end-to-end header 过滤和变体隔离。 |
 | 5. T4 Store / recovery / index | 先实现 Store API、元数据 schema、Generation、原子提交和启动恢复；I/O 通过 `StoreFS` seam，时钟通过 `Clock` seam。用 `os.CreateTemp` 在缓存文件系统内建临时文件，并按平台验证 `os.Rename` 语义。 | 临时目录布局、分片、权限/符号链接；Body 先于元数据；写入/rename/fsync/磁盘满 failpoint；进程中断后重开；孤儿 Body、缺 Body 元数据、损坏 JSON/schema；租约与旧对象不损坏。 | 先独立证明磁盘数据不出现半成品，再让 HTTP 请求路径依赖它；故障范围更小、复现更稳定。 |
 | 6. T5 单请求 MISS tee | 通过 T4 Store 流式复制 origin Body；只在成功读至 EOF、长度/限制校验通过后提交；客户端中断则 abort。 | 首次请求仍原样流式回源；完整响应写入；中断、读错、超限、长度不符不提交；内存不会随 Body 大小增长；HEAD/204 语义。 | 单请求先明确 Body 消费、关闭和提交责任，再引入并发，不把两个问题混在一个失败里。 |

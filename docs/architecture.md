@@ -314,6 +314,16 @@ current_age           = corrected_initial_age + resident_time
 
 返回缓存响应时重算 `Age`，不复用存储值。
 
+T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `RequestTime`/`ResponseTime`/`Now`，不读取 wall clock：
+
+- Freshness lifetime 首次匹配 `s-maxage > max-age > (Expires - Date) > RuleTTL`；`Date` 缺失时用接收时间；显式新鲜度存在时（含 `max-age=0`、非法或过期 `Expires`）不回退 RuleTTL。
+- 非法 `Expires`（尤其 `"0"`）视为已过期；多个 `Expires` 相同才采用，不同或混入非法值为 lifetime=0。多个/非法/空 `Date` 为 `undecidable`（PD-17 仍 `proposed`）。
+- 不启用启发式 freshness；无显式新鲜度且无 RuleTTL 时为 `undecidable`。
+- `Age`：缺失为 0；列表值取第一个成员；首个成员非法或为负则忽略整个字段（按 0 参与计算，不把 freshness 判为 `undecidable`）；溢出饱和到 `2^31`。
+- `current_age` 以整秒计算并饱和到 `2^31`，避免整数回绕。
+- 复用资格：`no-cache` 只增加 `revalidate`，不变成 no-store；`ignore_origin_no_cache` 只清除该要求；`must-revalidate`/`proxy-revalidate`/`s-maxage` 过期后 `staleAllowed=false`；`immutable` 不延长 lifetime。
+- T3b 只收窄 T3a：`admission.candidate()` 是前提，`usableWithoutValidation` 再次校验；零值 `undecidable` fail-closed；不接入 Engine、不读写缓存、不修改响应头。
+
 ## 8. 存储
 
 ### 8.1 布局

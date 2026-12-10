@@ -254,6 +254,27 @@ type failFS struct {
 
 **未覆盖：** Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储、HIT/MISS、304；PD-01/PD-02/PD-12 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
 
+### 3.16 T3b Freshness Lifetime 与 Current Age（已实现，无存储/HIT）
+
+以下用例在 `cache/freshness_test.go`、`cache/freshness_age_test.go` 中执行；只证明新鲜度/年龄与复用资格，不证明 HIT 或存储。
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| `TestFreshnessLifetimeAndState` 优先级 | `s-maxage`/`max-age`/`Expires` 组合、较小 `s-maxage` 仍胜出 | 首次匹配，不取最大值；显式新鲜度存在时不回退 RuleTTL |
+| `TestFreshnessLifetimeAndState` Expires | 正常/过早/等于 Date/`"0"`/非法/多个相同/多个不同/混合非法 | 非法或冲突 → lifetime=0（stale），非 undecidable |
+| `TestFreshnessLifetimeAndState` Date | 缺失/空/非法/多值 | 缺失用接收时间且 `dateMissing=true`；空/非法/多值 → undecidable |
+| `TestFreshnessLifetimeAndState` RuleTTL | 正常/0/负值/无 | 正常回退并取整秒；0 → stale；负值/无 → undecidable |
+| `TestFreshnessLifetimeAndState` 溢出 | `max-age`/`s-maxage` = MaxInt64 | 饱和到 `2^31` 秒 |
+| `TestCurrentAge` | RFC 9111 §4.2.3 各分量 | apparent/delay/corrected/resident 正确；未来 Date 与负值夹为 0；亚秒向下取整 |
+| `TestParseAgeSeconds` | 缺失/合法/0/前导零/空白/列表/多行/首成员非法/空/负数/`+5`/小数/溢出 | 缺失 0；列表取首；首成员非法或负数 → 忽略（0）；溢出饱和 `2^31` |
+| `TestFreshnessReuseFlags` | `no-cache`、`IgnoreOriginNoCache`、`must-revalidate`、`proxy-revalidate`、`s-maxage`、`immutable`、`public` | `no-cache` → revalidate；override 只清除 revalidate 不放开 stale；`s-maxage` 隐含 proxy-revalidate；immutable 不延长 lifetime |
+| `TestParseResponseDate` | 缺失/合法/空白/空/非法/多值 | 缺失用接收时间；其余非法/多值 → 错误 reason |
+| `TestEvaluateFreshnessNonRelaxation` | 非候选 admission、伪造 fresh、零值 | 非候选 → undecidable；`usableWithoutValidation` 双重检查 |
+| `TestEvaluateFreshnessInvalidInput` | nil 响应、零时间、时间倒序 | invalid_input / time_anomaly |
+| `TestEvaluateFreshnessDoesNotMutateOrConsume` | admission/响应/Header/Body | 字段不变；Body 未读未关 |
+
+**未覆盖：** 响应头过滤与快照（T3c）、Engine 接线（T3d）、存储、HIT/MISS、304、Age/Date 头写出；PD-01/PD-02/PD-12/PD-17 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
+
 ## 4. 集成测试场景
 
 可编程源站至少模拟：核心缓存/条件验证场景按当前版本验收；无 Validator 的同长度变化主动探测仅在 PROBE 获批纳入版本后执行。
