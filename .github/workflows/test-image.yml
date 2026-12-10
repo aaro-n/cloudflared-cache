@@ -58,6 +58,9 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
 
+      - name: Enable unprivileged ICMP ping sockets (ingress ICMP tests)
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+
       - name: Assemble, verify, and gate
         run: ./scripts/verify.sh "$UPSTREAM_TAG"
 
