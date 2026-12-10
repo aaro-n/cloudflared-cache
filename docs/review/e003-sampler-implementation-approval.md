@@ -55,7 +55,7 @@
 | 项目 | HTTP/1.1 | HTTP/2 |
 | --- | --- | --- |
 | 测试环境与 Go 版本 | go1.27.4 linux/amd64, WSL2 | 同左（TLS；h2c 未测） |
-| Trailer 声明方式 | `Trailer` 头声明；未声明时 Go 客户端可能读后丢弃 | 依赖源站发送 `trailer` 头；真实源站不保证 |
+| Trailer 声明方式 | `Trailer` 头声明；未声明时：非 chunked（Content-Length）不产生 Trailer Section；chunked 未声明可在 EOF 后出现 Trailer（返回时不可见） | 依赖源站发送 `trailer` 头；真实源站不保证 |
 | RoundTrip 返回时 Trailer 状态 | 已声明：非 nil 带键；未声明/无声明：nil | 已宣告：非 nil 带键；未宣告：nil（读完 Body 才可能填充） |
 | 是否需要读取 Body | 否（用 `TransferEncoding` 与 `Header`/`Trailer` 判定，不消费 Body） | 否（判定不消费 Body；`nil` 未宣告时不可判定） |
 | 是否能够可靠判定 | 分情况（见判定规则）：非 nil → 存在可观察 Trailer 声明/元数据（非候选）；`nil` 时依 `TransferEncoding` 与 `Trailer` 键区分 | 部分：非 nil → 存在可观察 Trailer 声明/元数据（非候选）；`nil` → **不可判定** |
@@ -86,11 +86,11 @@
 
 **限制与未核实项：**
 - h2c（明文 HTTP/2）未单独测试；结论基于 HTTP/2 over TLS。
-- 探针的 HTTP/1.1 "未声明" 场景实际以 `Content-Length` 发送（`transferEncoding` 为空，非 chunked，且无 `Trailer` 头），因此它覆盖的是"非 chunked 且无 `Trailer` 头 → 无 Trailer"路径；**未覆盖 chunked 未声明 Trailer**、以及**非 chunked 但携带 `Trailer` 头**的运行时场景，后两者仍依赖协议依据，建议后续单独补强运行时测试。
+- 探针的 HTTP/1.1 "未声明" 场景实际以 `Content-Length` 发送（非 chunked，且无 `Trailer` 头），仅覆盖"非 chunked 且无 `Trailer` 头 → 无 Trailer"路径。后续运行时测试（`cache/candidate_test.go` 的 TR-01/TR-02）补充：HTTP/1.1 **chunked 未声明** Trailer 在返回时 `nil`、读 Body 到 EOF 后可见；**非 chunked 但携带 `Trailer` 头**归 `undecidable`。本项目不消费 Body，故 chunked 未声明仍判 `undecidable`。
 - 历史记录中的 ingress URL 为 `http://gotosocial:8080`；本次**未直接取得当前生效 ingress URL**。这不影响基于 `http2Origin=false` 得出的协议判断。
 - 当前生产容器运行 `ghcr.io/aaro-n/cloudflared-cache:test`；本次**未能判断**这是有意保留的采样部署还是待恢复的临时状态。该事实与 Trailer 探针结论分开处理，本记录不据此宣称任何镜像恢复或生产变更。
 
-**复审状态：** 已补充 HTTP/1.1 `TransferEncoding` 区分、非 chunked 但存在 `Trailer` 头的异常分支，并修正 `Trailer != nil` 的语义（可观察声明/元数据，非"已确认实际 Trailer"）；待针对性复审；本记录仍为 `proposed`。
+**复审状态：** 已针对性复审通过；本记录已 `accepted`（2026-12-10）。2026-12-10 受控事实更正：HTTP/1.1 chunked 未声明 Trailer 在返回时可能为 `nil`、读 Body 到 EOF 后可见；该情形仍判 `undecidable`（不消费 Body）。判定规则未变。
 
 ## 5. 兼容边界
 

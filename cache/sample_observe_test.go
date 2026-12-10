@@ -15,7 +15,9 @@ import (
 )
 
 func testSampler(mode string) *sampler {
-	return newSampler(mode, "", time.Minute, zerolog.Nop())
+	s := newSampler(mode, "", time.Minute, zerolog.Nop())
+	s.maxObjectSize = DefaultMaxObjectSize
+	return s
 }
 
 func sampleResponse(vary ...string) *http.Response {
@@ -26,6 +28,7 @@ func sampleResponse(vary ...string) *http.Response {
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     h,
+		ProtoMajor: 1,
 		Body:       io.NopCloser(strings.NewReader("ok")),
 	}
 }

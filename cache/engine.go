@@ -40,6 +40,7 @@ func (e *Engine) attachSampler(s *sampler) {
 		return
 	}
 	s.engineEnabled = false
+	s.maxObjectSize = e.cfg.MaxObjectSize
 	e.sampler = s
 	s.start()
 }

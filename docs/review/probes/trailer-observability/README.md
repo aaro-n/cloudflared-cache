@@ -37,7 +37,7 @@ GOTOOLCHAIN=go1.27.4 go run .
 | --- | --- | --- |
 | HTTP/1.1 有 trailer（已声明） | 非 nil，键存在、值为空 | 键值填充 |
 | HTTP/1.1 无 trailer | `nil` | `nil` |
-| HTTP/1.1 未声明（`TrailerPrefix`） | `nil` | `nil`（Go 客户端丢弃） |
+| HTTP/1.1 未声明（`TrailerPrefix`，Content-Length） | `nil` | `nil`（该场景未发送 chunked trailer） |
 | HTTP/2 有 trailer（已宣告） | 非 nil，键存在、值为空 | 键值填充 |
 | HTTP/2 无 trailer | `nil` | `nil` |
 | HTTP/2 未声明（`TrailerPrefix`） | `nil` | 非 nil，键值填充 |
@@ -46,7 +46,11 @@ GOTOOLCHAIN=go1.27.4 go run .
 HTTP/1.1 判定还需结合 `resp.TransferEncoding`（见下），不能只看 `resp.Trailer`。
 
 注：上表 “HTTP/1.1 未声明” 场景实际以 `Content-Length` 发送（`transferEncoding` 为空，非 chunked，且无 `Trailer` 头），
-因此它覆盖的是"非 chunked 且无 `Trailer` 头 → 无 Trailer"路径，**未覆盖 chunked 未声明 Trailer、以及非 chunked 但携带 `Trailer` 头** 的运行时场景。
+因此它覆盖的是"非 chunked 且无 `Trailer` 头 → 无 Trailer"路径。
+
+后续运行时测试（`cache/candidate_test.go` 的 TR-01）补充：HTTP/1.1 强制 chunked 且未声明 Trailer 时，
+`RoundTrip` 返回时 `Trailer` 可能为 `nil`，读完 Body 到 EOF 后 trailer 可见。本项目在返回时不消费 Body，
+故该情形仍判 `undecidable`。
 
 ## 结论（分协议，已修订）
 
@@ -63,7 +67,7 @@ HTTP/1.1 判定还需结合 `resp.TransferEncoding`（见下），不能只看 `
 ## 限制
 
 - 仅测试 HTTP/2 over TLS；**h2c（明文 HTTP/2）未单独测试**。
-- 对 HTTP/1.1，是否使用 chunked transfer coding 可通过 `Response.TransferEncoding` 观察。未使用 chunked 且 `Response.Header` 无 `Trailer` 字段时，可以依据消息格式判定不存在 Trailer Section；使用 chunked 但 `Response.Trailer == nil`，或非 chunked 但仍有 `Trailer` 头时，仍不可判定。**当前探针尚未覆盖 chunked 未声明 Trailer 及非 chunked 但携带 `Trailer` 头的运行时场景。**
+- 对 HTTP/1.1，是否使用 chunked transfer coding 可通过 `Response.TransferEncoding` 观察。未使用 chunked 且 `Response.Header` 无 `Trailer` 字段时，可以依据消息格式判定不存在 Trailer Section；使用 chunked 但 `Response.Trailer == nil`，或非 chunked 但仍有 `Trailer` 头时，仍不可判定。**上述两类场景已由 `cache/candidate_test.go` 的 TR-01/TR-02 运行时测试覆盖；本项目不消费 Body，故返回时仍判 `undecidable`。**
 - Go `net/http` 在非 chunked 响应中遇到 `Trailer` 头字段时，会保留该字段于 `Response.Header`，但不填充 `Response.Trailer`。该情况属于协议格式异常，不能仅凭非 chunked 判定为正常无 Trailer；应归入 `undecidable`。本探针未单独覆盖此场景。
 - “HTTP/2 已宣告”依赖源站发送 `trailer` 头；真实源站不保证宣告。
 - 结果反映 Go 1.27.4 `net/http` 在 `httptest` 服务端下的行为。

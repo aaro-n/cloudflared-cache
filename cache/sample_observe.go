@@ -66,20 +66,14 @@ type sampler struct {
 	e002Q        map[string]int64
 	e002Syntax   map[string]int64
 
-	e003Responses200 int64
-	e003OtherStatus  map[string]int64
-	e003PathCount    map[string]int64
-	e003VaryInvalid  int64
-	e003VaryOverflow int64
-	e003VaryStar     int64
-	e003VaryAE       int64
-	e003VaryNames    map[string]int64
-	e003Shapes       map[string]map[string]int64
-	e003Unique       map[string]map[[8]byte]struct{}
-	e003UniqueOver   map[string]int64
-	e003BudgetMax    int64
-	e003BudgetOver   int64
-	e003BudgetMiss   int64
+	e003OtherStatus map[string]int64
+	e003Shapes      map[string]map[string]int64
+
+	obs  subsetStats
+	cand candidateStats
+
+	maxObjectSize int64
+	build         buildInfo
 
 	startOnce sync.Once
 	stopCh    chan struct{}
@@ -96,6 +90,7 @@ type fieldObservation struct {
 // requestView is the immutable E-003 snapshot taken before origin.RoundTrip.
 type requestView struct {
 	method        string
+	upgrade       bool
 	pathClass     string
 	hostPresent   bool
 	hostBytes     int
@@ -142,9 +137,10 @@ func newSampler(mode, out string, interval time.Duration, log zerolog.Logger) *s
 		e002Presence: map[string]int64{}, e002Lines: map[string]int64{},
 		e002Length: map[string]int64{}, e002Tokens: map[string]int64{},
 		e002Q: map[string]int64{}, e002Syntax: map[string]int64{},
-		e003OtherStatus: map[string]int64{}, e003PathCount: map[string]int64{},
-		e003VaryNames: map[string]int64{}, e003Shapes: map[string]map[string]int64{},
-		e003Unique: map[string]map[[8]byte]struct{}{}, e003UniqueOver: map[string]int64{},
+		e003OtherStatus: map[string]int64{}, e003Shapes: map[string]map[string]int64{},
+		obs:   newSubsetStats(),
+		cand:  newCandidateStats(),
+		build: buildInfoNow(),
 	}
 	s.runID = newRunID()
 	if _, err := rand.Read(s.salt[:]); err == nil {
@@ -223,7 +219,9 @@ func (s *sampler) observeRequest(req *http.Request) *requestView {
 	if ws || !get || !s.wantsE003() {
 		return nil
 	}
-	return s.buildRequestView(req)
+	v := s.buildRequestView(req)
+	v.upgrade = ws
+	return v
 }
 
 func (s *sampler) buildRequestView(req *http.Request) *requestView {
@@ -296,12 +294,6 @@ func (s *sampler) observeResponse(view *requestView, resp *http.Response, err er
 	if resp.StatusCode != http.StatusOK {
 		s.mu.Lock()
 		s.e003OtherStatus[strconv.Itoa(resp.StatusCode)]++
-		s.mu.Unlock()
-		return
-	}
-	if resp.Body == nil {
-		s.mu.Lock()
-		s.e003OtherStatus["body_nil"]++
 		s.mu.Unlock()
 		return
 	}
@@ -448,15 +440,47 @@ func hasQParam(raw string) bool {
 
 func (s *sampler) recordResponse(v *requestView, resp *http.Response) {
 	s.mu.Lock()
-	s.e003Responses200++
-	s.e003PathCount[v.pathClass]++
+	s.obs.responses++
+	s.obs.paths[v.pathClass]++
 	if v.hasUnique {
-		s.recordUniqueLocked(v.pathClass, v.uniqueKey)
+		recordUnique(s.obs.unique, s.obs.uniqueOver, s.uniqueCap, v.pathClass, v.uniqueKey)
 	}
 	s.mu.Unlock()
 
 	s.recordVary(v, resp)
 	s.recordBudget(v, resp)
+
+	if resp.Body == nil {
+		s.mu.Lock()
+		s.e003OtherStatus["body_nil"]++
+		s.mu.Unlock()
+	}
+
+	verdict := evaluateCandidate(v, resp, candidateConfig{
+		MaxObjectSize: s.maxObjectSize,
+		VaryNameMax:   s.nameMax,
+		BudgetMax:     int64(maxVariantSize),
+	})
+	s.mu.Lock()
+	switch verdict.State {
+	case candidateStateCandidate:
+		s.cand.responses++
+		s.cand.paths[v.pathClass]++
+		if v.hasUnique {
+			recordUnique(s.cand.unique, s.cand.uniqueOver, s.uniqueCap, v.pathClass, v.uniqueKey)
+		}
+	case candidateStateNonCandidate:
+		s.cand.nonCandidate++
+	case candidateStateUndecidable:
+		s.cand.undecidable++
+	}
+	s.cand.reasons.add(verdict.Reasons)
+	s.mu.Unlock()
+
+	if verdict.State == candidateStateCandidate {
+		s.recordCandidateVary(v, resp)
+		s.recordCandidateBudget(v, resp)
+	}
 }
 
 func pathClass(path string) string {
@@ -481,21 +505,7 @@ func uniqueKeyFor(salt [32]byte, host, path string) [8]byte {
 	return key
 }
 
-func (s *sampler) recordUniqueLocked(class string, key [8]byte) {
-	set := s.e003Unique[class]
-	if set == nil {
-		set = map[[8]byte]struct{}{}
-		s.e003Unique[class] = set
-	}
-	if _, ok := set[key]; ok {
-		return
-	}
-	if len(set) >= s.uniqueCap {
-		s.e003UniqueOver[class]++
-		return
-	}
-	set[key] = struct{}{}
-}
+// recordUnique is defined in sample_stats.go.
 
 func (s *sampler) recordVary(v *requestView, resp *http.Response) {
 	for _, line := range resp.Header.Values("Vary") {
@@ -506,30 +516,30 @@ func (s *sampler) recordVary(v *requestView, resp *http.Response) {
 			}
 			if member == "*" {
 				s.mu.Lock()
-				s.e003VaryStar++
+				s.obs.vary.star++
 				s.mu.Unlock()
 				continue
 			}
 			if !validVaryName(member, s.nameMax) {
 				s.mu.Lock()
-				s.e003VaryInvalid++
+				s.obs.vary.invalid++
 				s.mu.Unlock()
 				continue
 			}
 			name := strings.ToLower(member)
 			if name == acceptEncodingHeaderName {
 				s.mu.Lock()
-				s.e003VaryAE++
+				s.obs.vary.ae++
 				s.mu.Unlock()
 				continue
 			}
 			s.mu.Lock()
-			if _, known := s.e003VaryNames[name]; !known && len(s.e003VaryNames) >= s.nameCap {
-				s.e003VaryOverflow++
+			if _, known := s.obs.vary.names[name]; !known && len(s.obs.vary.names) >= s.nameCap {
+				s.obs.vary.overflow++
 				s.mu.Unlock()
 				continue
 			}
-			s.e003VaryNames[name]++
+			s.obs.vary.names[name]++
 			s.mu.Unlock()
 			s.recordShape(v, name)
 		}
@@ -606,52 +616,19 @@ func requestAELength(req *http.Request) (int, bool) {
 }
 
 func (s *sampler) recordBudget(v *requestView, resp *http.Response) {
-	total := 0
-	seen := map[string]struct{}{}
-	for _, line := range resp.Header.Values("Vary") {
-		for _, member := range strings.Split(line, ",") {
-			member = trimOWS(member)
-			if member == "" || member == "*" || !validVaryName(member, s.nameMax) {
-				continue
-			}
-			name := strings.ToLower(member)
-			if name == acceptEncodingHeaderName {
-				continue
-			}
-			if _, dup := seen[name]; dup {
-				continue
-			}
-			seen[name] = struct{}{}
-			obs, ok := v.shapes[name]
-			if !ok {
-				if v.shapeOverflow {
-					s.mu.Lock()
-					s.e003BudgetMiss++
-					s.mu.Unlock()
-					return
-				}
-				obs = fieldObservation{presence: "missing", bucket: "0"}
-			}
-			total += len(name) + 1
-			if obs.lineCount > 1 {
-				total += obs.lineCount - 1
-			}
-			total += obs.valueBytes
-		}
-	}
-	if !v.aeOK {
+	total, ok := varyBudget(v, resp, s.nameMax)
+	if !ok {
 		s.mu.Lock()
-		s.e003BudgetMiss++
+		s.obs.budget.unknown++
 		s.mu.Unlock()
 		return
 	}
-	total += v.aeLen
 	s.mu.Lock()
-	if int64(total) > s.e003BudgetMax {
-		s.e003BudgetMax = int64(total)
+	if total > s.obs.budget.maxObserved {
+		s.obs.budget.maxObserved = total
 	}
-	if total > maxVariantSize {
-		s.e003BudgetOver++
+	if total > int64(maxVariantSize) {
+		s.obs.budget.over++
 	}
 	s.mu.Unlock()
 }
@@ -689,83 +666,7 @@ func snapshotInt(m map[string]any, key string) int64 {
 	return 0
 }
 
-type sampleSnapshot struct {
-	RunID           string           `json:"run_id"`
-	StartedAt       string           `json:"started_at"`
-	UpdatedAt       string           `json:"updated_at"`
-	IntervalSeconds int64            `json:"interval_seconds"`
-	SnapshotSeq     int64            `json:"snapshot_seq"`
-	CountersReset   bool             `json:"counters_reset"`
-	Mode            string           `json:"mode"`
-	EngineEnabled   bool             `json:"engine_enabled"`
-	Requests        map[string]int64 `json:"requests"`
-	E002            map[string]any   `json:"e002"`
-	E003            map[string]any   `json:"e003"`
-	Gaps            map[string]int64 `json:"gaps"`
-}
-
-func (s *sampler) snapshot(now time.Time) sampleSnapshot {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.seq++
-	snap := sampleSnapshot{
-		RunID:           s.runID,
-		StartedAt:       s.startedAt.Format(time.RFC3339),
-		UpdatedAt:       now.Format(time.RFC3339),
-		IntervalSeconds: int64(s.interval / time.Second),
-		SnapshotSeq:     s.seq,
-		Mode:            s.mode,
-		EngineEnabled:   s.engineEnabled,
-		Requests: map[string]int64{
-			"total": s.reqTotal, "errors": s.reqErrors,
-			"websocket": s.reqWS, "other_methods": s.reqOther,
-		},
-		E002: map[string]any{
-			"presence": copyCounts(s.e002Presence), "field_lines": copyCounts(s.e002Lines), "length": copyCounts(s.e002Length),
-			"tokens": copyCounts(s.e002Tokens), "q": copyCounts(s.e002Q), "syntax": copyCounts(s.e002Syntax),
-		},
-		E003: map[string]any{
-			"responses_200": s.e003Responses200, "other_status": copyCounts(s.e003OtherStatus), "paths": copyCounts(s.e003PathCount),
-			"vary": map[string]any{
-				"invalid_name": s.e003VaryInvalid, "name_overflow": s.e003VaryOverflow,
-				"star": s.e003VaryStar, "accept_encoding": s.e003VaryAE, "names": copyCounts(s.e003VaryNames),
-			},
-			"unique":         map[string]any{"salt_ok": s.saltOK, "per_path": s.uniqueCountsLocked(), "overflow_per_path": copyCounts(s.e003UniqueOver)},
-			"request_shapes": copyNested(s.e003Shapes),
-			"budget":         map[string]int64{"max_observed": s.e003BudgetMax, "over_budget": s.e003BudgetOver, "unknown": s.e003BudgetMiss},
-		},
-		Gaps: map[string]int64{"missing_intervals": s.gaps},
-	}
-	return snap
-}
-
-func (s *sampler) uniqueCountsLocked() map[string]int64 {
-	out := map[string]int64{}
-	for class, set := range s.e003Unique {
-		out[class] = int64(len(set))
-	}
-	return out
-}
-
-func copyCounts(in map[string]int64) map[string]int64 {
-	out := make(map[string]int64, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-
-func copyNested(in map[string]map[string]int64) map[string]map[string]int64 {
-	out := make(map[string]map[string]int64, len(in))
-	for k, v := range in {
-		m := make(map[string]int64, len(v))
-		for kk, vv := range v {
-			m[kk] = vv
-		}
-		out[k] = m
-	}
-	return out
-}
+// sampleSnapshot and its construction live in sample_stats.go.
 
 func writeSnapshotAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)

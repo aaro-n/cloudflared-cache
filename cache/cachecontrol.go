@@ -1,0 +1,137 @@
+package cache
+
+import (
+	"fmt"
+	"strings"
+)
+
+// cacheControl captures only the directives needed for the E-003 candidate
+// decision. It deliberately does not interpret freshness or other directives.
+type cacheControl struct {
+	NoStore bool
+	Private bool
+}
+
+// parseCacheControl parses Cache-Control field values and reports the presence
+// of no-store and private. Directive names are matched case-insensitively.
+// Unknown directives are validated syntactically but otherwise ignored.
+//
+// Any input that cannot be parsed reliably returns an error so the caller can
+// classify the response as undecidable. This parser does not implement cache
+// admission policy and does not interpret max-age, s-maxage, public and other
+// directives.
+func parseCacheControl(values []string) (cacheControl, error) {
+	var out cacheControl
+	for _, raw := range values {
+		directives, err := splitCacheControlDirectives(raw)
+		if err != nil {
+			return cacheControl{}, err
+		}
+		for _, d := range directives {
+			switch strings.ToLower(d.name) {
+			case "no-store":
+				if d.hasValue {
+					return cacheControl{}, fmt.Errorf("cache-control: no-store must not have an argument")
+				}
+				out.NoStore = true
+			case "private":
+				// private may carry a field-name list; the list is not
+				// interpreted here.
+				out.Private = true
+			}
+		}
+	}
+	return out, nil
+}
+
+type cacheDirective struct {
+	name     string
+	hasValue bool
+}
+
+// splitCacheControlDirectives tokenizes a single Cache-Control field line. It
+// handles comma-separated directives, quoted-string values (including escaped
+// quotes and commas inside quotes), optional whitespace, and empty list
+// elements. Malformed input returns an error.
+func splitCacheControlDirectives(s string) ([]cacheDirective, error) {
+	var out []cacheDirective
+	i, n := 0, len(s)
+	for i < n {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == ',') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+
+		start := i
+		for i < n && isTChar(s[i]) {
+			i++
+		}
+		if i == start {
+			return nil, fmt.Errorf("cache-control: invalid directive name")
+		}
+		name := s[start:i]
+
+		for i < n && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+
+		hasValue := false
+		if i < n && s[i] == '=' {
+			hasValue = true
+			i++
+			for i < n && (s[i] == ' ' || s[i] == '\t') {
+				i++
+			}
+			if i >= n {
+				return nil, fmt.Errorf("cache-control: missing directive value")
+			}
+			if s[i] == '"' {
+				next, err := skipQuotedString(s, i)
+				if err != nil {
+					return nil, err
+				}
+				i = next
+			} else {
+				vstart := i
+				for i < n && isTChar(s[i]) {
+					i++
+				}
+				if i == vstart {
+					return nil, fmt.Errorf("cache-control: invalid directive value")
+				}
+			}
+		}
+
+		for i < n && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i < n && s[i] != ',' {
+			return nil, fmt.Errorf("cache-control: unexpected character %q", s[i])
+		}
+		out = append(out, cacheDirective{name: name, hasValue: hasValue})
+	}
+	return out, nil
+}
+
+// skipQuotedString validates a quoted-string starting at s[i] == '"' and
+// returns the index just past its closing quote.
+func skipQuotedString(s string, i int) (int, error) {
+	i++ // opening quote
+	for i < len(s) {
+		switch s[i] {
+		case '\\':
+			i++
+			if i >= len(s) {
+				return 0, fmt.Errorf("cache-control: unterminated quoted-string escape")
+			}
+			i++
+		case '"':
+			return i + 1, nil
+		default:
+			i++
+		}
+	}
+	return 0, fmt.Errorf("cache-control: unterminated quoted-string")
+}
