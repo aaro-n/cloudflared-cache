@@ -137,6 +137,11 @@ jobs:
           name: test-build
           path: .
 
+      - name: Make binary executable
+        # Artifact upload/download does not preserve file modes; restore +x so
+        # the COPY into the image yields an executable cloudflared.
+        run: chmod +x cloudflared-linux-amd64
+
       - name: Load build metadata
         run: |
           while IFS='=' read -r k v; do
