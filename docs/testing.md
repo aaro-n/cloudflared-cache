@@ -273,7 +273,27 @@ type failFS struct {
 | `TestEvaluateFreshnessInvalidInput` | nil 响应、零时间、时间倒序 | invalid_input / time_anomaly |
 | `TestEvaluateFreshnessDoesNotMutateOrConsume` | admission/响应/Header/Body | 字段不变；Body 未读未关 |
 
-**未覆盖：** 响应头过滤与快照（T3c）、Engine 接线（T3d）、存储、HIT/MISS、304、Age/Date 头写出；PD-01/PD-02/PD-12/PD-17 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
+**未覆盖：** 响应头过滤与快照（T3c，见 §3.17）、Engine 接线（T3d）、存储、HIT/MISS、304、Age/Date 头写出；PD-01/PD-02/PD-12/PD-17 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
+
+### 3.17 T3c 响应头过滤与可缓存快照（已实现，无存储/HIT）
+
+以下用例在 `cache/response_headers_test.go`、`cache/response_snapshot_test.go` 中执行；只证明“哪些头/表示能进入快照”，不证明存储或 HIT。
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| `TestFilterResponseHeadersRemovesHopByHopAndProxyFields` | 固定 hop-by-hop、代理专属、Age/CL、端到端字段 | 禁用字段全删；未知/语义字段保留；源 Header 不变 |
+| `TestFilterResponseHeadersDynamicConnection` | `Connection`/`Proxy-Connection` 多行、逗号、OWS、大小写、非法 token、受保护字段 | 动态字段删除；非法 token → `connection_invalid`；受保护字段 → `semantic_field_removed` |
+| `TestFilterResponseHeadersCanonicalizesKeys` / `TestFilterResponseHeadersNil` | 非 canonical key、nil Header | canonicalize 后过滤；nil 返回空 map |
+| `TestBuildResponseSnapshotReady` | 200/203 正常响应 | ready；保留端到端字段；删除 hop-by-hop/Age/CL；bodyLength/freshness 正确 |
+| `TestBuildResponseSnapshotTrailer` | 声明、实际条目、空 non-nil、HTTP/2 pending、HTTP/1.1、HTTP/3、chunked | 声明/条目拒绝；HTTP/2 pending；非 chunked 无 pending；其他 undecidable |
+| `TestBuildResponseSnapshotFraming` | `resp.TransferEncoding`、TE 头、HTTP/2 连接头、未知协议、CL 非法/空/溢出/冲突/不一致、204、未知长度、Body nil | 逐项拒绝；204 bodyLength=0；CL 头被删除 |
+| `TestBuildResponseSnapshotSafety` | Set-Cookie（含空/被 Connection 隐藏）、CE（含空/被隐藏）、Uncompressed、非候选、HEAD、freshness undecidable、错误状态码 | 过滤前拒绝；非候选不产生快照 |
+| `TestBuildResponseSnapshotCarriesFreshness` | stale 与 `revalidate=true` | 原样携带，不把 stale 变 fresh |
+| `TestBuildResponseSnapshotInvalidInput` | nil 响应 | `invalid_input` |
+| `TestBuildResponseSnapshotDoesNotMutateOrConsume` | 源 Header/状态/CL/Trailer/Body、admission/freshness、快照独立性 | 不修改/不消费；深拷贝隔离 |
+| `TestResponseSnapshotZeroValueFailsClosed` | 零值快照 | 非 ready，state=undecidable |
+
+**未覆盖：** Engine 接线（T3d）、存储、HIT/MISS、304；qualified `no-cache` 字段级剥离；PD-02 CE、PD-17 Date、XFP 信任边界。
 
 ## 4. 集成测试场景
 

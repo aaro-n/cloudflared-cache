@@ -23,6 +23,8 @@
 | `t3a-independent-review.md` | T3a 独立只读复审：无 High，两项 Medium 已修复，Low 记录处置 | 审查记录 |
 | `t3b-implementation-plan.md` | T3b Freshness/Age 纯函数：优先级、Age 规则、接口、测试与遗留（implemented，范围限定） | 实现计划 |
 | `t3b-independent-review.md` | T3b 独立只读复审：无 High/Medium，Low 已修复/补测/记录 | 审查记录 |
+| `t3c-implementation-plan.md` | T3c 响应头过滤与可缓存快照：字段策略、帧格式、Trailer、接口与测试（implemented，范围限定） | 实现计划 |
+| `t3c-independent-review.md` | T3c 独立只读复审：无 High，两项 Medium 已补测，Low 已修复/记录 | 审查记录 |
 | `pending-decisions.md` | 开放决策视图（仅 `proposed` / `pending-evidence`） | 由登记册派生 |
 | `findings.md` | 统一问题台账；稳定 F-ID；保留全部来源编号 | F 状态源 |
 | `adjudication.md` | 问题裁决记录；RFC A/B/C/D/E/F 分类；被驳回的审计结论 | 裁决事实 |

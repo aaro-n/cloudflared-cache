@@ -53,6 +53,7 @@
 - v0.13.1（2026-12-10）：T2b Vary 运行时身份计算（`variant_runtime.go`）；复用 T2a 预算/Hash 与 T2 的规范化 AE，结果暂不消费、不新增生产日志，Engine 仍纯透传。
 - v0.13.2（2026-12-10）：T3a 响应准入纯函数（`response_admission.go`、`parseCacheControlPolicy`）；三态判定、CE 保守 undecidable、Trailer pending、`no-cache` 与 `no-store` 分离；不接 Engine、不读写缓存、不开放 HIT，无生产日志。独立只读复审无 High，Medium 已修复。
 - v0.13.3（2026-12-10）：T3b Freshness/Age 纯函数（`freshness.go`）；`s-maxage > max-age > Expires-Date > RuleTTL`、禁用启发式、Age 取首/非法忽略/`2^31` 饱和、复用资格与 T3a 非放宽契约；不接 Engine、不读写缓存、不开放 HIT，无生产日志。独立只读复审无 High/Medium。
+- v0.13.4（2026-12-10）：T3c 响应头过滤与可缓存快照（`response_headers.go`、`response_snapshot.go`）；过滤固定/动态 hop-by-hop 与代理专属头、校验 `resp.TransferEncoding`/协议/CL、Trailer 区分声明/条目/pending、Set-Cookie/CE/Uncompressed 过滤前拒绝；深拷贝且不读 Body。不接 Engine、不读写缓存、不开放 HIT。独立只读复审无 High，Medium 已补测。
 - v0.13.0：同步当前实现阶段和已确认决策；区分目标测试矩阵与现有可执行用例；补齐组装测试命令、覆盖率范围及文档-only DoD。独立只读 review 未发现 High/Medium；未完成的集成测试与 CI 项明确标为待补。
 - v0.14.0：将播客中的 AI 经验抽象为通用方法与约束，覆盖风险分级、上下文、编码与数据审计反馈循环、遗留系统、人工责任和成本/质量试点；明确通用风险分级不得放宽仓库既有门槛。
 - v0.15.0：加入 `cloudflared-cache-ai-agent-spec-v0.1.0.md` 汇总草案；标明它与现有 Accepted 决策的冲突，避免成为第二套隐式权威规范。
@@ -119,8 +120,8 @@
 ## 当前状态
 
 - 已完成：Phase 0 代码勘察、GoToSocial 响应头核实、文档集整理；配置解析/引擎骨架和 4 个接入补丁已存在于代码树。
-- 已完成（代码，未发布）：配置/引擎骨架、请求 Base Key/规则匹配/请求准入（T2）、Vary 运行时身份（T2b）、响应准入纯函数（T3a）、Freshness/Age 纯函数（T3b）。
-- 未完成：响应头过滤与快照（T3c）、Engine 响应接线（T3d）、存储与索引、命中/写入、singleflight、再验证、stale、Admin、指标及其发布验收；周期性主动 PROBE 已明确 Deferred from v1，属后续可选增强。缓存 HIT 仍关闭，`X-Forwarded-Proto` 信任边界（U7/AR-14）未解决前不得开放。
+- 已完成（代码，未发布）：配置/引擎骨架、请求 Base Key/规则匹配/请求准入（T2）、Vary 运行时身份（T2b）、响应准入纯函数（T3a）、Freshness/Age 纯函数（T3b）、响应头过滤与可缓存快照（T3c）。
+- 未完成：Engine 响应接线（T3d）、存储与索引、命中/写入、singleflight、再验证、stale、Admin、指标及其发布验收；周期性主动 PROBE 已明确 Deferred from v1，属后续可选增强。缓存 HIT 仍关闭，`X-Forwarded-Proto` 信任边界（U7/AR-14）未解决前不得开放。
 - AI 执行规范：`cloudflared-cache-ai-agent-spec-v0.1.0.md` 是补充汇总草案；状态码、Cookie 公开例外、HEAD 探测和配置优先级等事项须逐项遵守 `decisions.md`、`requirements.md` 和 `config-reference.md`。
 - 验证状态（2026-12-06）：本仓库不含上游源码或 `go.mod`；Go 测试必须在 `.build/<tag>/` 组装后运行。本次本地会话 `go version` 为 `go1.24.4 linux/amd64`，`./scripts/verify.sh 2026.3.0` 成功，校验锁定 commit `d2a87e9b93456ad7f82417400f4209d513668487`、组装补丁、文件规模、补丁边界、`go build ./...`、相关上游包测试（按约定跳过已知 ICMPv6 用例）、`go test -race ./cache/...`、`go vet ./cache/...` 和二进制构建。详细命令与结果见 `docs/verification.md`。该验证在本地 Git 初始提交前运行，当时没有项目 commit hash，也不是 CI artifact；当前已有本地 `main` 初始提交 `955f077`，但未配置 remote，本次之后的 D42 文档改动尚待提交。合并前须在对应提交上重跑并关联 PR/CI 记录。该验证不包含 GoToSocial E2E、性能测试或发布 workflow。缓存核心功能仍未实现；当前可执行测试主要覆盖配置解析/校验和透传骨架，不代表缓存需求通过。
 - 上游 CI/每日同步、自动 PR、漏洞扫描和发布工作流尚未落地；相关文档是设计/草案，不代表已有自动化。

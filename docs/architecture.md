@@ -269,11 +269,23 @@ baseKey = SHA-256(
 T3a 以纯函数 `evaluateResponseAdmission` 实现上述判定，输出 `admissible`/`notAdmissible`/`undecidable` 三态；零值为 `undecidable`，失败关闭。未定事项按保守方向处理：
 
 - `Content-Encoding` 缺失才继续；存在但为空、`identity`、`gzip`/`br`/`deflate`/`zstd`、多字段行或编码链当前均为 `undecidable`，直到 PD-02 决策。
-- HTTP/2 且 `resp.Trailer == nil` 可成为候选但 `trailerPending=true`；`resp.Trailer` 非 nil（含空 map）或存在 `Trailer` 头即不可存储；HTTP/1.1 chunked 或其他无法确认的协议为 `undecidable`。T5 必须在 Body 读到 EOF 后再次检查 Trailer，候选资格不是最终写入许可。
+- T3a 当前将任何非 nil `resp.Trailer`（含空 map）视为 present；HTTP/2 且 `resp.Trailer == nil` 可成为候选但 `trailerPending=true`；存在 `Trailer` 头即不可存储；HTTP/1.1 chunked 或其他无法确认的协议为 `undecidable`。
+- T3c 按更细的规则复核：只有 `len(resp.Trailer) > 0` 才算实际条目；空 non-nil map 在 HTTP/2 上只表示“待确认”，T5 必须在 Body 读到 EOF 后再次检查 Trailer。候选资格不是最终写入许可。
 - 合法但未知的 Cache-Control directive 忽略；已知 directive 的非法参数、语法错误或重复冲突 delta-seconds 为 `undecidable`；`public`/`s-maxage` 不能覆盖 `no-store`/`private`。
-- 本阶段不接 Engine、不读写缓存、不开放 HIT，也不做 freshness 或响应头过滤（T3b/T3c/T3d）。
+- T3b/T3c 已实现纯函数；仍不接 Engine、不读写缓存、不开放 HIT。
 
-`response_headers.go` 在存储和回放时剥离固定 hop-by-hop 字段（Connection、Keep-Alive、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization 等）及 `Connection` 动态声明的字段；这些字段本身不使其他条件合格的响应旁路。含 Trailer 的响应仍因 Trailer 语义旁路；101 不在可缓存状态集合内。
+`response_headers.go` 在存储和回放时剥离固定 hop-by-hop 字段（Connection、Keep-Alive、Proxy-Connection、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization、Proxy-Authentication-Info）及 `Connection`/`Proxy-Connection` 动态声明的字段；这些字段本身不使其他条件合格的响应旁路。若动态点名 `Cache-Control`、`Vary`、`Date`、`Expires`、`ETag`、`Last-Modified`、`Content-Type` 或 `Content-Location`，快照直接 `undecidable`，避免静默改变已做出的准入/新鲜度结论。
+
+`response_snapshot.go` 的 `buildResponseSnapshot` 在过滤前完成安全与帧格式判定：
+
+- `Set-Cookie`、`Content-Encoding`（含空值）和 `resp.Uncompressed` 一律不产生快照；不得通过删除字段“洗白”。
+- 检查 `resp.TransferEncoding`、`Transfer-Encoding` 头、HTTP/2/3 连接专属头和未知协议；`Content-Length` 头必须与 `resp.ContentLength` 一致，非法/冲突/溢出一律 `undecidable`。
+- 204 要求 `ContentLength=0`，快照删除 CL/TE 且 `bodyLength=0`；HEAD 不产生快照。
+- 快照删除 `Age` 与 `Content-Length`；`ageSeconds`/`bodyLength` 单独保存；`freshnessDecision` 原样携带，T3c 不重算，stale 不会变 fresh。
+- 快照 Header 是 canonicalize 后的深拷贝；源响应、请求、admission/freshness 不被修改，Body 不被读取/关闭。
+- qualified `no-cache="field"` 的字段级剥离暂未实现；T3a 将其当作 unqualified（每次验证），字段只在验证成功后回放。
+
+含 Trailer 的响应仍因 Trailer 语义旁路；101 不在可缓存状态集合内。
 
 ### 6.3 静态文件 / 目录语义
 
