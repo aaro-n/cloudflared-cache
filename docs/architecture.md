@@ -231,6 +231,8 @@ baseKey = SHA-256(
 
 最终对象键：`baseKey || variantHash`。
 
+运行时身份（T2b）：T2 eligible 请求携带已规范化的 `Accept-Encoding`；`variant_runtime.go` 只读取响应 `Vary`，调用 T2a 的 `parseVaryNames` 与预算/Hash 算法生成 `variantDecision`。`Vary: *`、非法成员、预算超限或不满足 T2 准入时返回零 key；不修改请求/响应、不读取 Body、不进行 lookup/store/HIT。响应 `Vary` 不得反向改变 T2 的请求准入结论。
+
 ## 6. 准入与规则
 
 ### 6.1 请求

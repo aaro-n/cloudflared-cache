@@ -22,10 +22,11 @@
 
 - 配置/引擎骨架：`config.go`、`env.go`、`rules.go`、`yaml.go`、`size.go`、`engine.go`、`log.go`；默认关闭。
 - T2 请求阶段：`key.go`（Base Key 规范化）、`matcher.go`（第一条匹配、host/path/extension/method/request_headers）、`policy.go`（安全准入 reason）。enabled 时 `Engine.RoundTrip` 计算并记录决定，但仍透传 origin；没有 lookup/store/HIT。
+- T2b 运行时身份：`variant_runtime.go` 使用 T2 eligible 请求、P3 规范化 AE 与响应 `Vary` 计算 `variantDecision`；复用 `vary.go` 的预算/Hash；不新增生产日志，结果暂不消费，Engine 仍透传。
 - D43 配置层机制（`layer.go`，已 Accepted）：`Optional[T]`、`ConfigLayer`、反射合并（rules 整体替换）、严格 YAML 层解析（小写键/null/重复键/别名拒绝，限定 `cache:` 子树）与 ConfigLayer↔Config 反射同步测试。尚未接线：env/CLI/主配置来源改走层合并；`TUNNEL_CACHE_RULES` JSON 的重复键/大小写严格化。
 - 上游接入：代码树中有 4 个补丁文件；只有在 `.build/` 组装并验证后才能称为“已应用”。
 
-未实现：存储、响应准入、Vary 运行时、singleflight、HIT/MISS、freshness、stale、探测、Admin、指标。
+未实现：存储、响应准入、HIT/MISS、候选索引/查找、singleflight、freshness、stale、探测、Admin、指标。
 
 设计见 `docs/architecture.md`，任务见 `docs/implementation-plan.md`。
 

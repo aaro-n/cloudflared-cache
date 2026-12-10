@@ -214,6 +214,25 @@ type failFS struct {
 
 **未覆盖：** `X-Forwarded-Proto` 的真实 Edge 信任边界仍需按 architecture-review U7/AR-14 验证；`request_headers` 的逗号列表语义不在 v1。
 
+### 3.14 T2b Vary 运行时身份（已实现，仍无查找/存储）
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| `TestEvaluateResponseVariantImplicitAE` | 无 `Vary` | 仍包含一次隐式 AE；与 `variantKeyFor` 结果一致 |
+| `TestEvaluateResponseVariantExplicitAEIsDeduped` | `Vary: Accept-Encoding` | 显式名称移除；与无 Vary 身份一致 |
+| `TestEvaluateResponseVariantDifferentAE` | 不同 AE | 身份不同 |
+| `TestEvaluateResponseVariantLanguage` | `Vary: Accept-Language` | 不同值不同身份；相同值相同身份 |
+| `TestEvaluateResponseVariantMissingVsEmpty` | 缺失 vs 显式空 | 预算相同、Hash 不同 |
+| `TestEvaluateResponseVariantFieldLineBoundaryAndOrder` | 单行 `a,b` vs 两行；行序 | 身份不同 |
+| `TestEvaluateResponseVariantStar` / `Invalid` / `Budget` | `Vary: *`、非法成员、超预算 | 零 key，不返回部分结果 |
+| `TestEvaluateResponseVariantBypassRequest` | T2 bypass 请求 | 不计算 variant |
+| `TestEvaluateResponseVariantInvalidInput` | nil 请求/响应 | 保守旁路 |
+| `TestEvaluateResponseVariantDoesNotMutateOrConsume` | 对象与 Body | Header/Status/Body 引用不变；Body 未读未关 |
+| `TestVariantKeyForCanonicalAEMatchesHeaderParser` | T2 AE 结果复用 | 与 `variantKeyFor` 一致；空 AE 零 key |
+| `TestEngineVariantRuntimeDoesNotMutateResponse` | Engine 接线 | origin 只调用一次；响应原样返回；Body 未消费 |
+
+**未覆盖：** 候选索引/查找、响应准入、存储、HIT/MISS；PD-01 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open。
+
 ## 4. 集成测试场景
 
 可编程源站至少模拟：核心缓存/条件验证场景按当前版本验收；无 Validator 的同长度变化主动探测仅在 PROBE 获批纳入版本后执行。

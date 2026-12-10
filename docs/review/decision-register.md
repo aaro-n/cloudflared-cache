@@ -70,7 +70,7 @@ links:
   evidence: [E-002, E-003]
   assumptions: [A-02]
   source: [MD-01]
-next: 维护者已选定 A（完整 Vary）；保持 CACHE-003 原需求，无需 RCP；待正式确认后实现
+next: 维护者已选定 A（完整 Vary）；保持 CACHE-003 原需求，无需 RCP。2026-12-10 scoped authorization 已实现 T2b 运行时变体身份计算（无候选索引/查找/存储）；PD-01 仍 proposed，未开放 HIT，正式 Accepted 前不得进入 lookup/store/HIT
 ```
 
 **事实**：D42/D42b 没有批准完整 Vary，只批准 AE 变体 Key 与表示契约。完整 Vary 来自 `CACHE-003` / `architecture.md` §5.1。选 B 是需求范围收窄，不是 D42 修订。

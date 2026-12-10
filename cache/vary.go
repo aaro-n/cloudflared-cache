@@ -90,8 +90,8 @@ func parseVaryNames(fieldValues []string) ([]string, varyOutcome) {
 	return names, varySupported
 }
 
-// variantKeyFor computes the variant key for the request headers and explicit
-// names, adding the implicit accept-encoding dimension exactly once.
+// variantKeyFor computes the variant key from the request headers. It is the
+// T2a pure entry point and re-parses Accept-Encoding from the header.
 func variantKeyFor(h http.Header, explicitNames []string) (variantKey, error) {
 	if !validExplicitNames(explicitNames) {
 		return variantKey{}, bypassReasonNamesInvalid
@@ -101,6 +101,25 @@ func variantKeyFor(h http.Header, explicitNames []string) (variantKey, error) {
 	if err != nil {
 		return variantKey{}, err
 	}
+	return variantKeyForValidated(h, explicitNames, aeValue)
+}
+
+// variantKeyForCanonicalAE is the T2b runtime entry. aeValue is the canonical
+// Accept-Encoding value already produced by T2 request admission, so the
+// request header is not parsed a second time or interpreted differently.
+func variantKeyForCanonicalAE(h http.Header, explicitNames []string, aeValue string) (variantKey, error) {
+	if !validExplicitNames(explicitNames) {
+		return variantKey{}, bypassReasonNamesInvalid
+	}
+	if aeValue == "" {
+		return variantKey{}, bypassReasonAEInvalid
+	}
+	return variantKeyForValidated(h, explicitNames, aeValue)
+}
+
+// variantKeyForValidated performs the budget and Hash phases. Callers must have
+// validated explicitNames and supplied a non-empty canonical AE value.
+func variantKeyForValidated(h http.Header, explicitNames []string, aeValue string) (variantKey, error) {
 	aeValues := []string{aeValue}
 
 	// Phase 1: complete budget check before any Hash encoding.

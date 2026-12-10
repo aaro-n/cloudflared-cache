@@ -28,7 +28,7 @@
 
 | ID | 主题 | decision_status | evidence_status | gate | 建议（不等于 Accepted） | 下一步 / 阻塞 |
 | --- | --- | --- | --- | --- | --- | --- |
-| PD-01 | v1 Vary 范围 | proposed | needed | gate-0（decision, evidence） | A：完整 Vary + BYPASS | 保持 CACHE-003 原需求，无需 RCP；待正式确认后实现 |
+| PD-01 | v1 Vary 范围 | proposed | needed | gate-0（decision, evidence） | A：完整 Vary + BYPASS | 保持 CACHE-003 原需求；T2b 运行时身份已 scoped 实现，PD-01 仍 proposed，未开放 HIT |
 | PD-02 | CE 固定支持集合 | proposed | needed | none | identity（未编码）+ gzip；其余 BYPASS | 等 E-003 GTS CE 采样 |
 | PD-04 | 304 Set-Cookie | proposed | needed | none | 不持久化 + 本次按 origin 304 头处理 | 等 E-003 304 采样 |
 | PD-05 | 请求 no-store | proposed | sufficient | none | 写侧不存储 + 读全旁路（项目策略） | 批准后写需求 |

@@ -95,5 +95,24 @@ func (e *Engine) roundTrip(req *http.Request, origin Origin) (*http.Response, er
 		keyHash = decision.key.logHash()
 	}
 	e.logDecision(host, result, reason, keyHash)
-	return origin.RoundTrip(req)
+
+	// Snapshot the ingress headers before origin.RoundTrip: cloudflared's origin
+	// rewrites URL/Host in place, and variant dimensions must come from the
+	// request as received, not from the rewritten origin request.
+	var variantReq *http.Request
+	if decision.eligible {
+		variantReq = new(http.Request)
+		*variantReq = *req
+		variantReq.Header = req.Header.Clone()
+	}
+
+	resp, err := origin.RoundTrip(req)
+	if err == nil && resp != nil && variantReq != nil {
+		// T2b computes the response-variant identity for eligible requests.
+		// The result is intentionally not consumed or logged yet: T3b/T4 will
+		// connect it to storage/lookup. This call must never alter the response
+		// or consume its Body.
+		_ = safeEvaluateResponseVariant(variantReq, decision, resp)
+	}
+	return resp, err
 }

@@ -309,6 +309,8 @@ return MISS
 | T3a 持久化与原子性 | 元数据 schema、304 Vary 变化、重启迁移、generation/CAS | 独立失败路径与原子性测试 |
 | T3b 数据路径 | HIT/MISS、Engine 接线、转发保证 | 独立 A/B 与回归测试 |
 
+> 2026-12-10 范围修订：维护者授权的 **T2b 仅指运行时变体身份计算**（T2 eligible + 规范化 AE + 响应 Vary → `variantDecision`），不包含本节的候选索引、查找或上限策略。候选模型仍归 T3b/T4；T2b 结果暂不消费、不开放 HIT。
+
 每个工作项需要单独的原子性与失败测试；不得把 304、候选替换、schema 迁移并入普通 Key 计算。
 
 ## 10. T2a 测试分组（已物化，verified）
