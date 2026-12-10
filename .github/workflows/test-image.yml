@@ -1,8 +1,15 @@
 name: test-image
 
-# Test image: triggered by code changes (push to main / pull request / manual).
-# Builds from the LATEST published Cloudflare release tag + the latest project
-# code. Pushes :test on main/manual runs; pull requests build without pushing.
+# Test image: auto-tracks the latest published Cloudflare *stable* release.
+# Builds, fully verifies (verify.sh), then pushes :test only when allowed.
+#
+# Identity is fixed once per run: upstream tag + commit are resolved a single
+# time and passed to assemble via EXPECTED_UPSTREAM_COMMIT (REQUIRE=1). Before
+# pushing, both the upstream release and the project branch tip (origin/main)
+# are re-checked; if either moved during the build, the push is skipped and the
+# next run picks up the newer state.
+#
+# Scope: linux/amd64 only, matching the release image.
 
 on:
   push:
@@ -10,39 +17,40 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * *"
 
 permissions:
   contents: read
-  packages: write
 
 env:
   GOTOOLCHAIN: "auto"
+  GOPROXY: "https://proxy.golang.org,direct"
 
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
+    # Validation is grouped per ref; it never pushes.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Detect latest Cloudflare stable release
+      - name: Detect latest stable upstream
         id: upstream
         run: ./scripts/detect-upstream.sh
 
-      - name: Export upstream metadata
+      - name: Export fixed build identity
         run: |
           echo "UPSTREAM_TAG=${{ steps.upstream.outputs.tag }}" >> "$GITHUB_ENV"
           echo "UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
+          echo "EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
+          echo "REQUIRE_EXPECTED_UPSTREAM_COMMIT=1" >> "$GITHUB_ENV"
 
-      - name: Resolve push mode and image name
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            PUSH=false
-          else
-            PUSH=true
-          fi
-          echo "PUSH=$PUSH" >> "$GITHUB_ENV"
-          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Test CI helper scripts
+        run: sh ./scripts/test-ci-scripts.sh
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -50,86 +58,176 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
 
-      - name: Assemble latest stable upstream + cache + patches
-        run: ./scripts/assemble.sh "$UPSTREAM_TAG"
+      - name: Assemble, verify, and gate
+        run: ./scripts/verify.sh "$UPSTREAM_TAG"
 
-      - name: Verify upstream commit
+      - name: Confirm assembled commit matches detected commit
         run: |
           REV="$(git -C ".build/$UPSTREAM_TAG" rev-parse HEAD)"
           if [ "$REV" != "$UPSTREAM_COMMIT" ]; then
             echo "upstream HEAD=$REV, want $UPSTREAM_COMMIT" >&2
             exit 1
           fi
+          if [ "$(git -C ".build/$UPSTREAM_TAG" cat-file -t "$REV")" != "commit" ]; then
+            echo "assembled HEAD is not a commit object" >&2
+            exit 1
+          fi
 
-      - name: Test cache package
+      - name: Build linux/amd64 binary and metadata
         run: |
-          cd ".build/$UPSTREAM_TAG"
-          go test -count=1 ./cache/...
+          PROJECT_SHA="$(git rev-parse HEAD)"
+          SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
+          SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
+          BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC') cf.${SHORT_UP} cache.test.${SHORT_PROJ}"
+          (
+            cd ".build/$UPSTREAM_TAG"
+            CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.Version=$UPSTREAM_TAG -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
+              -o "$GITHUB_WORKSPACE/cloudflared-linux-amd64" ./cmd/cloudflared
+          )
+          "$GITHUB_WORKSPACE/cloudflared-linux-amd64" version
+          sha256sum "$GITHUB_WORKSPACE/cloudflared-linux-amd64" > "$GITHUB_WORKSPACE/SHA256SUMS"
+          {
+            echo "UPSTREAM_TAG=$UPSTREAM_TAG"
+            echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT"
+            echo "PROJECT_SHA=$PROJECT_SHA"
+            echo "VERSION=$UPSTREAM_TAG"
+            echo "BUILDTIME=$BUILDTIME"
+          } > "$GITHUB_WORKSPACE/build-meta.env"
 
-      - name: Race and vet
+      - name: Upload binary and metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-build
+          path: |
+            cloudflared-linux-amd64
+            SHA256SUMS
+            build-meta.env
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    # Only the publish job gets GHCR write; verify (incl. PR) stays read-only.
+    permissions:
+      contents: read
+      packages: write
+    # Publish only for push/schedule, or a manual dispatch on main.
+    # pull_request and manual runs on other branches verify but never push.
+    if: |
+      github.event_name != 'pull_request' && (
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      )
+    runs-on: ubuntu-latest
+    # A single global group so different branches cannot push :test concurrently.
+    concurrency:
+      group: ghcr-test-push
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download binary and metadata
+        uses: actions/download-artifact@v4
+        with:
+          name: test-build
+          path: .
+
+      - name: Load build metadata
         run: |
-          cd ".build/$UPSTREAM_TAG"
-          go test -race -count=1 ./cache/...
-          go vet ./cache/...
+          while IFS='=' read -r k v; do
+            [ -n "$k" ] && echo "$k=$v" >> "$GITHUB_ENV"
+          done < build-meta.env
+          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Resolve official base image by digest
         run: |
           docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
-          IMG="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
-          if [ -z "$IMG" ]; then
+          BASE="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
+          if [ -z "$BASE" ]; then
             echo "failed to resolve official image digest for $UPSTREAM_TAG" >&2
             exit 1
           fi
-          echo "CLOUDFLARED_IMAGE=$IMG" >> "$GITHUB_ENV"
+          echo "CLOUDFLARED_IMAGE=$BASE" >> "$GITHUB_ENV"
 
-      - name: Compute build metadata
+      - name: Build test image (no push)
         run: |
-          UPSTREAM_SHA="$(git -C ".build/$UPSTREAM_TAG" rev-parse HEAD)"
-          PROJECT_SHA="$(git rev-parse HEAD)"
-          SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
-          SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
-          VERSION="${UPSTREAM_TAG}"
-          BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC') cf.${SHORT_UP} cache.test.${SHORT_PROJ}"
-          echo "UPSTREAM_SHA=$UPSTREAM_SHA" >> "$GITHUB_ENV"
-          echo "PROJECT_SHA=$PROJECT_SHA" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "BUILDTIME=$BUILDTIME" >> "$GITHUB_ENV"
+          IMG="$IMAGE_NAME:test"
+          docker build --platform linux/amd64 \
+            --build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE" \
+            --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
+            --build-arg UPSTREAM_SHA="$UPSTREAM_COMMIT" \
+            --build-arg PROJECT_SHA="$PROJECT_SHA" \
+            --build-arg PROJECT_SOURCE="${{ github.server_url }}/${{ github.repository }}" \
+            --build-arg VERSION="$VERSION" \
+            -t "$IMG" .
 
-      - name: Build linux/amd64 binary
+      - name: Verify image labels
         run: |
-          cd ".build/$UPSTREAM_TAG"
-          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-            -ldflags "-s -w -X main.Version=$VERSION -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
-            -o "$GITHUB_WORKSPACE/cloudflared-linux-amd64" ./cmd/cloudflared
+          IMG="$IMAGE_NAME:test"
+          check() {
+            actual="$(docker image inspect --format "{{index .Config.Labels \"$1\"}}" "$IMG")"
+            if [ "$actual" != "$2" ]; then
+              echo "label $1 = '$actual', want '$2'" >&2
+              exit 1
+            fi
+          }
+          check org.opencontainers.image.version "$VERSION"
+          check io.cloudflared-cache.upstream.revision "$UPSTREAM_COMMIT"
+          check io.cloudflared-cache.project.revision "$PROJECT_SHA"
+          check org.opencontainers.image.revision "$PROJECT_SHA"
 
-      - name: Verify binary metadata
-        run: ./cloudflared-linux-amd64 version
+      - name: Re-check upstream for drift before push
+        id: drift
+        run: |
+          OUT="$(./scripts/detect-upstream.sh)"
+          NOW_TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
+          NOW_COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
+          echo "built tag=$UPSTREAM_TAG commit=$UPSTREAM_COMMIT"
+          echo "detected tag=$NOW_TAG commit=$NOW_COMMIT"
+          if [ "$NOW_TAG" = "$UPSTREAM_TAG" ] && [ "$NOW_COMMIT" = "$UPSTREAM_COMMIT" ]; then
+            echo "should_push=true" >> "$GITHUB_OUTPUT"
+            echo "upstream unchanged; push allowed"
+          else
+            echo "should_push=false" >> "$GITHUB_OUTPUT"
+            echo "skip push: upstream moved during build (built $UPSTREAM_TAG/$UPSTREAM_COMMIT, latest $NOW_TAG/$NOW_COMMIT)"
+          fi
 
-      - name: Checksums
-        run: sha256sum cloudflared-linux-amd64 > SHA256SUMS
+      - name: Re-check project branch tip before push
+        id: tip
+        run: |
+          git fetch --depth=1 origin main
+          TIP="$(git rev-parse FETCH_HEAD)"
+          echo "built commit=$PROJECT_SHA"
+          echo "origin/main tip=$TIP"
+          if [ "$TIP" = "$PROJECT_SHA" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "project branch tip unchanged; push allowed"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "skip push: main advanced (built $PROJECT_SHA, tip $TIP)"
+          fi
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Push :test and record digest
+        if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMG="$IMAGE_NAME:test"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMG"
+          DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMG" || true)"
+          echo "pushed $IMG digest=$DIGEST"
+          {
+            echo "### test image published"
+            echo ""
+            echo "- upstream tag: \`$UPSTREAM_TAG\`"
+            echo "- upstream commit: \`$UPSTREAM_COMMIT\`"
+            echo "- project commit: \`$PROJECT_SHA\`"
+            echo "- digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Log in to GHCR
-        if: env.PUSH == 'true'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push test image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: ${{ env.PUSH == 'true' }}
-          platforms: linux/amd64
-          build-args: |
-            CLOUDFLARED_IMAGE=${{ env.CLOUDFLARED_IMAGE }}
-            UPSTREAM_TAG=${{ env.UPSTREAM_TAG }}
-            UPSTREAM_SHA=${{ env.UPSTREAM_SHA }}
-            PROJECT_SHA=${{ env.PROJECT_SHA }}
-            PROJECT_SOURCE=${{ github.server_url }}/${{ github.repository }}
-            VERSION=${{ env.VERSION }}
-          tags: ${{ env.IMAGE_NAME }}:test
+      - name: Note skipped push
+        if: steps.drift.outputs.should_push != 'true' || steps.tip.outputs.ok != 'true'
+        run: echo "Push skipped (upstream drift or branch tip advanced; see drift/tip step logs). The next run will rebuild." >> "$GITHUB_STEP_SUMMARY"

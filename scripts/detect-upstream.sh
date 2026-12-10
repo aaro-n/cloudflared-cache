@@ -8,16 +8,39 @@ REPO="${UPSTREAM_REPO:-https://github.com/cloudflare/cloudflared}"
 LOCK_TAG="$(awk -F': *' '/^upstream_tag:/{print $2}' upstream.lock)"
 LOCK_COMMIT="$(awk -F': *' '/^upstream_commit:/{print $2}' upstream.lock)"
 
-TAG="$(git ls-remote --tags --refs "$REPO" | awk -F'/' '{print $NF}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
-if [ -z "$TAG" ]; then
-	TAG="$(git ls-remote --tags --refs "$REPO" | awk -F'/' '{print $NF}' | sort -V | tail -n1)"
+# Single query so the tag name and its commit come from a consistent snapshot.
+# Do NOT pass --refs: that suppresses the peeled "^{}" lines we need to resolve
+# annotated tags to their commit object.
+if ! RAW="$(git ls-remote --tags "$REPO")"; then
+	echo "error: failed to query upstream tags from $REPO" >&2
+	exit 1
 fi
-COMMIT="$(git ls-remote --tags "$REPO" "refs/tags/$TAG^{}" | awk '{print $1}')"
-if [ -z "$COMMIT" ]; then
-	COMMIT="$(git ls-remote --tags --refs "$REPO" "refs/tags/$TAG" | awk '{print $1}')"
-fi
-[ -n "$TAG" ] || { echo "error: no upstream tags found" >&2; exit 1; }
 
+# Latest stable release tag. The x.y.z regex inherently excludes prereleases
+# (e.g. x.y.z-rc1) and the peeled "refs/tags/x.y.z^{}" lines.
+TAG="$(printf '%s\n' "$RAW" \
+	| awk '{print $2}' \
+	| grep -E '^refs/tags/[0-9]+\.[0-9]+\.[0-9]+$' \
+	| sed 's#^refs/tags/##' \
+	| sort -V | tail -n1)"
+if [ -z "$TAG" ]; then
+	echo "error: no stable upstream tag found in $REPO" >&2
+	exit 1
+fi
+
+# Annotated tag -> peeled commit ("refs/tags/TAG^{}"); lightweight tag -> the
+# commit the tag ref points at ("refs/tags/TAG"). Never fall back to a random tag.
+COMMIT="$(printf '%s\n' "$RAW" | awk -v t="refs/tags/${TAG}^{}" '$2==t{print $1; exit}')"
+if [ -z "$COMMIT" ]; then
+	COMMIT="$(printf '%s\n' "$RAW" | awk -v t="refs/tags/${TAG}" '$2==t{print $1; exit}')"
+fi
+if [ -z "$COMMIT" ]; then
+	echo "error: cannot resolve commit for tag $TAG" >&2
+	exit 1
+fi
+
+# Informational only: whether the detected tag/commit differs from upstream.lock.
+# A mismatch does NOT fail the run; the lock is a maintenance baseline, not a gate.
 CHANGED=false
 if [ "$TAG" != "$LOCK_TAG" ] || [ "$COMMIT" != "$LOCK_COMMIT" ]; then
 	CHANGED=true

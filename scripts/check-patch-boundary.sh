@@ -5,7 +5,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 LOCK_TAG="$(awk -F': *' '/^upstream_tag:/{print $2}' upstream.lock)"
-LOCK_COMMIT="$(awk -F': *' '/^upstream_commit:/{print $2}' upstream.lock)"
 TAG="${1:-$LOCK_TAG}"
 DEST="$ROOT/.build/$TAG"
 
@@ -21,7 +20,11 @@ orchestration/orchestrator.go
 cmd/cloudflared/tunnel/configuration.go
 cmd/cloudflared/tunnel/cmd.go"
 
-if ! changed="$(git -C "$DEST" diff --name-only "$LOCK_COMMIT" -- .)"; then
+# Diff against the assembled tag's own upstream commit (HEAD), not the moving
+# upstream.lock baseline: auto-tracking a new tag must work, and upstream's own
+# changes must not be mistaken for project patches. Tracked changes and
+# untracked files are collected separately and checked together.
+if ! changed="$(git -C "$DEST" diff --name-only HEAD -- .)"; then
 	echo "error: git diff failed in $DEST" >&2
 	exit 2
 fi
