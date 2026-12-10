@@ -282,6 +282,7 @@ cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
 - [ ] 日志无敏感字段。
 - [ ] 指标标签低基数。
 - [ ] 缓存目录权限仅 cloudflared 用户可读写。
+- [ ] 同一 host/path 不对 http 与 https 提供不同内容（D50 固定 scheme 身份）；如需区分，禁用该 host 缓存或使用不同 hostname。
 - [ ] 升级前确认上游 commit 和缓存 schema。
 
 ## 10. 备份与恢复

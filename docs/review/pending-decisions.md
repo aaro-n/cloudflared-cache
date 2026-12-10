@@ -1,6 +1,6 @@
 # 开放决策视图（由登记册派生）
 
-- 更新日期：2026-12-08
+- 更新日期：2026-12-11
 - **状态唯一事实来源：`docs/review/decision-register.md`。本文件不独立维护状态。**
 - 定义：`types` 包含 `decision` 且 `decision_status ∈ {proposed, pending-evidence}`。
 - 规则：修改状态请改登记册，再刷新本视图；不得只改本文件。
@@ -17,14 +17,16 @@
 | D6 | 原子提交与 generation | Accepted |
 | D12 | Authorization/Cookie/Signature 默认旁路；Set-Cookie 不存储 | Accepted |
 | D13 | 隐式 `Accept-Encoding` | Accepted |
-| D16 | scheme 解析顺序：`X-Forwarded-Proto` > `URL.Scheme` > `https` | Accepted |
+| D50 | v1 缓存身份使用固定 scheme token（C1）；`X-Forwarded-Proto`/`URL.Scheme` 不决定 scheme；`keyDefaultPort=443`；`baseKeyVersion=v2` | Accepted（2026-12-11） |
 | D17 | singleflight 语义 | Accepted |
 | D32 | 配置变更需重启 | Accepted |
 | STORE-004 / LIFE-001 | 启动恢复/关闭时零读写 | Accepted |
 
 > 新证据若显示这些决策需要改变，必须新增 `Proposed` 决策并在 `docs/decisions.md` 记录 `Supersedes`；不得在待决事项或实现中静默改变。
+>
+> D16 已由 **D50** 取代。
 
-## 2. 开放决策（17 项）
+## 2. 开放决策（16 项）
 
 | ID | 主题 | decision_status | evidence_status | gate | 建议（不等于 Accepted） | 下一步 / 阻塞 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -40,13 +42,12 @@
 | PD-12 | qualified private | proposed | sufficient | none | 整条不存 | 批准后写需求 |
 | PD-13 | 多行 AE | proposed | needed | none | 按 §5.3 顺序合并后严格解析；否则 BYPASS | 等 E-004 真实 Transport 测试 |
 | PD-14 | 客户端条件请求 | proposed | sufficient | none | v1 全旁路 | 批准后写需求 |
-| PD-15 | X-Forwarded-Proto | pending-evidence | needed | gate-0（evidence, potential-supersede） | 维持 D16 直到证据 | 先做 E-001；改 D16 走新 ADR |
 | PD-17 | Date 缺失/非法 | proposed | sufficient | none | 非法 Date 用接收时间；缺失 Date 在缓存/转发时补 Date | 分别测试非法、缺失、Age |
 | PD-18 | Windows/平台范围 | proposed | needed | none | 只承诺实际测试通过的平台（当前仅 Linux） | 需平台测试记录 |
 | PD-19 | 404/410 负缓存 | proposed | sufficient | gate-0（decision, requirement-change） | 删除承诺或 Deferred | 由 RCP-05 修订需求 |
 | PD-20 | YAML Anchor/Alias/merge key | proposed | needed | none | 用 yaml.v3 语义；merge key 属 YAML 1.1 扩展 | 需 yaml.v3 测试 |
 
-**计数口径**：16 `proposed` + 1 `pending-evidence` = 17 开放决策。`PD-10` 为 `deferred`，不计入开放；`PD-03`、`PD-06A` 是 work-item，`PD-16` 是需求/测试修正，均不计入。
+**计数口径**：16 `proposed` + 0 `pending-evidence` = 16 开放决策。`PD-10` 为 `deferred`；`PD-15` 已 `accepted`（D50）；`PD-03`、`PD-06A` 是 work-item，`PD-16` 是需求/测试修正，均不计入。
 
 ## 3. 非决策项去向
 
@@ -72,9 +73,7 @@ Gate 0 未通过前，不实施依赖它的代码；其他工作可隔离推进�
 
 ### B 类：先取证据
 
-| 项 | 问题 | 通过条件 |
-| --- | --- | --- |
-| PD-15 | XFP 信任边界 | 完成 E-001；维持 D16 或提出 D16 修订；实验前 D16 仍有效 |
+PD-15 已由 **D50（Accepted，2026-12-11）** 解决：固定 scheme token（C1）；E-001 保留为信息性证据，不再是阻塞项。
 
 ### 修正项
 
@@ -85,7 +84,7 @@ Gate 0 未通过前，不实施依赖它的代码；其他工作可隔离推进�
 **Gate 0 隔离原则：**
 
 - 可继续：T-B1 JSON 严格化、T-B5 纯校验部分、T-C5 再验证请求构造、T-C6 HIT 响应纯函数、T-C3 的 Age/s-maxage/must-revalidate 部分、不涉及 Gate 0 段落的文档修订。
-- 必须等待：Vary 索引（PD-01）、缓存恢复（PD-11）、XFP Key（PD-15）、后台刷新（PD-09）、负缓存（PD-19）、并发验收断言（PD-16 修正后）。
+- 必须等待：Vary 索引（PD-01）、缓存恢复（PD-11）、XFP Key 实现（D50 已 Accepted，待独立实现里程碑）、后台刷新（PD-09）、负缓存（PD-19）、并发验收断言（PD-16 修正后）。
 
 ## 5. 使用提醒
 

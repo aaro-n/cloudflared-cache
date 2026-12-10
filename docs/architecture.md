@@ -194,18 +194,19 @@ type Scheduler interface {
 
 ```text
 baseKey = SHA-256(
-  "v1\n" +
+  "v2\n" +
   lowercase(hostWithoutPort) + "\n" +
   normalizedPort + "\n" +
-  effectiveScheme + "\n" +
+  keySchemeToken + "\n" +
   escapedPath + "\n" +
   rawQuery
 )
 ```
 
 - `host`：`req.Host`，去掉端口；为空时回退 `req.URL.Host`；IPv6 用 `net.SplitHostPort`。DNS 名去掉末尾根点；IP 使用规范字面量，避免尾点/IPv6 展开形式绕过规则或碎片化 key。
-- 默认端口归一化：80/http、443/https；其他端口保留。显式端口先规范化为十进制；非法端口或未加方括号的 IPv6 authority 一律旁路。
-- scheme：`X-Forwarded-Proto` > `req.URL.Scheme` > `https`（限制写入运维文档）。XFP 必须恰好一个 `http`/`https` 值；空值、多值或其他协议一律旁路，不静默回退。
+- 默认端口归一化：使用独立命名空间常量 `keyDefaultPort = "443"`，不从请求协议推导；其他显式端口保留。显式端口先规范化为十进制；非法端口或未加方括号的 IPv6 authority 一律旁路。无端口与 `:443` 归一；`:80`/`:8080` 等独立。规则匹配的 `effectivePort` 同样使用 443。
+- scheme：D50 使用固定命名空间 token `keySchemeToken = "https"`，不读取 `X-Forwarded-Proto`/`URL.Scheme` 决定身份。`URL.Scheme` 仅做有效性检查：空值允许；非空须大小写不敏感等于 `http`/`https`，否则旁路；不做空白裁剪。XFP 不参与准入/Key/Vary，仍按原代理行为原样转发。
+- D50 假设同一 host/path 的 origin 内容不依赖 eyeball 的 http/https；需要 scheme 区分的部署必须禁用该 host 缓存或使用不同 hostname。详见 `docs/decisions.md` D50。
 - path：`req.URL.EscapedPath()`，空则 `/`；不以 `/` 开头的目标或 opaque URL 一律旁路；不做 `..` 归并。
 - query：原样参与，不排序、不删除、不解析。
 - 诊断只保存 `query_hash`，不保存 query 值。
@@ -364,6 +365,7 @@ T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `Reque
 - 每个 generation 独立 Body 文件，便于并发读取和原子替换。
 - 不做跨 key 内容去重，换取更简单的引用语义。
 - 元数据 JSON 含 schema、键组件、状态、头、时间、validator、generation；PROBE 时间/失败字段仅在未来增强实现时加入。
+- `<root>/v1/` 是**磁盘存储 schema 版本**，独立于 Base Key 的 `baseKeyVersion`（D50 为 `v2`）；T4 设计时需明确两者关系与迁移。
 
 ### 8.2 原子提交
 

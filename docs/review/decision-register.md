@@ -35,14 +35,14 @@
 | PD-12 | qualified private 路径 | decision | proposed | sufficient | n/a | none | none |
 | PD-13 | 多行 AE | decision | proposed | needed | n/a | none | none |
 | PD-14 | 客户端条件请求 | decision | proposed | sufficient | n/a | none | none |
-| PD-15 | X-Forwarded-Proto 信任 | decision, assumption | pending-evidence | needed | n/a | gate-0（evidence, potential-supersede） | potential-supersede |
+| PD-15 | X-Forwarded-Proto 信任 | decision, assumption | accepted | not-required | n/a | gate-0（potential-supersede） | potential-supersede |
 | PD-16 | CONC-001 验收 | requirement-change, test-change | n/a | sufficient | n/a | gate-0（correction） | none |
 | PD-17 | 非法 Date | decision | proposed | sufficient | n/a | none | none |
 | PD-18 | Windows/平台范围 | decision | proposed | needed | n/a | none | none |
 | PD-19 | 404/410 负缓存承诺 | decision, requirement-change | proposed | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
 | PD-20 | YAML Anchor/Alias/merge key | decision | proposed | needed | n/a | none | none |
 
-> 统计：decision 类型 18（17 开放 + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
+> 统计：decision 类型 18（16 开放 + 1 accepted + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
 
 ## 3. 逐项登记
 
@@ -372,24 +372,26 @@ next: 批准后写入需求；若实现必须按 RFC 9111 §4.3.2
 id: PD-15
 title: X-Forwarded-Proto 信任边界
 types: [decision, assumption]
-decision_status: pending-evidence
-evidence_status: needed
+decision_status: accepted
+evidence_status: not-required
 implementation_status: n/a
-gate: { level: gate-0, reasons: [evidence, potential-supersede] }
+gate: { level: gate-0, reasons: [potential-supersede] }
 accepted_conflict: potential-supersede
-recommendation: maintain-D16-until-evidence
-relations: { depends_on: [E-001], supersedes: [], superseded_by: [] }
+recommendation: fixed-scheme-token-C1
+relations: { depends_on: [], supersedes: [D16], superseded_by: [] }
+approver: maintainer
+approval_date: 2026-12-11
 links:
   findings: [F-046]
   requirements: [CACHE-002]
-  adr: [D16]
+  adr: [D50]
   evidence: [E-001]
   assumptions: [A-01]
   source: [MD-06, AUD-M06]
-next: 先做 E-001；实验前 D16 继续有效；若假设被否定，新 Proposed ADR supersedes D16
+next: D50 accepted；实现为独立里程碑；HIT 保持关闭
 ```
 
-**约束**：不得静默固定 https；固定 https 是修改 D16，必须走新 Proposed 并同步 architecture/security/tests。
+**说明**：D50 取代 D16；固定 scheme token 是缓存身份规范化，不证明 HTTP/HTTPS 响应普遍等价。E-001 保留为信息性证据；A-01 retired。实现规格见 `docs/review/pd15-adr-proposal.md`。
 
 ### PD-16 CONC-001 验收（requirement-change）
 

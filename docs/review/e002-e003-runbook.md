@@ -21,7 +21,7 @@
 - 采样窗口结束只表示“执行完成/结束”，应记录 evidence 记录 `status`；它**不等于** `evidence_status: sufficient`。
 - `sufficient` 只能在实际分析确认证据足以支撑判断、且关键缺口已排除后设置。
 - 采样完成 ≠ 证据充分 ≠ PD-01 `accepted`；PD-01 批准由维护者单独完成。
-- `pending-evidence` 是冻结枚举中的合法值（当前由 PD-15 使用），属于 `decision_status` 轴，不是 `evidence_status` 轴。PD-01 当前为 `proposed`，本采样不改变其 `decision_status`。
+- `pending-evidence` 是冻结枚举中的合法值（历史示例：PD-15 曾使用；当前无 PD 使用），属于 `decision_status` 轴，不是 `evidence_status` 轴。PD-01 当前为 `proposed`，本采样不改变其 `decision_status`。
 
 ## 2. 启动前提
 

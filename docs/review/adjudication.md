@@ -298,7 +298,7 @@
 **裁决**：
 
 1. **Location/Content-Location**：这是代理/源站安全边界，不是缓存独有。默认对指向非公网 Host 的响应旁路（D，建议）；记录源站真实行为；不把“重写所有内部地址”当缓存层默认职责。
-2. **X-Forwarded-Proto**：先实测 Edge 覆盖/剥离/多值行为；无法证明时固定 `https`（仅全 HTTPS 部署）或改用可信连接信息；不得无条件信任客户端 XFP。待 PD-15。
+2. **X-Forwarded-Proto**：D50 已 Accepted（固定 scheme token，XFP/URL.Scheme 不决定身份）；E-001 保留为信息性证据。不得无条件信任客户端 XFP。
 3. **GET/HEAD Body**：非空 Body 一律 BYPASS（D）；不改变原代理转发。
 4. **日志**：`cache_key_hash` 改名或使用真实对象 key 哈希；补 OBS-003 字段；不记录 Body/Cookie/Authorization/完整 query/token；host 脱敏可选但生产建议默认；不输出冲突的 Age/Cache-Status 头。
 
@@ -413,7 +413,7 @@
 | PD-12 | qualified private 保守路径确认 | 待确认 | F-041 |
 | PD-13 | 多行 AE 是否只接受单非空字段行 | 待裁决（建议是） | F-012 |
 | PD-14 | 客户端条件请求 v1 是否全旁路 | 待裁决（建议是） | F-027 |
-| PD-15 | XFP 无法证明时是否固定 https | 待实验/裁决 | F-046 |
+| PD-15 | 已由 D50 解决（固定 scheme token） | Accepted（2026-12-11） | F-046 |
 | PD-16 | CONC-001 验收拆分 | 待确认 | F-070 |
 | PD-17 | 非法 Date 替换 vs 视作 stale | 待裁决 | F-037 |
 | PD-18 | Windows/平台范围 | 待裁决 | F-075/F-082 |

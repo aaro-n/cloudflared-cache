@@ -134,6 +134,8 @@ PD-11 的 c（恢复对象一律先验证/视为 stale）只有在以下条件�
 
 ### 3.6 PD-15：直接冲突 D16，必须先实验
 
+> 2026-12-11 更新：维护者选择 C1；D50 已 Accepted（固定 scheme token），D16 已 Superseded，PD-15 已 accepted。以下为当时的分析与流程记录。
+
 D16 已 Accepted：
 
 > scheme 解析顺序：`X-Forwarded-Proto` > `URL.Scheme` > `https`

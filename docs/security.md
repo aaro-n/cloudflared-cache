@@ -32,7 +32,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 威胁 | 缓解 |
 | --- | --- |
 | Host 头差异导致同一资源多键或串键 | Host 统一小写、去默认端口、去 DNS 尾点、IP 规范字面量；键使用 `req.Host`，不使用可伪造的 `X-Forwarded-Host` |
-| scheme 混淆 | 只用 `X-Forwarded-Proto` > `URL.Scheme` > `https`；XFP 要求恰好一个 `http`/`https` 值，空值/多值/其他协议一律旁路；不信任其他转发头；文档声明限制 |
+| scheme 混淆 | D50：缓存身份使用固定 scheme token，不读取 `X-Forwarded-Proto`/`URL.Scheme` 决定身份；`URL.Scheme` 仅做有效性检查（空值允许；非空非 `http`/`https` 旁路）；XFP 原样转发但不参与准入/Key/Vary；假设同一 host/path 的 origin 内容不依赖 eyeball scheme，需 scheme 区分的部署禁用该 host 缓存 |
 | query 被忽略导致私有参数串用 | query 原样参与键，不排序、不删除、不解析 |
 | 路径规范化差异（`..`、编码、大小写） | 使用 `EscapedPath`，不做危险归并；含 dot-segment 或 `%2e`/`%2f`/`%5c` 的路径一律旁路；不基于文件扩展名决定缓存 |
 | 攻击者构造 `/account/private.css` 让缓存误判静态资源 | 规则按显式路径前缀/精确路径，不使用扩展名白名单作为唯一依据 |

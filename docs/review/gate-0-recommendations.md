@@ -225,6 +225,8 @@
 - **测试**：E-001 的 client-supplied/overwrite/strip/multiple/http/https 用例；Key 派生测试；安全复审。
 - **审批**：证据 + 若改 D16 则新 Proposed ADR；实验前 D16 继续有效。
 
+> 2026-12-11 更新：维护者选择 C1（固定 scheme token）；D50 已 Accepted，D16 已 Superseded；PD-15 已 accepted。E-001 保留为信息性证据，不再是前置条件。
+
 ## 7. 汇总
 
 | PD | 推荐默认 | 为什么 | 审批路径 | 现状 |
@@ -241,13 +243,13 @@
 | PD-12 | 整条响应不存 | §5.2.2.7 允许字段级，但整条不存是更保守超集，泄露风险更低 | 新 ADR/维护者确认 | proposed |
 | PD-13 | 按 §5.3 合并后严格解析 | §5.3 允许按序合并；忽略多行或 Transport 行为会建错 Key；无法安全处理则旁路 | 维护者确认 + 测试 | proposed |
 | PD-14 | v1 客户端条件请求旁路 | 缓存自发验证已够 v1；客户端条件与缓存验证组合面广，全旁路降低复杂度 | 新 ADR/维护者确认 | proposed |
-| PD-15 | 先实验，维持 D16 | XFP 是事实标准，安全性取决于 Edge 是否覆盖；证据前维持 D16，不静默改 Accepted | E-001；改 D16 走新 ADR | pending-evidence |
+| PD-15 | 固定 scheme token（C1） | 已 Accepted（D50）；D16 Superseded | accepted |
 | PD-17 | 非法 Date 用接收时间；缺失 Date 补 Date | §6.6.1 允许非法值用接收时间；缺失 Date 在缓存/转发时必须补 Date；Age 使用一致数据 | 新 ADR/维护者确认 | proposed |
 | PD-18 | 只承诺实际测试通过的平台（当前仅 Linux） | 无平台测试就承诺 Windows 或类 Unix 不负责；只写实际验证的平台 | 维护者确认 | proposed |
 | PD-19 | v1 Deferred | CACHE-005 承诺无配置/实现支撑；临时加负缓存会引入新状态与失效语义 | RCP-05 + 维护者 | proposed |
 | PD-20 | 用 yaml.v3 语义；merge key 属 YAML 1.1 | YAML 1.2 支持 Anchor/Alias，merge key 是 YAML 1.1 扩展；自研解析器无收益，重复键仍严格拒绝 | 维护者确认 + 测试 | proposed |
 
-> 计数：17 项开放决策 = 12 技术 + 4 基线 + 1 证据。`PD-10` 为 `deferred`；`PD-03`、`PD-06A`、`PD-16` 不属于决策审批。
+> 计数：16 项开放决策 = 12 技术 + 4 基线。`PD-10` 为 `deferred`；`PD-15` 已 `accepted`（D50）；`PD-03`、`PD-06A`、`PD-16` 不属于决策审批。
 
 ### 7.1 执行项推荐（不是决策）
 
@@ -260,7 +262,7 @@
 
 ## 8. 维护者已裁决的项目
 
-以下 5 项已由维护者选定方向；正式 ADR/RCP 仍需批准，登记册保持 `proposed`。
+以下 PD-01/09/11/19 已由维护者选定方向；正式 ADR/RCP 仍需批准，登记册保持 `proposed`。PD-15 已正式 Accepted（D50）。
 
 | 项 | 已选方向 | 落地方式 |
 | --- | --- | --- |
@@ -268,7 +270,7 @@
 | PD-09 | 保留 v1 需求，M0 关闭 | RCP-02 |
 | PD-11 | 方案 a：清理恢复对象 | RCP-03（修订 STORE-004） |
 | PD-19 | v1 Deferred | RCP-05 |
-| PD-15 | 维持 D16，先做 E-001 | 证据；改 D16 才需新 ADR |
+| PD-15 | 固定 scheme token（C1） | 已 Accepted（D50）；D16 Superseded |
 
 ### 8.1 落地路径
 
@@ -276,14 +278,14 @@ A. **对齐现有需求/标准，维护者确认即可**：PD-01、02、04、05�
 
 B. **需要 RCP**：PD-09（RCP-02，保留完整 v1 后台刷新需求）、PD-11（RCP-03，方案 a，关闭后清理恢复对象）、PD-19（RCP-05，负缓存 Deferred）。
 
-C. **证据先行**：PD-15（E-001）；实验前维持 D16。
+C. **PD-15 已解决**：D50（固定 scheme token）已 Accepted；E-001 保留为信息性记录。
 
 其余技术推荐可由维护者确认后按普通决策记录或对应 ADR 落地，不需要逐项做产品取舍。
 
 ## 9. 不做什么
 
 - 不把推荐写成 Accepted。
-- 不用行业惯例替代 PD-15 的实测。
+- 不以行业惯例替代证据；PD-15 已通过不依赖 Edge 证据的固定 token 方案解决。
 - 不为了功能完整引入超出项目资源的编码、Vary 或负缓存复杂度。
 - 不在本报告阶段修改 requirements、architecture、security、config-reference 或代码。
 

@@ -21,7 +21,7 @@
 | D13 | `Accept-Encoding` 隐式参与缓存键 | Accepted |
 | D14 | HEAD 只读 GET 缓存，不写入空 Body | Accepted |
 | D15 | 第一版缓存 200/203/204；206/3xx 不缓存 | Accepted |
-| D16 | scheme 解析顺序：`X-Forwarded-Proto` > `URL.Scheme` > `https` | Accepted |
+| D16 | scheme 解析顺序：`X-Forwarded-Proto` > `URL.Scheme` > `https` | Superseded by D50 |
 | D17 | MISS 使用 leader 边转发边落盘、等待者提交后读文件的 singleflight | Accepted |
 | D18 | 无 Validator 探测只用 GET + SHA-256，不依赖 HEAD | Accepted |
 | D19 | 配置热更新后，探测通过 Orchestrator 解析当前 origin | Accepted |
@@ -50,6 +50,7 @@
 | D42 | 缓存层与上游 Transport 的 Accept-Encoding 有效语义（含 D42b 缓存表示契约） | Accepted（2026-12-06） |
 | D43 | 配置来源优先级的合并粒度（字段级覆盖 + ConfigLayer） | Accepted（2026-12-06） |
 | D44 | v1 规则匹配仅限请求阶段属性；响应头规则匹配条件延期至 v2，响应侧安全检查由响应准入独立负责 | Accepted（2026-12-06） |
+| D50 | v1 缓存身份使用固定 scheme 字面量（C1）；`X-Forwarded-Proto`/`URL.Scheme` 不决定 scheme；`keyDefaultPort=443`；`baseKeyVersion=v2` | Accepted（2026-12-11） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -372,6 +373,24 @@ M0 优先建议仍是**方案 B（保留 Transport 默认行为 + 保守旁路�
 - **响应头规则匹配条件不支持，延期至 v2**。不支持响应头规则匹配不等于不检查响应头：`Set-Cookie`、`private`/`no-store`、`Vary: *`、SSE、Trailer 等仍由统一响应准入（architecture §6.2，实现于 T3）独立执行，不因本收窄减少。
 - **JSON 与 YAML 规则模式均支持 `request_headers`**，字段名与比较语义一致，保证所有正式配置入口能力对等（JSON 为 Docker 环境变量的主要入口）。匹配语义（大小写不敏感精确比较、多值处理）以仓库现有模型为准，运行时在 T2 实现。
 - **v2 候选**：响应头附加写准入条件（如 `no_cache_if_response` 类字段，语义类似 nginx `proxy_no_cache`，只能收紧写入、不得绕过既有安全准入）。该字段**不进入 v1 schema**，仅在此记录设计方向；实现前必须另行决策并更新 `config-reference.md`。
+
+### D50 v1 缓存身份使用固定 scheme 字面量（C1，Accepted）
+
+状态：**Accepted（2026-12-11，维护者批准）。** 取代 D16。
+
+背景：`X-Forwarded-Proto` 可被客户端提供，Edge 是否覆盖/剥离未证明（E-001/A-01）；入站 `URL.Scheme` 可能来自 HTTP/2 `:scheme`、连接层 `"http"` 回退或 QUIC 相对目标导致的空值。为避免不可信/不确定输入参与缓存身份，v1 采用固定 scheme 命名空间 token。
+
+决策：
+
+- Base Key 的 scheme 字段使用固定字面量 `keySchemeToken = "https"`；它是命名空间 token，不是请求真实协议。不读取 `X-Forwarded-Proto` 或 `req.URL.Scheme` 决定该字段；http 与 https 请求共享同一 token。
+- `URL.Scheme` 仅做有效性检查：空值允许（QUIC 相对目标）；非空须大小写不敏感等于 `http`/`https`；其他非空值（含前后空白）旁路。不做空白裁剪。
+- `X-Forwarded-Proto` 不参与请求准入、Base Key 或 Vary；任何值（缺失、合法、非法、空、重复、多值、未知）都不再触发旁路；仍按原代理行为原样转发给 origin。缓存层不修改请求/响应 Header。
+- 端口默认值使用独立常量 `keyDefaultPort = "443"`，不把 `keySchemeToken` 传给 `defaultPortForScheme`。无端口与显式 `:443` 同键；`:80`/`:8080` 等保留为独立键。规则匹配的 `effectivePort` 同样使用 443；规则 `host:80` 只匹配显式 `:80`。
+- `baseKeyVersion` 提升为 `v2`；v1 对象不可读取（当前无持久化对象，无迁移）。
+- 假设 H1：同一 host/path 的 origin 表示不依赖 eyeball 的 http/https（origin 由 ingress hostname/path 选择）。本决策不证明 HTTP/HTTPS 响应普遍等价；需要 scheme 区分的部署必须禁用该 host 缓存或使用不同 hostname。
+- 适用范围：cloudflared 进程内、由 ingress hostname/path 选择单一 origin 的 v1 缓存；不适用于旁路代理、多租户共享缓存或按外部 scheme 区分内容的部署。
+
+影响：删除 `errKeyInvalidForwarded`/`reasonInvalidForwardedProto` 及相关旁路测试；更新端口归一化/规则匹配测试；新增 XFP/URL.Scheme 等价性与 Header 不变性测试。详细测试规格见 `docs/review/pd15-adr-proposal.md` §5。E-001 保留为信息性证据；A-01 retired。
 
 ## 3. 已确认的决策（2026-12-05）
 

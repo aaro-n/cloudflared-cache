@@ -32,6 +32,9 @@
 | `adjudication.md` | 问题裁决记录；RFC A/B/C/D/E/F 分类；被驳回的审计结论 | 裁决事实 |
 | `decision-consistency-review.md` | 与 Accepted 决策、需求、RFC 的一致性审查 | 审查记录 |
 | `pd01-gate0-evidence.md` | PD-01 Gate 0 证据审查记录：登记状态、E-002/E-003 缺口、D35 状态、Base Key 差异（只读，未裁决） | 审查记录 |
+| `pd15-xfp-trust-evidence.md` | PD-15/U7/AR-14 XFP 信任边界：代码级证据、E-001 缺口、A/B/C/D 方案（已裁决：D50） | 审查记录 |
+| `pd15-adr-proposal.md` | D50（PD-15 方案 C1）：固定 scheme token、替代 D16、版本兼容与测试规格（Accepted 2026-12-11） | 实现计划 |
+| `d50-docs-consistency-review.md` | D50 决策文档独立只读一致性审查：2 High/8 Medium 已修复，最终 READY（决策文档层面） | 审查记录 |
 | `evidence.md` | 实验/采样/基准登记 | E 状态源 |
 | `assumptions.md` | 未验证工程假设 | A 状态源 |
 | `requirement-changes.md` | 需求/验收/架构基线变更提案（RCP） | RCP 状态源 |
@@ -88,6 +91,7 @@ RCP 另有 `rcp_status`：`draft / proposed / accepted / rejected / deferred / s
 6. **一个任务一个可验证增量。** 任务卡必须列出允许修改的文件和禁止事项；不得顺带重构。
 7. **未运行不声称通过。** 验证记录必须绑定 commit、命令、退出码；`baseline-verification.md` 只记录实际运行。
 8. **原始报告不可编辑。** 修正记录在 `adjudication.md`；不要复制/合并原始报告。
+9. **带日期的阶段记录是历史快照。** `t2b-*`/`t3a-*`/`t3b-*`/`t3c-*`/`t3d-*` 实施/复审记录中的 PD 状态以当时为准；当前状态只看 `decision-register.md`，不得把历史记录里的 `pending-evidence` 当作现状。
 
 ## 5. 校验脚本（只读）
 
@@ -110,7 +114,8 @@ go test -race scripts/decisioncheck/main.go scripts/decisioncheck/model.go scrip
 - 缓存数据路径仍是透传骨架；没有已证实的运行时 Critical。
 - 已证实的 P0 缺口集中在：Vary 查找/匹配、unsafe 失效、请求 no-store 写侧、304 校验/合并、HIT CL/204、Age、s-maxage/must-revalidate、§3.1 头存储、D43 活跃路径。
 - 当前最重要的不是增加代码，而是：通过 Gate 0 基线决策；再进入阶段 A→D。
-- 开放决策 17 项（16 `proposed` + 1 `pending-evidence`）；`PD-10` 为 `deferred`。
+- 开放决策 16 项（16 `proposed` + 0 `pending-evidence`）；`PD-15` 已 `accepted`（D50）；`PD-10` 为 `deferred`。
+- D50（PD-15 方案 C1）已 Accepted：固定 scheme token，XFP/URL.Scheme 不决定身份；D16 Superseded；E-001 降为信息性，A-01 retired。实现待独立里程碑。
 - 推荐裁决见 `gate-0-recommendations.md`：PD-01 推荐完整 Vary + BYPASS 兜底；AE-only 才需 RCP-01。
 - 维护者已选定：PD-11 方案 a（清理恢复对象）、PD-07 不改 metrics 默认值、PD-17 补缺失 Date、PD-18 仅承诺 Linux。ADR 草案见 `adr-drafts.md`。
 - T-C1 AE 子集（`TC-C1-AE-01..05`、`08..20`）P3 已 `verified`（范围限定：P6 复审通过、cache 包测试通过；未做 RFC 逐字核对、完整回归、fuzz、真实 Transport、Engine 集成）；见 `p6-ae-review.md`。CE、多字段与 T2 完整变体预算未实现。

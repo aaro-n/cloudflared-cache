@@ -35,10 +35,12 @@ result: null
 conclusion: null
 informs: [PD-15]
 relations: { validates: [A-01] }
-links: { findings: [F-046], adr: [D16] }
+links: { findings: [F-046], adr: [D16, D50] }
 ```
 
 判定标准：若 Edge 不覆盖/不剥离客户端 XFP，则 A-01 被否定，D16 存在 Key 污染风险。
+
+2026-12-11：D50/PD-15 Accepted（C1）采用固定 scheme token，不依赖 E-001；本实验保留为信息性记录，不再是否决性证据。
 
 ## E-002 Edge 入站 Accept-Encoding 分布
 

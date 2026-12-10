@@ -194,10 +194,10 @@ type ProbeConfig struct {
 
 ```text
 baseKey = SHA-256(
-  "v1\n" +
+  "v2\n" +
   lowercaseHost + "\n" +
   normalizedPort + "\n" +
-  effectiveScheme + "\n" +
+  keySchemeToken + "\n" +
   escapedPath + "\n" +
   rawQuery
 )
@@ -206,12 +206,12 @@ baseKey = SHA-256(
 规则：
 
 - `host` 取 `req.Host`（去掉端口），统一小写；`req.Host` 为空（常见于客户端形态 / absolute-form URL）时回退 `req.URL.Host`；IPv6 用 `net.SplitHostPort` 正确处理。DNS 名去掉末尾根点；IP 字面量使用 `net.ParseIP(...).String()` 的规范形式，避免尾点或 IPv6 展开形式绕过规则或碎片化 key。
-- 端口：空、`80`（http）、`443`（https）视为默认并归一化；其他端口保留。显式端口先按十进制规范化（例如 `080` → `80`）；非法端口、空端口、未加方括号的 IPv6 authority 一律 BYPASS。
-- `effectiveScheme`：
-  - 优先 `X-Forwarded-Proto`；该头必须恰好一个值且为 `http`/`https`（大小写不敏感），空值、多值、其他协议一律 BYPASS，不静默回退；
-  - 否则 `req.URL.Scheme`；
-  - 否则固定 `"https"`。
-  - 该限制必须写入运维文档（HTTP/2 入口通常看不到 scheme）；`X-Forwarded-Proto` 的信任边界仍需真实 Edge 行为验证（见 security.md / architecture-review U7）。
+- 端口：D50 使用独立命名空间常量 `keyDefaultPort = "443"`，不从请求协议推导；无端口与 `:443` 归一，`:80`/`:8080` 等保留。显式端口先按十进制规范化（例如 `080` → `80`）；非法端口、空端口、未加方括号的 IPv6 authority 一律 BYPASS。规则匹配的 `effectivePort` 同样使用 443。
+- scheme（D50）：
+  - Base Key 使用固定命名空间 token `keySchemeToken = "https"`，不读取 `X-Forwarded-Proto` 或 `req.URL.Scheme` 决定身份；
+  - `URL.Scheme` 仅做有效性检查：空值允许（QUIC 相对目标）；非空须大小写不敏感等于 `http`/`https`；其他非空值（含前后空白）一律 BYPASS；不做空白裁剪；
+  - `X-Forwarded-Proto` 不参与准入/Key/Vary，任何值都不再触发旁路；仍按原代理行为原样转发；
+  - 假设同一 host/path 的 origin 内容不依赖 eyeball http/https；需要 scheme 区分的部署禁用该 host 缓存或使用不同 hostname。
 - `escapedPath` 取 `req.URL.EscapedPath()`；为空时用 `/`；不以 `/` 开头的目标（如 `OPTIONS *`）或 opaque URL 一律 BYPASS。
 - `rawQuery` 保持原样，不排序、不删除、不解析。
 - Fragment 不参与（本来也不会出现在 HTTP 请求中）。
@@ -281,7 +281,7 @@ variantHash = SHA-256(
 
 规则匹配语义（T2 实现，D44）：
 
-- Host：大小写不敏感；规则带端口时与请求的有效端口（显式端口，或 scheme 默认端口）比较；规则不带端口时只比较 host。
+- Host：大小写不敏感；规则带端口时与请求的有效端口比较：无端口请求的有效端口为固定 `keyDefaultPort = "443"`（D50，不由请求协议推导）；规则 `host:80` 只匹配显式 `:80`，无端口规则只比较 host。
 - 路径：使用 `EscapedPath`；`path_prefixes` 按边界匹配（`/media` 不匹配 `/mediator`），`paths` 精确匹配。
 - `extensions` 只能作为附加过滤；规则没有路径条件时永远不匹配（配置层也拒绝该形状）。
 - `request_headers`：所有条件必须命中；缺失头不命中；值按 OWS 裁剪后做大小写不敏感精确比较；同一头有多个字段值时，所有值都必须等于期望值，否则不命中。非法头名或大小写不敏感的重复条件在启动时失败（CFG-005）。
@@ -594,9 +594,10 @@ cache_write_errors_total
 
 - 文件：`cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`rules.go` 保持配置解析职责，未混入运行时匹配。规则匹配只使用请求阶段属性（D44 Accepted）：响应头规则条件不在 v1，响应侧检查归 T3 的响应准入。
 - 内容：Base Key 规范化（host/port/scheme/escaped path/raw query）、第一条匹配、请求安全准入、启动期 `request_headers` 校验。`Engine.RoundTrip` 在 enabled 时计算准入决定并记录 reason，但仍透传 origin；没有 lookup/store/HIT。
-- 测试：HTTP/2 server-form 与 QUIC absolute-form；Host 大小写/默认与非默认端口/IPv6/DNS 尾点/IP 规范形式；`req.Host` 为空时回退 `req.URL.Host`；query 顺序；fragment；EscapedPath；URL userinfo；dot-segment/编码分隔符；XFP 单值/多值/非法；Accept-Encoding 缺失/空值/多字段/非法/超预算/规范化结果；Range/Upgrade/Authorization/Cookie/Signature；请求 `no-store`/非法 `Cache-Control`；GET/HEAD 带 Body；规则首条命中；禁用首条规则终止扫描；路径边界 `/media` vs `/mediator`；请求头缺失/相等/不等/多条件/头名大小写/重复多值；YAML 与 JSON `request_headers` 解析一致。
+- 测试：HTTP/2 server-form 与 QUIC absolute-form；Host 大小写/默认与非默认端口/IPv6/DNS 尾点/IP 规范形式；`req.Host` 为空时回退 `req.URL.Host`；query 顺序；fragment；EscapedPath；URL userinfo；dot-segment/编码分隔符；XFP 单值/多值/非法（当前 D16 行为，D50 实现时更新）；Accept-Encoding 缺失/空值/多字段/非法/超预算/规范化结果；Range/Upgrade/Authorization/Cookie/Signature；请求 `no-store`/非法 `Cache-Control`；GET/HEAD 带 Body；规则首条命中；禁用首条规则终止扫描；路径边界 `/media` vs `/mediator`；请求头缺失/相等/不等/多条件/头名大小写/重复多值；YAML 与 JSON `request_headers` 解析一致。
+- D50 待实现（已 Accepted）：XFP/URL.Scheme 不决定身份、URL.Scheme 空值允许、端口 `keyDefaultPort=443` 归一、`baseKeyVersion=v2`；测试规格见 `docs/testing.md` §3.19。当前代码仍为 D16/v1。
 - 验收：CACHE-001/002、RULE-001/002/003、HTTP-001/002。
-- 未完成：T2 不产生 HIT，不写盘；`request_headers` 的多值语义采用保守的“所有字段值必须相等”，未来如需逗号列表语义应另立决策；JSON 重复键仍由 `encoding/json` last-wins 处理，属于 T1b/D43 严格化范围；`X-Forwarded-Proto` 的真实 Edge 信任边界仍待 U7/AR-14 验证。
+- 未完成：T2 不产生 HIT，不写盘；`request_headers` 的多值语义采用保守的“所有字段值必须相等”，未来如需逗号列表语义应另立决策；JSON 重复键仍由 `encoding/json` last-wins 处理，属于 T1b/D43 严格化范围；D50 已 Accepted：XFP 不参与身份，固定 scheme token；T2 的 XFP/端口行为需在独立实现里程碑更新（HIT 仍关闭）。
 
 ### T2b：Vary 运行时身份计算（已实现，无查找/存储）
 
@@ -605,7 +606,7 @@ cache_write_errors_total
 - 接线：result 当前不消费、不记录生产日志、不 lookup/store；T3b/T4 再接消费方。`safeEvaluateResponseVariant` 使用 recover，缓存内部异常不影响代理路径。
 - 测试：隐式 AE、显式 AE 去重、不同 AE、不同语言、缺失 vs 空、字段行边界/顺序、`Vary: *`、非法 Vary、预算超限、bypass 请求、nil 输入、对象不变性、Body 不消费、Engine 原样透传。
 - 验收：CACHE-002/003 的变体身份部分；D13/D42。
-- 未完成：候选索引/查找/上限（T3b/T4）、响应准入（T3）、Store/HIT/MISS/singleflight/304；PD-01 仍 `proposed`；PD-15 仍 `pending-evidence`；F-103 仍 Open（T2b 已使响应 `Vary` 解析进入运行时热路径，未新增预算）。
+- 未完成：候选索引/查找/上限（T3b/T4）、响应准入（T3）、Store/HIT/MISS/singleflight/304；PD-01 仍 `proposed`；PD-15 已由 D50 解决（实现待后续里程碑）；F-103 仍 Open（T2b 已使响应 `Vary` 解析进入运行时热路径，未新增预算）。
 
 ### T3a：响应准入纯函数（已实现，无存储/HIT）
 
@@ -615,7 +616,7 @@ cache_write_errors_total
 - 边界：纯函数，只读 Header/状态；不修改请求/响应/Header/Body，不读取或关闭 Body，不改变状态码；不返回部分可用 Key；不接入 `engine.go`、不读写缓存、不开放 HIT；无生产日志；未新增预算。
 - 测试：状态码/Set-Cookie/Cache-Control 多字段行与引号/大小写/冲突/未知 directive/Vary/CE/CL 边界/Content-Type/Trailer/HEAD/bypass/nil 输入/对象与 Body 不变性。
 - 复审：`docs/review/t3a-independent-review.md`，无 High；两项 Medium 已修复，Low 已记录或补测。
-- 未完成：Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储/HIT/MISS/304；PD-01、PD-02、PD-12 仍 `proposed`；PD-15 仍 `pending-evidence`；F-103 仍 Open；XFP 信任边界未解决。
+- 未完成：Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储/HIT/MISS/304；PD-01、PD-02、PD-12 仍 `proposed`；PD-15 已由 D50 解决（实现待后续里程碑）；F-103 仍 Open。
 
 ### T3b：Freshness Lifetime 与 Current Age（已实现，无存储/HIT）
 
@@ -626,7 +627,7 @@ cache_write_errors_total
 - 非放宽：`evaluateFreshness` 要求 `admission.candidate()`；`usableWithoutValidation` 再次校验；零值 fail-closed；不修改 admission/响应/Header/Body。
 - 测试：lifetime 优先级/边界/多值、Age 公式/列表/非法/负数/溢出、复用 flags、时间异常、非放宽、对象与 Body 不变性。
 - 复审：`docs/review/t3b-independent-review.md`，无 High/Medium。
-- 未完成：T3c/T3d、存储/HIT/MISS/304；Age/Date 写出留到 T3c/T6；PD-01、PD-02、PD-12、PD-17 仍 `proposed`；PD-15 仍 `pending-evidence`；F-103 仍 Open；XFP 信任边界未解决。
+- 未完成：T3c/T3d、存储/HIT/MISS/304；Age/Date 写出留到 T3c/T6；PD-01、PD-02、PD-12、PD-17 仍 `proposed`；PD-15 已由 D50 解决（实现待后续里程碑）；F-103 仍 Open。
 
 ### T3c：响应头过滤与可缓存快照（已实现，无存储/HIT）
 
@@ -636,7 +637,7 @@ cache_write_errors_total
 - Trailer：只有实际条目才算 present；HTTP/2 空 non-nil map 为 pending；T5 必须在 Body EOF 后复查；T3c 不把 `nil` 当最终确认。
 - 快照：深拷贝并 canonicalize Header；删除 `Age`/`Content-Length`，`bodyLength` 单独保存；`freshness` 原样携带，不再计算；非候选/freshness undecidable 不产生快照。
 - 复审：`docs/review/t3c-independent-review.md`，无 High；Medium 已补测，Low 已修复/记录。
-- 未完成：T3d（Engine 接线）、存储、HIT/MISS、T5/T6/T7；qualified `no-cache` 字段级剥离、PD-02 CE、PD-17 Date、XFP 信任边界仍待后续决策。
+- 未完成：T3d（Engine 接线）、存储、HIT/MISS、T5/T6/T7；qualified `no-cache` 字段级剥离、PD-02 CE、PD-17 Date 待后续决策；PD-15 已由 D50 解决（实现待后续里程碑）。
 
 ### T3d：Engine 响应管线接线（已实现，纯 passthrough）
 
@@ -645,7 +646,7 @@ cache_write_errors_total
 - 接线：`RequestTime` 紧邻 origin 前采样、`ResponseTime` 紧邻 origin 后、`Now` 进入 freshness 前；时钟与管线是内部 seam（生产 `time.Now`/`evaluateResponsePipeline`，测试可注入）；使用 origin 改写前的 ingress 快照。
 - 边界：origin error、nil response、resp+err、管线 panic 均原样返回 `resp`/`err`；不读/关/替换 Body，不修改响应字段，不落盘、不 HIT、不新增生产日志，sampler 行为不变。
 - 复审：`docs/review/t3d-independent-review.md`，无 High；3 项 Medium（测试）已补，7 项 Low 已修复/记录。
-- 未完成：存储与索引（T4）、MISS 写入（T5）、HIT/singleflight（T6）、再验证（T7）；HIT 仍关闭，`X-Forwarded-Proto` 信任边界（PD-15）与 PD-01/02/12/17 未决。
+- 未完成：存储与索引（T4）、MISS 写入（T5）、HIT/singleflight（T6）、再验证（T7）；HIT 仍关闭；PD-15 已由 D50 解决（实现待后续里程碑）；PD-01/02/12/17 未决。
 
 ### T3：响应准入、响应头、Vary 与新鲜度
 
@@ -1034,11 +1035,11 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 本地组装与补丁 | 已准备 | `./scripts/assemble.sh 2026.12.0` 成功组装并应用 0001、0003、0004、0005；`.build/` 是临时产物，任何 `cache/` 改动后都要重新组装。 |
 | 当前验证基线 | 已准备 | 本轮在 `2026.12.0` 上执行 `./scripts/verify.sh 2026.12.0` 通过：文件规模门禁（仅既有 warning）、组装、补丁边界、`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...` 与二进制构建。上游已知 ICMPv6 用例按仓库规则跳过。 |
 | 配置 / 引擎 | 部分准备 | 环境变量、JSON/YAML 解析、校验和 `Engine` 骨架存在；T2 在 enabled 时计算请求准入并记录 reason，但仍原样透传 origin，没有缓存读写。 |
-| 缓存运行时 | 部分准备 | T2 已实现 `key.go`、`matcher.go`、`policy.go` 与启动期规则编译；T2b 已实现 `variant_runtime.go`（Vary 运行时身份计算，复用 T2a 纯函数，结果暂不消费/不记录生产日志）；T3a 已实现 `response_admission.go` 与 `parseCacheControlPolicy`（响应准入纯函数，含三态与 Trailer pending）；T3b 已实现 `freshness.go`（lifetime/current age、复用资格与 2^31 饱和）；T3c 已实现 `response_headers.go`/`response_snapshot.go`（hop-by-hop 过滤、帧格式校验与不可变快照）；T3d 已实现 `pipeline.go` 并在 `engine.go` 接线（eligible 请求按 T2b→T3a→T3b→T3c 形成候选并丢弃、注入时钟采样、panic fail-open）。`Engine.RoundTrip` 仍不 lookup/store/HIT，也没有 Store/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics。 |
+| 缓存运行时 | 部分准备 | T2 已实现 `key.go`、`matcher.go`、`policy.go` 与启动期规则编译；T2b 已实现 `variant_runtime.go`（Vary 运行时身份计算，复用 T2a 纯函数，结果暂不消费/不记录生产日志）；T3a 已实现 `response_admission.go` 与 `parseCacheControlPolicy`（响应准入纯函数，含三态与 Trailer pending）；T3b 已实现 `freshness.go`（lifetime/current age、复用资格与 2^31 饱和）；T3c 已实现 `response_headers.go`/`response_snapshot.go`（hop-by-hop 过滤、帧格式校验与不可变快照）；T3d 已实现 `pipeline.go` 并在 `engine.go` 接线（eligible 请求按 T2b→T3a→T3b→T3c 形成候选并丢弃、注入时钟采样、panic fail-open）。D50 已 Accepted（固定 scheme token C1），key/matcher 行为变更待独立实现里程碑。`Engine.RoundTrip` 仍不 lookup/store/HIT，也没有 Store/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics。 |
 | 配置接线 | 部分准备 | 环境变量和独立文件有解析路径；真实 `prepareTunnelConfig` 启动路径的集成测试缺失，CLI 与主配置来源尚未接线。CFG-006/007 在这些路径通过前不能标为完成。 |
 | 测试替身 | 部分准备 | 使用标准 `testing`、临时目录和 `fakeOrigin`；T2 新增 `key_test.go`、`matcher_test.go`、`policy_test.go`，T2b 新增 `variant_runtime_test.go`。可控 `Clock`、`StoreFS` 故障点及贯穿集成测试设施需在相关阶段添加。 |
 | CI / VCS | 部分准备 | 本地 Git 已初始化，分支 `main` 有初始提交 `955f077`；当前未配置 remote，本轮 D42/依赖规范文档改动尚待提交。GitHub Actions 工作流仍未落地；代码可在本地审查，但 PR/CI 需维护者配置远程和工作流。 |
-| 待维护者确认的范围 | 已清空（2026-12-06） | D42（含 D42b 契约）、D43、D44 均已 Accepted；`/fileserver` 默认关闭（D20），启用需接受删除后 TTL 窗口内残留风险；D34-D36 为后续 Proposed，T9 PROBE Deferred。 |
+| 待维护者确认的范围 | 已清空（2026-12-11） | D42（含 D42b 契约）、D43、D44、D50 均已 Accepted；`/fileserver` 默认关闭（D20），启用需接受删除后 TTL 窗口内残留风险；D34-D36 为后续 Proposed，T9 PROBE Deferred。PD-15 已由 D50 解决。 |
 
 **结论：** 上游锁、工具链、本地 Git 和验证路径已具备，缓存功能本身尚未就绪。最近一次完整 `verify.sh` 在初始提交前执行，未绑定 `955f077`；代码实现前需在后续目标提交上重跑完整门禁。下一步先补 CFG-006/007 启动测试，确认 D43 后再接线配置来源；D42 测试和策略确认完成前，不启用依赖 AE 的缓存写入/HIT。不得把当前验证基线写成“缓存核心通过”。
 
@@ -1048,7 +1049,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 
 - 默认关闭；未匹配规则、不能证明安全的请求/响应一律旁路。关闭时仍调用原始 `Origin.RoundTrip`，不得改变请求对象、错误或响应 Body 所有权。
 - 只处理 GET/HEAD；请求带 Cookie、Authorization、Signature、Range/If-Range、Upgrade 时旁路；响应有 Set-Cookie、private/no-store、Vary `*`、不允许状态码、未知长度/过大 Body、Trailer 或 SSE 时不写缓存。
-- Host、scheme、escaped path 和原始 query 按 D16/architecture 规范形成键；D13 的 implicit `Accept-Encoding` variant 必须按 D42 已确认的 Transport-effective 语义计算，不能只读取缓存入口的原始请求头；不记录原始 query，不增加 D35 自定义 key 能力。
+- Host、scheme、escaped path 和原始 query 按 D50/architecture 规范形成键（固定 scheme token、`keyDefaultPort=443`、`baseKeyVersion=v2`）；D13 的 implicit `Accept-Encoding` variant 必须按 D42 已确认的 Transport-effective 语义计算，不能只读取缓存入口的原始请求头；不记录原始 query，不增加 D35 自定义 key 能力。
 - 301/308、206、WebSocket、SSE、任意动态 API 不纳入 v1 缓存；`/fileserver` 不作为默认规则。
 - PROBE/EDF/周期扫描不是 v1 工作项；配置中存在探测字段不代表运行时已实现。
 - 配置错误（CFG-005）必须启动失败；存储初始化/恢复类故障才可按 LIFE-002 禁用缓存并让 Tunnel 继续。
@@ -1061,7 +1062,8 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 0. 基线 / 任务规格 | 每个任务写清需求编号、输入/输出、失败行为、文件范围、非目标；检查 lock、Go 版本、组装、patch boundary、file-size。 | `./scripts/verify.sh 2026.3.0`；确认组装 commit 与 lock 一致。 | 排除环境和上游漂移，避免把基础设施错误误判成代码缺陷。 |
 | 1. T1 未完成配置接线 | 先为现有 `Requested`/`FromEnv` 链路补真实 `prepareTunnelConfig` 集成测试和配置来源单独加载测试；维护者确认 D43 的字段级/对象级合并及规则列表语义后，再接入 CLI/主配置并把最终值交给同一 `cache.Config`；必要时只在 `patches/0002-config.patch` 允许路径接线。 | YAML-only/JSON-file-only 加载；显式 env false；字段未设置、false、零、空和非法值；逐对来源优先级；规则列表不被静默拼接；文件变更重启生效；严格错误启动失败；最终 Engine Config 断言；日志无敏感值。 | 来源顺序已定，但 merge 粒度未定；先确认 D43 才能避免“解析通过、启动结果不同”的歧义。 |
 | 2. D42 Accept-Encoding 设计门 | 用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`（测试文件留在忽略目录，不改 tracked upstream/patch），`httptest.Server` 检查 AE Header map 的键存在性和值；M0 首选保留 Transport 并对不确定请求旁路。 | 缺失/显式空值/gzip/identity/`gzip;q=0`/`br, gzip`；源站 gzip 与 identity 响应矩阵，包括 gzip 请求→identity 响应、identity 请求→gzip 响应；Transport 后 Body/headers/`ContentLength`；MISS→HIT 客户端编码接受性；关闭缓存仍原样。 | 使用真实上游构造而非 mock；默认 Transport 无法证明表示一致时，旁路比修改上游或入口请求头更安全。 |
-| 3. T2 键、规则和请求准入（已实现，仍无读写） | 建 `key.go`、运行时规则匹配/策略代码；匹配只使用请求阶段属性（D44 Accepted），响应头规则条件不在 v1；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；请求头条件各组合及 YAML/JSON 解析一致；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
+| 3. T2 键、规则和请求准入（已实现，仍无读写） | 建 `key.go`、运行时规则匹配/策略代码；匹配只使用请求阶段属性（D44 Accepted），响应头规则条件不在 v1；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。注意：D50（固定 scheme token）已 Accepted，T2 的 scheme/XFP/端口行为将在独立里程碑更新。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；请求头条件各组合及 YAML/JSON 解析一致；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
+| 3c. D50 固定 scheme 身份（已 Accepted，待实现） | 修改 `cache/key.go`/`matcher.go`/`policy.go`：固定 token、`keyDefaultPort`、`baseKeyVersion=v2`、XFP 忽略；更新测试。 | XFP 缺失/单值/重复/非法/空同键；URL.Scheme 空/http/https 同键、非 http/https 旁路；端口/规则匹配；Header 不变性；版本 v2。 | 在存储/HIT 前固定缓存身份；不开放 HIT。 |
 | 3b. T2b Vary 运行时身份（已实现，无查找/存储） | 新增 `variant_runtime.go`；复用 T2a 纯函数，使用 T2 已规范化的 AE；仅读取响应 Vary 计算身份；不新增生产日志；结果暂不消费；Engine 仍透传。 | 无 Vary 隐式 AE；显式 AE 去重；不同 AE/语言；缺失 vs 空；字段行边界/顺序；`Vary: *`/非法/超预算；bypass 不计算；对象与 Body 不被修改；Engine 原样透传；race。 | 先证明变体身份隔离，再进入响应准入；不把身份计算与候选查找/存储混在一起。 |
 | 4a. T3a 响应准入纯函数（已实现，无存储/HIT） | 新增 `response_admission.go` 与严格 Cache-Control 策略解析；对 eligible 请求的响应做 admissible/notAdmissible/undecidable 三态判定；不接 Engine、不读 Body、不返回部分 Key。 | 状态码/Set-Cookie/`no-store`/`private`/`no-cache`/`public`/delta/validator；多字段行、引号逗号、转义、未闭合、空元素、冲突重复、未知 directive；Vary `*`/非法；CE 缺失/空/非空；CL 未知/非法/超限/204；Content-Type SSE/非法/多值；Trailer 声明/非 nil/HTTP2 pending/chunked；HEAD/bypass/nil；对象与 Body 不变性。 | 先锁定“什么响应不能存”，且保持 Engine 纯透传；为 T3b/T3c 提供纯函数接口。 |
 | 4b. T3b Freshness/Age 纯函数（已实现，无存储/HIT） | 新增 `freshness.go`；以显式时间计算 lifetime/current age；不接 Engine、不读 Body、不发/改 Header。 | `s-maxage`/`max-age`/`Expires`/Date 缺失与非法/多值/max-age=0；RuleTTL 回退与取整；Age 缺失/合法/列表/非法/负数/溢出；`no-cache`/`must-revalidate`/`proxy-revalidate`/`s-maxage`/`immutable`；时间倒序/零值；非候选不放大；对象与 Body 不变。 | 先证明“何时算新鲜”和“过期后能否复用”，再进入响应头过滤与 Engine 接线。 |

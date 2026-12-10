@@ -109,7 +109,7 @@ TDD 红灯必须同时满足：
 | `n/a` | 非 `decision` 类型对象 | 否 |
 
 - `proposed` 与 `pending-evidence` 的区别是**能否形成提案**，不是优先级。
-- PD-15 用 `pending-evidence`：D16 已 Accepted，但在 Edge 信任假设验证前不能提“固定 https”这一新提案；实验前 D16 继续有效。
+- PD-15 曾用 `pending-evidence`；2026-12-11 已由 D50 解决（固定 scheme token），此例保留为状态轴说明。
 
 ### 4.2 `evidence_status`（证据轴）
 
@@ -186,7 +186,7 @@ gate:
 - Gate 通过 ≠ 决策 Accepted；Gate 通过只表示“可以开始依赖它的实现”。
 - Gate 0 分两类：
   - **A 类（先取立场）**：PD-01、PD-09、PD-11、PD-19，直接触及需求或 Accepted 语义。
-  - **B 类（先取证据）**：PD-15，实验前维持 D16，不得把 D16 当作可重开事项。
+  - **B 类（先取证据）**：PD-15 已由 D50 解决（固定 scheme token）；E-001 保留为信息性记录，不再是阻塞项。
   - PD-16 是 `correction`，不是批准项。
 - 某个 Gate 未通过**不表示整个项目停工**；不依赖该 Gate 的工作可隔离推进，但必须在任务卡写明隔离理由。
 - `evidence` reason 有两种解除方式：取得足够证据（`sufficient`），或存在完整的 `evidence_gap_acceptance` 记录（显式接受缺口）。后者不改变证据轴，也不表示证据已取得。
@@ -234,23 +234,27 @@ links:
 id: PD-15
 title: X-Forwarded-Proto 信任边界
 types: [decision, assumption]
-decision_status: pending-evidence
-evidence_status: needed
+decision_status: accepted
+evidence_status: not-required
 implementation_status: n/a
-gate: { level: gate-0, reasons: [evidence, potential-supersede] }
+gate: { level: gate-0, reasons: [potential-supersede] }
 accepted_conflict: potential-supersede   # none | new-adr | requirement-change | potential-supersede
-recommendation: maintain-D16-until-evidence
+recommendation: fixed-scheme-token-C1
 options: []
-relations: { depends_on: [E-001], validates: [], supersedes: [], superseded_by: [] }
+relations: { depends_on: [], validates: [], supersedes: [D16], superseded_by: [] }
+approver: maintainer
+approval_date: 2026-12-11
 links:
   findings: [F-046]
   requirements: [CACHE-002]
-  adr: [D16]
+  adr: [D50]
   evidence: [E-001]
   assumptions: [A-01]
   rcp: []
   source: [MD-06, AUD-M06]
 ```
+
+上例为 PD-15 当前 Accepted 记录；字段格式同样适用于 `proposed`/`pending-evidence`（届时将 `approver`/`approval_date` 换成对应证据与推荐字段）。
 
 可选块（仅在显式接受证据缺口时）：
 
@@ -277,7 +281,7 @@ result: null
 conclusion: null
 informs: [PD-15]
 relations: { validates: [A-01] }
-links: { findings: [F-046], adr: [D16] }
+links: { findings: [F-046], adr: [D16, D50] }
 ```
 
 实验完成后不要只把 `needed` 改成 `sufficient`，必须记录：实验是否有效、结果、支持或否定了哪个假设、是否足以支撑决策。
@@ -287,10 +291,10 @@ links: { findings: [F-046], adr: [D16] }
 ```yaml
 id: A-01
 title: Edge 覆盖客户端 X-Forwarded-Proto
-status: unverified       # unverified | validated | refuted | retired
-impact_if_false: D16 的 scheme 解析可能被客户端伪造污染缓存 Key
+status: retired       # unverified | validated | refuted | retired
+impact_if_false: D16 的 scheme 解析可能被客户端伪造污染缓存 Key（历史）
 validated_by: [E-001]
-informs: [PD-15, D16]
+informs: [PD-15, D50]
 ```
 
 ### 8.4 requirement-change 记录项
@@ -392,22 +396,23 @@ implementation_status:
 - 它是 `decision-register.md` 的派生视图，不是第二份状态源。
 - 修改状态只能改登记册，再重新生成视图。
 
-### 11.2 当前口径（2026-12-08）
+### 11.2 当前口径（2026-12-11）
 
 | 统计项 | 数量 | 定义 |
 | --- | --- | --- |
 | 原始 PD | 20 | PD-01～PD-20 |
-| decision 类型事项 | 18 | 含 PD-10（`deferred`）；PD-06 计为 06B |
-| **开放决策** | **17** | `proposed` 16 + `pending-evidence` 1（PD-15） |
-| `pending-evidence` | 1 | PD-15 |
+| decision 类型事项 | 18 | 含 PD-10（`deferred`）与 PD-15（`accepted`）；PD-06 计为 06B |
+| **开放决策** | **16** | `proposed` 16 + `pending-evidence` 0 |
+| `accepted` 决策 | 1 | PD-15（D50） |
+| `pending-evidence` | 0 | — |
 | `deferred` 决策 | 1 | PD-10 |
 | 非决策：work-item | 2 | PD-03、PD-06A |
 | 非决策：需求/测试修正 | 1 | PD-16（RCP-04） |
 | 需求变更提案 RCP | 5 | RCP-01～RCP-05 |
 | 证据 E | 6 | E-001～E-006 |
-| 假设 A | 3 | A-01～A-03 |
+| 假设 A | 3 | A-01～A-03（A-01 retired） |
 
-> “18 个仍需维护者选择的 PD”应表述为：**18 个 decision 类型事项，其中 17 个开放（16 proposed + 1 pending-evidence），1 个 deferred。**
+> “18 个仍需维护者选择的 PD”应表述为：**18 个 decision 类型事项，其中 16 个开放（16 proposed + 0 pending-evidence），1 个 accepted（PD-15），1 个 deferred。**
 >
 > 条目数说明：原始 PD 编号为 20 个；PD-06 拆为 PD-06A/PD-06B 后，登记册共 21 条（18 decision + 2 work-item + 1 requirement-change）。
 
@@ -451,7 +456,7 @@ implementation_status:
 | PD-12 | decision | proposed | sufficient | n/a | none | none | 批准后写需求 |
 | PD-13 | decision | proposed | needed | n/a | none | none | 需真实 Transport 测试 |
 | PD-14 | decision | proposed | sufficient | n/a | none | none | v1 范围选择 |
-| PD-15 | decision, assumption | pending-evidence | needed | n/a | gate-0（evidence, potential-supersede） | potential-supersede | 先 E-001；改 D16 走新 ADR |
+| PD-15 | decision, assumption | accepted | not-required | n/a | gate-0（potential-supersede） | potential-supersede | D50（固定 scheme token，2026-12-11） |
 | PD-16 | requirement-change, test-change | n/a | sufficient | n/a | gate-0（correction） | none（CONC-001 与 D17 冲突） | RCP-04 + testing |
 | PD-17 | decision | proposed | sufficient | n/a | none | none | 分开 stale 与转发 |
 | PD-18 | decision | proposed | needed | n/a | none | none | 平台声明 |
@@ -460,7 +465,7 @@ implementation_status:
 
 ## 14. 已知开放问题
 
-- `decision-register.md` 的 `approver` / `approval_date` 字段需要维护者批准时填写；当前全部为空。
+- `decision-register.md` 的 `approver` / `approval_date` 字段需要维护者批准时填写；PD-15（D50）已填写（`maintainer` / `2026-12-11`），其余开放项尚未填写。
 - 校验脚本已实现 §10 规则；证据缺口例外的四个字段必须全部非空，部分填写会被拒绝。
 - RCP 的 `proposed_text` 在批准前保持 `null`，避免把提案误当需求。
 

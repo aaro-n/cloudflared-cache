@@ -195,7 +195,7 @@ cache:
 
 ### 4.1 规则匹配
 
-- `hosts`：大小写不敏感；支持 ASCII DNS 名称、IPv4、带方括号的 IPv6，可带 1–65535 端口；单独的 `*` 匹配所有 host。国际化域名需先转成 punycode；不支持 `*.example.com` 等模式通配符。DNS 尾点会被忽略，IP 使用规范字面量比较；规则带端口时与请求有效端口（显式端口或 scheme 默认端口）比较，不带端口时只比较 host。
+- `hosts`：大小写不敏感；支持 ASCII DNS 名称、IPv4、带方括号的 IPv6，可带 1–65535 端口；单独的 `*` 匹配所有 host。国际化域名需先转成 punycode；不支持 `*.example.com` 等模式通配符。DNS 尾点会被忽略，IP 使用规范字面量比较；规则带端口时与请求有效端口比较：无端口请求的有效端口为固定 `keyDefaultPort = "443"`（D50），规则 `host:80` 只匹配显式 `:80`；不带端口时只比较 host。
 - `path_prefixes`：按路径边界匹配。`/media` 匹配 `/media` 和 `/media/...`，不匹配 `/mediator`；以 `/` 结尾的前缀只匹配该目录前缀（`/assets/` 不匹配 `/assets`）。匹配使用 `EscapedPath`。
 - `paths`：精确路径（`EscapedPath`）。
 - `extensions`：可选附加过滤（例如 `[".css", ".js", ".webp"]`）；只有同时命中 host/路径规则才生效，不能单独构成缓存规则。

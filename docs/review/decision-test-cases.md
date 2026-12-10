@@ -37,8 +37,8 @@
   3. 客户端发送逗号合并的多值：`http, https`。
   4. HTTP 入口与 HTTPS 入口分别重复 1。
   5. 客户端不发送该头。
-- 记录：到达 cloudflared 的原始头、是否被覆盖/删除/保留、最终 `URL.Scheme`、D16 解析出的 scheme。
-- 判定：若客户端值可控且被 D16 信任，A-01 被否定，必须新 Proposed ADR `Supersedes: D16`；否则 D16 维持。
+- 记录：到达 cloudflared 的原始头、是否被覆盖/删除/保留、最终 `URL.Scheme`、D50 固定 token 对照（D16 旧解析仅作历史对比）。
+- 判定：2026-12-11 已由 D50 解决（固定 scheme token，XFP/URL.Scheme 不决定身份）；本实验降为信息性，不再是以 E-001 作为 Key 身份的前置条件。
 - 产物：请求/响应头、时间戳、结果表；不得只写结论。
 
 ### 2.2 E-002（TC-X-002）Edge 入站 `Accept-Encoding` 分布
@@ -315,7 +315,7 @@
 | TC-GATE0-01 | PD-01 完整 Vary 已确认 | 登记册 + 维护者记录 |
 | TC-GATE0-02 | PD-09 需求保留、M0 关闭 | RCP-02 批准记录 |
 | TC-GATE0-03 | PD-11 方案 a | RCP-03 批准记录 + STORE-004 文本 |
-| TC-GATE0-04 | PD-15 E-001 完成 | E-001 实验记录 |
+| TC-GATE0-04 | PD-15 已由 D50 解决（固定 scheme token；E-001 信息性） | D50 Accepted（2026-12-11） |
 | TC-GATE0-05 | PD-16 CONC-001 修正 | RCP-04 + testing 文本 |
 | TC-GATE0-06 | PD-19 Deferred | RCP-05 批准记录 |
 

@@ -6,7 +6,7 @@
 - 性质：**问题台账，不是需求、不是 ADR、不是实施授权。** 裁决依据见 `adjudication.md`；未决事项见 `pending-decisions.md`；实施顺序见 `implementation-order.md`
 - 原则：一个独立问题一个 ID；保留全部来源编号；不因描述相似而强行合并；所有条目可追溯到原始报告或具体代码/规范证据
 
-**当前统计（2026-12-09）**：76 项。优先级 P0 23 / P1 20 / P2 22 / P3 11；状态 `Verified` 39 / `Adjudicated` 20 / `Specified` 1 / `Deferred` 9 / `Needs-Evidence` 7。无 `Implemented`/`Accepted` 项——缓存数据路径尚未实现或尚未独立验收。
+**当前统计（2026-12-11）**：76 项。优先级 P0 23 / P1 20 / P2 22 / P3 11；状态 `Verified` 39 / `Adjudicated` 21 / `Specified` 1 / `Deferred` 9 / `Needs-Evidence` 6。无 `Implemented`/`Accepted` 项——缓存数据路径尚未实现或尚未独立验收。
 
 ## 1. 口径
 
@@ -105,7 +105,7 @@
 | F-043 | P0 | 协议 | 响应 unqualified `no-store`/`private` 的准入未在代码中实现（骨架）；D12 的 Set-Cookie 更严格策略需与 RFC 区分 | dp P0 表；requirements CACHE-004；architecture §6.2 | Verified | A：响应 no-store 不得存；unqualified private 共享缓存不得存；Set-Cookie 不存是 D（更严格）；不得用“项目策略”替代 RFC MUST。见 ADJ-08 | `TestResponseNoStoreNotStored`、`TestPrivateNotStored`、`TestSetCookieNotStored`；401/403 等不被缓存 |
 | F-044 | P2 | 安全边界 | `Location`/`Content-Location` 可能指向内部地址；未修改的 cloudflared 也可能透传，缓存改变的是留存时间与复用范围，不是泄漏起因 | dsf M-05；architecture-review AR-12；errata E-10 | Adjudicated | 作为代理/源站安全边界单独判断；默认对指向非公网 Host 的响应旁路（D，建议）；不把“重写所有内部地址”当缓存层默认职责。见 ADJ-16 | 记录源站真实行为；内部 Location 不缓存/不回放；公网 Location 不受影响 |
 | F-045 | P2 | 键健壮性 | GET/HEAD 带非空 Body 未旁路；键不含 Body，可能错误命中 | dsf M-07；architecture-review AR-15 | Adjudicated | D：非空 Body 的 GET/HEAD 一律 BYPASS；不改变原代理对 GET Body 的转发。见 ADJ-16 | `TestGetWithBodyBypass`；Body 原样回源；不写缓存 |
-| F-046 | P2 | 安全/未验证 | `X-Forwarded-Proto` 参与 scheme/key，但 Edge 是否覆盖/剥离客户端 XFP 未实测；多值/非法值/大小写未定义 | dsf M-06；kimi AUD-M06；architecture-review AR-14 | Needs-Evidence | F：先实测；无法证明时固定 `https`（仅限全 HTTPS 部署）或改用可信连接信息；不得无条件信任客户端 XFP。待 PD-15。见 ADJ-16 | 有 Edge 行为实验；伪造 XFP 不污染 key；多值/非法值有处理测试 |
+| F-046 | P2 | 安全/未验证 | `X-Forwarded-Proto` 参与 scheme/key，但 Edge 是否覆盖/剥离客户端 XFP 未实测；多值/非法值/大小写未定义 | dsf M-06；kimi AUD-M06；architecture-review AR-14 | Adjudicated | D50/PD-15 Accepted（2026-12-11，C1）：固定 scheme token，XFP 不参与准入/Key/Vary；`URL.Scheme` 仅有效性检查（空值允许，非空非 http/https 旁路）；`keyDefaultPort=443`；`baseKeyVersion=v2`；E-001 降为信息性，A-01 retired。见 ADJ-16 | XFP 等价性/重复/非法/空；`URL.Scheme` 空白/大小写/异常结构；端口/规则匹配；Header 不变性；v2 版本。实现待后续里程碑 |
 | F-047 | P2 | 需求一致性 | CACHE-005 承诺“404/410 仅显式负缓存”，但 Config/Rule 没有 negative cache 字段；D9 的 404/410 确认属于 PROBE | dsf M-09 | Adjudicated | v1 要么删除“显式负缓存”承诺，要么加 `negative_ttl`/`negative_cache` 字段并定义确认规则；不能留不可配置的需求。待 PD-19。见 ADJ-15 | 文档与配置一致；若删除承诺，requirements 不再写“显式负缓存”；若实现，有字段与验收 |
 | F-048 | P2 | 范围 | 后台刷新/`use_stale`/STATIC-003 未细化：触发条件、单对象一个 refresh、引擎 Context、超时、失败保留旧对象、指标均未定义 | dsf M-10；MD-10 | Deferred | M0 明确关闭；完整 v1 若包含，必须先定义上述契约；否则修改 requirements/STATIC。待 PD-09。见 ADJ-12 | 文档明确 v1 是否包含；若包含，有并发/超时/失败测试；若不包含，需求不再承诺 |
 | F-049 | P2 | 配置/规则 | 规则 TTL 与 `no-cache`/`ignore_origin_no_cache` 交互未定义；`ignore_origin_no_cache` 是否影响 `must-revalidate`/`private`/`no-store` 不清 | dsf M-28 | Adjudicated | `ignore_origin_no_cache` 只忽略 `no-cache`，不得绕过 `private`/`no-store`/`must-revalidate`；规则 TTL 只在无显式新鲜度时回退。见 ADJ-08 | 组合测试：no-cache+override、must-revalidate+override、private+override；安全项不被覆盖 |
@@ -395,8 +395,8 @@
 
 ## 11. 未决与不阻塞 v1 的事项
 
-- **待维护者批准**：见 `docs/review/pending-decisions.md`。涉及 Vary 范围、CE 集合、多行 AE、304 Set-Cookie、请求 no-store 读旁路、unsafe 同源失效、未实现配置 fail-fast、hosts 必填、后台刷新、缓存关闭窗口、XFP、并发验收等。
-- **待实验**：F-014/F-015/F-025/F-046/F-090/F-100。
+- **待维护者批准**：见 `docs/review/pending-decisions.md`。涉及 Vary 范围、CE 集合、多行 AE、304 Set-Cookie、请求 no-store 读旁路、unsafe 同源失效、未实现配置 fail-fast、hosts 必填、后台刷新、缓存关闭窗口、并发验收等（PD-15 已由 D50 解决）。
+- **待实验**：F-014/F-015/F-025/F-090/F-100（F-046 已 Adjudicated；E-001 保留为信息性）。
 - **明确 Deferred**：F-022/F-028/F-047/F-048/F-062/F-074/F-082/F-083/F-091。
 - **不阻塞 v1 但必须文档化**：F-005/F-006/F-007/F-023/F-044/F-047/F-075/F-082。
 - **本次审计的验证范围**：见 `docs/review/baseline-verification.md`；未运行的检查不得视为通过。

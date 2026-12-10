@@ -197,8 +197,8 @@ type failFS struct {
 
 | 用例 | 覆盖 | 断言 |
 | --- | --- | --- |
-| `TestBaseKeyNormalization` | Host 大小写、默认/非默认端口、DNS 尾点、IP 规范形式、query 顺序、fragment、空路径、EscapedPath、IPv6、HTTP/2 server-form、XFP 优先级、`X-Forwarded-Host` 忽略 | 规范化等价与差异符合 §4.1 |
-| `TestBaseKeyUsesURLHostFallback` / `TestParseRequestTargetErrors` | `req.Host` 为空回退 URL host；非法 host/port/scheme/XFP/path；URL userinfo | 错误目标一律 BYPASS |
+| `TestBaseKeyNormalization` | Host 大小写、默认/非默认端口、DNS 尾点、IP 规范形式、query 顺序、fragment、空路径、EscapedPath、IPv6、HTTP/2 server-form、XFP 取值（D50 后不再影响身份）、`X-Forwarded-Host` 忽略 | 规范化等价与差异符合 §4.1；D50 后需更新 XFP/端口用例 |
+| `TestBaseKeyUsesURLHostFallback` / `TestParseRequestTargetErrors` | `req.Host` 为空回退 URL host；非法 host/port/scheme/path；URL userinfo（XFP 用例待 D50 更新） | 错误目标一律 BYPASS |
 | `TestRequestHostForLogValidates` | bypass 日志 host 校验 | 非法/超长 Host 不被原样记录 |
 | `TestBaseKeyQueryHash` | `query_hash` 口径 | 等于原始 query 的 SHA-256 |
 | `TestRuleFirstMatchWins` / `TestDisabledRuleStillMatches` | 第一条匹配；禁用规则终止扫描 | 后续规则不得覆盖显式旁路 |
@@ -212,7 +212,9 @@ type failFS struct {
 | `TestEvaluateRequestRuleSelection` / `TestEvaluateRequestQueryAffectsKey` / `TestBypassDecisionHasNoUsableCacheKey` | 未匹配、扩展名不匹配、host 不匹配、query 影响 key；bypass 不暴露可用 key | reason、key 与 eligible 边界符合预期 |
 | `TestEngineEnabledEligibleStillPassthrough` / `TestEngineEnabledAdmissionBypassLogsReason` | enabled 引擎的 T2 行为 | 仍只调用 origin 一次；日志 reason 正确且无敏感值 |
 
-**未覆盖：** `X-Forwarded-Proto` 的真实 Edge 信任边界仍需按 architecture-review U7/AR-14 验证；`request_headers` 的逗号列表语义不在 v1。
+**未覆盖：** `request_headers` 的逗号列表语义不在 v1；D50 的 XFP/URL.Scheme/端口行为变更待后续实现里程碑。
+
+**D50 影响（Accepted，待实现）：** XFP 不再参与身份/准入；`TestBaseKeyNormalization` 的 XFP 优先级用例、`TestParseRequestTargetErrors` 的 XFP 用例、`TestEvaluateRequestAdmissionBypasses/invalid forwarded proto` 将在实现 D50 时更新；新测试矩阵见 §3.19。
 
 ### 3.14 T2b Vary 运行时身份（已实现，仍无查找/存储）
 
@@ -231,7 +233,7 @@ type failFS struct {
 | `TestVariantKeyForCanonicalAEMatchesHeaderParser` | T2 AE 结果复用 | 与 `variantKeyFor` 一致；空 AE 零 key |
 | `TestEngineVariantRuntimeDoesNotMutateResponse` | Engine 接线 | origin 只调用一次；响应原样返回；Body 未消费 |
 
-**未覆盖：** 候选索引/查找、响应准入、存储、HIT/MISS；PD-01 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open。
+**未覆盖：** 候选索引/查找、响应准入、存储、HIT/MISS；PD-01 仍 `proposed`，PD-15 已由 D50 解决（实现待后续里程碑），F-103 仍 Open。
 
 ### 3.15 T3a 响应准入纯函数（已实现，无存储/HIT）
 
@@ -252,7 +254,7 @@ type failFS struct {
 | `TestEvaluateResponseAdmissionDoesNotMutateOrConsume` | 请求/响应字段与 Body | Header/Status/Body/ContentLength/Trailer/TransferEncoding/ProtoMajor 与请求 Header/Method 不变；Body 未读未关 |
 | `TestParseCacheControlPolicy` | 指令集合、quoted-string、delta-seconds 边界、冲突、未知 | 与 T3a 语义一致；非法输入返回错误 |
 
-**未覆盖：** Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储、HIT/MISS、304；PD-01/PD-02/PD-12 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
+**未覆盖：** Freshness/Age/Date/Expires（T3b）、响应头过滤与快照（T3c）、Engine 接线（T3d）、存储、HIT/MISS、304；PD-01/PD-02/PD-12 仍 `proposed`，PD-15 已由 D50 解决（实现待后续里程碑），F-103 仍 Open。
 
 ### 3.16 T3b Freshness Lifetime 与 Current Age（已实现，无存储/HIT）
 
@@ -273,7 +275,7 @@ type failFS struct {
 | `TestEvaluateFreshnessInvalidInput` | nil 响应、零时间、时间倒序 | invalid_input / time_anomaly |
 | `TestEvaluateFreshnessDoesNotMutateOrConsume` | admission/响应/Header/Body | 字段不变；Body 未读未关 |
 
-**未覆盖：** 响应头过滤与快照（T3c，见 §3.17）、Engine 接线（T3d）、存储、HIT/MISS、304、Age/Date 头写出；PD-01/PD-02/PD-12/PD-17 仍 `proposed`，PD-15 仍 `pending-evidence`，F-103 仍 Open；XFP 信任边界未解决。
+**未覆盖：** 响应头过滤与快照（T3c，见 §3.17）、Engine 接线（T3d）、存储、HIT/MISS、304、Age/Date 头写出；PD-01/PD-02/PD-12/PD-17 仍 `proposed`，PD-15 已由 D50 解决（实现待后续里程碑），F-103 仍 Open。
 
 ### 3.17 T3c 响应头过滤与可缓存快照（已实现，无存储/HIT）
 
@@ -293,7 +295,7 @@ type failFS struct {
 | `TestBuildResponseSnapshotDoesNotMutateOrConsume` | 源 Header/状态/CL/Trailer/Body、admission/freshness、快照独立性 | 不修改/不消费；深拷贝隔离 |
 | `TestResponseSnapshotZeroValueFailsClosed` | 零值快照 | 非 ready，state=undecidable |
 
-**未覆盖：** Engine 接线（T3d）、存储、HIT/MISS、304；qualified `no-cache` 字段级剥离；PD-02 CE、PD-17 Date、XFP 信任边界。
+**未覆盖：** Engine 接线（T3d）、存储、HIT/MISS、304；qualified `no-cache` 字段级剥离；PD-02 CE、PD-17 Date；PD-15 已由 D50 解决（实现待后续里程碑）。
 
 ### 3.18 T3d Engine 响应管线接线（已实现，纯 passthrough）
 
@@ -321,7 +323,24 @@ type failFS struct {
 | `TestEngineT3dConcurrentPassthrough` | 50 并发 | origin 计数正确；无共享可变状态；`-race` 通过 |
 | `TestEngineT3dPassthroughEquivalence` | 普通 200、可过滤 hop-by-hop、`Uncompressed`+`Close`、204、Set-Cookie、CE、Trailer、`Vary: *`、origin error、resp+err、nil/nil、bypass | 响应指针与逐字段不变；error 不变；Body 未被读/关且读回内容正确 |
 
-**未覆盖：** T4 存储与索引、T5 MISS 写入、T6 HIT/singleflight、T7 再验证；HIT 仍关闭；PD-15 XFP 信任边界未解决。
+**未覆盖：** T4 存储与索引、T5 MISS 写入、T6 HIT/singleflight、T7 再验证；HIT 仍关闭；PD-15 已由 D50 解决（实现待后续里程碑）。
+
+### 3.19 D50 固定 scheme 身份（已 Accepted，待实现）
+
+D50 于 2026-12-11 Accepted，取代 D16。以下测试**尚未实现**，不计为通过；实现时按 TDD 先写失败测试。
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| XFP 等价性 | XFP 缺失/单值 `http`/`https`/重复行/多值/空/`ftp`/大小写/OWS | 全部不再旁路；得到相同 `baseKey` |
+| `URL.Scheme` 有效性 | 空、`http`、`https`、`HTTP`/`HttpS` | 空与其他值允许；相同 `baseKey` |
+| `URL.Scheme` 异常 | 前后空白、`http:`、`http x`、`ftp`、`ws`、`wss` | `errKeyInvalidScheme` 旁路；不做空白裁剪 |
+| 异常 URL 结构 | opaque URL、userinfo、缺失 host、非 `/` 开头 path | 现有对应错误旁路 |
+| QUIC 形态 | 空 `URL.Scheme` + 相对 path + Host header | eligible；与其他 scheme 相同 `baseKey` |
+| 端口归一化 | 无端口 vs `:443`；`:80`/`:8080` vs 无端口 | `:443` 同键；`:80`/`:8080` 独立；使用 `keyDefaultPort=443` |
+| 规则匹配 | `host:443`、`host:80`、无端口 `host` | `:443` 匹配无端口；`:80` 只匹配显式 `:80`；无端口规则匹配任意端口 |
+| `keySchemeToken` 独立性 | 纯函数 `normalizePort(port, hasPort, defaultPort)` | 不同 `defaultPort` 改变结果；token 不参与端口逻辑 |
+| Header 不变性 | 请求带 XFP 单值/重复/非法/空 | origin 收到同一 `req`；Header 深拷贝一致；无新增/删除键 |
+| 版本 | `baseKeyVersion` | 使用 `v2`；v1 输入不同；不读取 v1 对象 |
 
 ## 4. 集成测试场景
 
