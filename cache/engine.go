@@ -2,6 +2,7 @@ package cache
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -18,6 +19,10 @@ type Engine struct {
 	log     zerolog.Logger
 	sampler *sampler
 	matcher *compiledMatcher
+
+	// Internal seams; not public configuration. Tests may replace them.
+	now      clockFunc
+	pipeline pipelineFunc
 }
 
 // New validates the config and creates an engine. Callers should treat an
@@ -31,12 +36,35 @@ func New(cfg Config, log zerolog.Logger) (*Engine, error) {
 		return nil, &ConfigError{Err: err}
 	}
 	e := &Engine{
-		cfg:     cfg,
-		log:     log.With().Str("component", "cache").Logger(),
-		matcher: matcher,
+		cfg:      cfg,
+		log:      log.With().Str("component", "cache").Logger(),
+		matcher:  matcher,
+		now:      time.Now,
+		pipeline: evaluateResponsePipeline,
 	}
 	e.attachSampler(newSamplerFromEnv(e.log))
 	return e, nil
+}
+
+func (e *Engine) nowTime() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+func (e *Engine) evaluatePipeline(
+	req *http.Request,
+	decision requestDecision,
+	resp *http.Response,
+	in freshnessInput,
+	admissionCfg responseAdmissionConfig,
+	freshnessCfg freshnessConfig,
+) responsePipeline {
+	if e.pipeline != nil {
+		return e.pipeline(req, decision, resp, in, admissionCfg, freshnessCfg)
+	}
+	return evaluateResponsePipeline(req, decision, resp, in, admissionCfg, freshnessCfg)
 }
 
 // attachSampler starts temporary sampling only while caching is disabled.
@@ -106,13 +134,28 @@ func (e *Engine) roundTrip(req *http.Request, origin Origin) (*http.Response, er
 		variantReq.Header = req.Header.Clone()
 	}
 
+	var requestTime time.Time
+	if variantReq != nil {
+		requestTime = e.nowTime()
+	}
 	resp, err := origin.RoundTrip(req)
 	if err == nil && resp != nil && variantReq != nil {
-		// T2b computes the response-variant identity for eligible requests.
-		// The result is intentionally not consumed or logged yet: T3b/T4 will
-		// connect it to storage/lookup. This call must never alter the response
-		// or consume its Body.
-		_ = safeEvaluateResponseVariant(variantReq, decision, resp)
+		// T3d computes the full candidate pipeline for eligible requests. The
+		// result is intentionally discarded: there is still no store or HIT.
+		// The pipeline only reads headers/framing metadata and must never alter
+		// the response or consume its Body.
+		responseTime := e.nowTime()
+		now := e.nowTime()
+		_ = safeResponsePipeline(func() responsePipeline {
+			return e.evaluatePipeline(
+				variantReq,
+				decision,
+				resp,
+				freshnessInput{RequestTime: requestTime, ResponseTime: responseTime, Now: now},
+				responseAdmissionConfig{MaxObjectSize: e.cfg.MaxObjectSize},
+				freshnessConfigFor(decision, e.cfg.Defaults),
+			)
+		})
 	}
 	return resp, err
 }

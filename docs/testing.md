@@ -295,6 +295,34 @@ type failFS struct {
 
 **未覆盖：** Engine 接线（T3d）、存储、HIT/MISS、304；qualified `no-cache` 字段级剥离；PD-02 CE、PD-17 Date、XFP 信任边界。
 
+### 3.18 T3d Engine 响应管线接线（已实现，纯 passthrough）
+
+以下用例在 `cache/pipeline_test.go`、`cache/pipeline_engine_test.go`、`cache/pipeline_passthrough_test.go` 中执行；只证明管线串联、时间采样与 passthrough 等价性，不证明存储、HIT 或再验证。
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| `TestEvaluateResponsePipelineComposition` | 200 + Date + max-age + Vary + CL | variant 计算、admission candidate、fresh、snapshot ready、`cacheCandidate=true`；Body 不读不关；Header 不变 |
+| `TestEvaluateResponsePipelineRejections` | Set-Cookie、CE、`Vary: *`、Trailer 声明 | admission 三态正确；`cacheCandidate=false`；不产生 ready 快照 |
+| `TestEvaluateResponsePipelineCandidateSemantics` | `max-age=0`、`no-cache`+max-age、`must-revalidate`+max-age=0 | 候选成立；stale/staleAllowed/revalidate 与 T3b 一致 |
+| `TestEvaluateResponsePipelineInvalidInput` | nil 请求、nil 响应、非 eligible | 零值结果；不计算 variant；无候选 |
+| `TestEvaluateResponsePipelineZeroTimes` | 零值时间 | freshness `undecidable`、无候选；variant/admission 仍计算 |
+| `TestSafeResponsePipelineRecovers` | 闭包 panic / 正常闭包 | panic → `internalError` 且无候选；正常结果原样返回 |
+| `TestFreshnessConfigFor` | 规则 TTL / defaults / nil 规则 | RuleTTL 与 `IgnoreOriginNoCache` 解析正确 |
+| `TestEngineT3dTimeSampling` | eligible 200 成功 | 依次采样 3 次；origin 进入时已采样 1 次；`freshnessInput` 精确匹配；Body 未消费 |
+| `TestEngineT3dOriginErrorSkipsPipeline` | origin 返回 error | 只采样 RequestTime；管线不调用；返回原 error |
+| `TestEngineT3dIneligibleSkipsClockAndPipeline` | Authorization/bypass | 不采样时间；管线不调用；响应原样 |
+| `TestEngineT3dPipelinePanicIsFailOpen` | 管线 panic | 返回原响应；不向外 panic；Body 未消费 |
+| `TestEngineT3dResponseAndErrorPassThrough` | `resp+err` 同时非 nil | 两者原样返回；管线不调用；只采样 RequestTime |
+| `TestEngineT3dUsesIngressSnapshot` | origin 原地改写 Method/Host/Header | 管线看到原始 ingress，不见 origin 改写 |
+| `TestEngineT3dNilResponseSkipsPipeline` | nil response + nil error | 返回 nil,nil；采样 1 次；管线不调用 |
+| `TestEngineT3dNoDiskWrites` | enabled + DiskPath | 请求后目录仍不存在（无写入） |
+| `TestEngineT3dNoHIT` | 连续两次相同请求 | origin 调用两次（无 HIT） |
+| `TestEngineT3dNoResponseLogs` | enabled eligible | 仅一条既有 `cache_request`；无 response/snapshot/freshness/admission 事件 |
+| `TestEngineT3dConcurrentPassthrough` | 50 并发 | origin 计数正确；无共享可变状态；`-race` 通过 |
+| `TestEngineT3dPassthroughEquivalence` | 普通 200、可过滤 hop-by-hop、`Uncompressed`+`Close`、204、Set-Cookie、CE、Trailer、`Vary: *`、origin error、resp+err、nil/nil、bypass | 响应指针与逐字段不变；error 不变；Body 未被读/关且读回内容正确 |
+
+**未覆盖：** T4 存储与索引、T5 MISS 写入、T6 HIT/singleflight、T7 再验证；HIT 仍关闭；PD-15 XFP 信任边界未解决。
+
 ## 4. 集成测试场景
 
 可编程源站至少模拟：核心缓存/条件验证场景按当前版本验收；无 Validator 的同长度变化主动探测仅在 PROBE 获批纳入版本后执行。

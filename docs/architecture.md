@@ -129,6 +129,18 @@ func (p *Proxy) roundTrip(origin ingress.HTTPOriginProxy, req *http.Request) (*h
 - 不改变 `ingress` 的 URL 改写逻辑；
 - 关闭缓存就是一次 nil 判断，行为完全不变。
 
+enabled 时 `Engine.RoundTrip` 的内部顺序（T3d）：
+
+1. sampler 只在 cache disabled 时挂载并由外层 `RoundTrip` 包裹；
+2. `evaluateRequest`（T2）得到 eligible 决定，并记录既有 `cache_request` 日志；
+3. 为 eligible 请求复制 ingress `*http.Request`（含 Header clone），因为 origin 会原地改写 URL/Host；
+4. 紧邻 origin 调用前采样 `RequestTime`（仅 eligible）；
+5. 调用 `origin.RoundTrip(req)`；
+6. 若 `err == nil && resp != nil`，在 origin 返回后采样 `ResponseTime`、进入 freshness 前采样 `Now`，运行 T2b → T3a → T3b → T3c 管线；
+7. 无论管线结果如何，原样返回 `resp`/`err`。
+
+时钟与管线是内部 seam（`Engine.now`/`Engine.pipeline`），生产分别为 `time.Now` 与 `evaluateResponsePipeline`，测试可注入；不扩展公开配置。管线 panic 由 `safeResponsePipeline` 转为 `internalError`，Engine 仍返回原响应（fail-open）。管线不读、不关、不替换 Body，不修改响应字段，不落盘、不记新日志。`cacheCandidate()` 只表示存储/再验证候选，不是 HIT 谓词；stale/no-cache 保留 T3b 的验证要求。
+
 ### 3.1 内部接口
 
 ```go
@@ -272,7 +284,7 @@ T3a 以纯函数 `evaluateResponseAdmission` 实现上述判定，输出 `admiss
 - T3a 当前将任何非 nil `resp.Trailer`（含空 map）视为 present；HTTP/2 且 `resp.Trailer == nil` 可成为候选但 `trailerPending=true`；存在 `Trailer` 头即不可存储；HTTP/1.1 chunked 或其他无法确认的协议为 `undecidable`。
 - T3c 按更细的规则复核：只有 `len(resp.Trailer) > 0` 才算实际条目；空 non-nil map 在 HTTP/2 上只表示“待确认”，T5 必须在 Body 读到 EOF 后再次检查 Trailer。候选资格不是最终写入许可。
 - 合法但未知的 Cache-Control directive 忽略；已知 directive 的非法参数、语法错误或重复冲突 delta-seconds 为 `undecidable`；`public`/`s-maxage` 不能覆盖 `no-store`/`private`。
-- T3b/T3c 已实现纯函数；仍不接 Engine、不读写缓存、不开放 HIT。
+- T3b/T3c 已实现纯函数；T3d 已在 `Engine.roundTrip` 串联 T2b → T3a → T3b → T3c 形成候选并丢弃，仍不读写缓存、不开放 HIT。
 
 `response_headers.go` 在存储和回放时剥离固定 hop-by-hop 字段（Connection、Keep-Alive、Proxy-Connection、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization、Proxy-Authentication-Info）及 `Connection`/`Proxy-Connection` 动态声明的字段；这些字段本身不使其他条件合格的响应旁路。若动态点名 `Cache-Control`、`Vary`、`Date`、`Expires`、`ETag`、`Last-Modified`、`Content-Type` 或 `Content-Location`，快照直接 `undecidable`，避免静默改变已做出的准入/新鲜度结论。
 
@@ -334,7 +346,7 @@ T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `Reque
 - `Age`：缺失为 0；列表值取第一个成员；首个成员非法或为负则忽略整个字段（按 0 参与计算，不把 freshness 判为 `undecidable`）；溢出饱和到 `2^31`。
 - `current_age` 以整秒计算并饱和到 `2^31`，避免整数回绕。
 - 复用资格：`no-cache` 只增加 `revalidate`，不变成 no-store；`ignore_origin_no_cache` 只清除该要求；`must-revalidate`/`proxy-revalidate`/`s-maxage` 过期后 `staleAllowed=false`；`immutable` 不延长 lifetime。
-- T3b 只收窄 T3a：`admission.candidate()` 是前提，`usableWithoutValidation` 再次校验；零值 `undecidable` fail-closed；不接入 Engine、不读写缓存、不修改响应头。
+- T3b 只收窄 T3a：`admission.candidate()` 是前提，`usableWithoutValidation` 再次校验；零值 `undecidable` fail-closed；T3b 本身不读写缓存、不修改响应头。T3d 已在 Engine 调用，但只形成候选并丢弃，不开放 HIT。
 
 ## 8. 存储
 
