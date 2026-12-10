@@ -167,6 +167,41 @@ func TestValidateRejectsUnsupportedMethod(t *testing.T) {
 	}
 }
 
+func TestValidateRuleRequestHeaders(t *testing.T) {
+	t.Run("valid", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Enabled = true
+		r := baseRule()
+		r.RequestHeaders = map[string]string{"X-Mode": "edge", "Accept-Language": "en"}
+		cfg.Rules = []Rule{r}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("valid request_headers should validate: %v", err)
+		}
+	})
+
+	t.Run("invalid name", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Enabled = true
+		r := baseRule()
+		r.RequestHeaders = map[string]string{"Bad Header": "x"}
+		cfg.Rules = []Rule{r}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "request_headers") {
+			t.Fatalf("want request_headers error, got %v", err)
+		}
+	})
+
+	t.Run("duplicate case-insensitive name", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Enabled = true
+		r := baseRule()
+		r.RequestHeaders = map[string]string{"X-Mode": "edge", "x-mode": "edge"}
+		cfg.Rules = []Rule{r}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "duplicate request_headers") {
+			t.Fatalf("want duplicate request_headers error, got %v", err)
+		}
+	})
+}
+
 func TestValidateInvalidDurability(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Durability = "sometimes"

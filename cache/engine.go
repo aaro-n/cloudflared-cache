@@ -17,6 +17,7 @@ type Engine struct {
 	cfg     Config
 	log     zerolog.Logger
 	sampler *sampler
+	matcher *compiledMatcher
 }
 
 // New validates the config and creates an engine. Callers should treat an
@@ -25,7 +26,15 @@ func New(cfg Config, log zerolog.Logger) (*Engine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, &ConfigError{Err: err}
 	}
-	e := &Engine{cfg: cfg, log: log.With().Str("component", "cache").Logger()}
+	matcher, err := compileMatcher(cfg.Rules)
+	if err != nil {
+		return nil, &ConfigError{Err: err}
+	}
+	e := &Engine{
+		cfg:     cfg,
+		log:     log.With().Str("component", "cache").Logger(),
+		matcher: matcher,
+	}
 	e.attachSampler(newSamplerFromEnv(e.log))
 	return e, nil
 }
@@ -69,8 +78,22 @@ func (e *Engine) roundTrip(req *http.Request, origin Origin) (*http.Response, er
 	if !e.cfg.Enabled {
 		return origin.RoundTrip(req)
 	}
-	// The skeleton makes no cache decision yet. Log it so an enabled-but-no-op
-	// cache is visible instead of silently pretending to cache.
-	e.logDecision(req, "bypass", "engine_not_implemented")
+	// T2 evaluates request eligibility but still has no store or hit path. Keep
+	// the decision visible so an enabled-but-no-op cache is not mistaken for a
+	// working one.
+	decision := e.evaluateRequest(req)
+	result, reason := "bypass", decision.reason
+	if decision.eligible {
+		reason = reasonNotImplemented
+	}
+	host := decision.target.host
+	if host == "" {
+		host = requestHostForLog(req)
+	}
+	keyHash := ""
+	if decision.keyOK {
+		keyHash = decision.key.logHash()
+	}
+	e.logDecision(host, result, reason, keyHash)
 	return origin.RoundTrip(req)
 }

@@ -191,10 +191,10 @@ baseKey = SHA-256(
 )
 ```
 
-- `host`：`req.Host`，去掉端口；IPv6 用 `net.SplitHostPort`。
-- 默认端口归一化：80/http、443/https；其他端口保留。
-- scheme：`X-Forwarded-Proto` > `req.URL.Scheme` > `https`（限制写入运维文档）。
-- path：`req.URL.EscapedPath()`，空则 `/`；不做 `..` 归并。
+- `host`：`req.Host`，去掉端口；为空时回退 `req.URL.Host`；IPv6 用 `net.SplitHostPort`。DNS 名去掉末尾根点；IP 使用规范字面量，避免尾点/IPv6 展开形式绕过规则或碎片化 key。
+- 默认端口归一化：80/http、443/https；其他端口保留。显式端口先规范化为十进制；非法端口或未加方括号的 IPv6 authority 一律旁路。
+- scheme：`X-Forwarded-Proto` > `req.URL.Scheme` > `https`（限制写入运维文档）。XFP 必须恰好一个 `http`/`https` 值；空值、多值或其他协议一律旁路，不静默回退。
+- path：`req.URL.EscapedPath()`，空则 `/`；不以 `/` 开头的目标或 opaque URL 一律旁路；不做 `..` 归并。
 - query：原样参与，不排序、不删除、不解析。
 - 诊断只保存 `query_hash`，不保存 query 值。
 
@@ -239,11 +239,16 @@ baseKey = SHA-256(
 
 - 缓存总开关开启；
 - 方法 GET/HEAD；
-- 无 Upgrade / Connection: upgrade；
+- URL 不含 userinfo（含凭据的 absolute-form 一律旁路）；
+- EscapedPath 不含 dot-segment 或百分号编码的 `.`/`/`/`\`；不做路径重写，直接旁路；
+- 无 Upgrade / Connection: upgrade（`Connection: keep-alive` 不旁路）；
 - 无 Range / If-Range；
 - 默认无 Authorization / Cookie / Signature；
+- 请求 `Cache-Control` 不含 `no-store`，且字段可安全解析（AR-06）；
+- GET/HEAD 不携带 Body（`ContentLength != 0` 或存在 `TransferEncoding`，AR-15）；
+- `Accept-Encoding` 非缺失/空，且能按 D42 规范化为完整协商指令（多字段、重复/冲突、非法、超 8192 字节均旁路）；
 - 匹配规则且规则 enabled；
-- 请求头大小在限制内。
+- 请求头大小在入口/Transport 限制内；v1 不新增独立数值上限。
 
 ### 6.2 响应
 
@@ -264,6 +269,8 @@ baseKey = SHA-256(
 ### 6.3 静态文件 / 目录语义
 
 - 主匹配维度是 `hosts` + `path_prefixes` / `paths`；未匹配默认 BYPASS。
+- 第一条命中生效；`enabled: false` 的命中规则仍终止扫描并 BYPASS，后续规则不得覆盖显式旁路。
+- `request_headers` 全部条件命中才算匹配；缺失头不命中；多字段值时所有值必须等于期望值；非法头名/仅大小写不同的重复条件启动失败。
 - 可选 `extensions` 只作为附加过滤，不能单独决定缓存，避免 `/account/private.css` 这类缓存欺骗。
 - 只缓存完整、已知长度的响应；SSE、chunked、未知长度、超出 `max_object_size` 一律旁路。
 - Range/206 第一版旁路；v2 从已缓存的完整对象提供 Range。

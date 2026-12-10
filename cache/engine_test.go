@@ -184,6 +184,95 @@ func TestEngineLogFixedFields(t *testing.T) {
 	}
 }
 
+func TestEngineEnabledEligibleStillPassthrough(t *testing.T) {
+	var buf bytes.Buffer
+	log := zerolog.New(&buf).Level(zerolog.DebugLevel)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Rules = []Rule{{
+		Name: "assets", Hosts: []string{"example.com"}, PathPrefixes: []string{"/assets/"},
+		Methods: []string{"GET", "HEAD"}, Enabled: true,
+	}}
+	eng, err := New(cfg, log)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/assets/a.css?x=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	resp.Body.Close()
+	if origin.calls != 1 {
+		t.Fatalf("origin calls=%d want 1", origin.calls)
+	}
+
+	rec := lastLogRecord(t, &buf)
+	if rec["result"] != "bypass" || rec["reason"] != string(reasonNotImplemented) {
+		t.Fatalf("unexpected decision log: %v", rec)
+	}
+	if _, ok := rec["cache_key_hash"]; !ok {
+		t.Fatalf("eligible decision log must include cache_key_hash: %v", rec)
+	}
+	for _, leak := range []string{"assets/a.css", "x=1"} {
+		if strings.Contains(buf.String(), leak) {
+			t.Fatalf("log leaked %q: %s", leak, buf.String())
+		}
+	}
+}
+
+func TestEngineEnabledAdmissionBypassLogsReason(t *testing.T) {
+	var buf bytes.Buffer
+	log := zerolog.New(&buf).Level(zerolog.DebugLevel)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Rules = []Rule{{
+		Name: "all", Hosts: []string{"*"}, PathPrefixes: []string{"/"}, Enabled: true,
+	}}
+	eng, err := New(cfg, log)
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Set("Authorization", "Bearer secret")
+	origin := &fakeOrigin{}
+	resp, err := eng.RoundTrip(req, origin)
+	if err != nil {
+		t.Fatalf("roundtrip: %v", err)
+	}
+	resp.Body.Close()
+
+	rec := lastLogRecord(t, &buf)
+	if rec["reason"] != string(reasonAuthorization) {
+		t.Fatalf("reason=%v want %s", rec["reason"], reasonAuthorization)
+	}
+	if strings.Contains(buf.String(), "secret") {
+		t.Fatalf("log leaked authorization value: %s", buf.String())
+	}
+}
+
+func lastLogRecord(t *testing.T, buf *bytes.Buffer) map[string]any {
+	t.Helper()
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) == 0 || len(lines[0]) == 0 {
+		t.Fatalf("no log records: %s", buf.String())
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(lines[len(lines)-1], &rec); err != nil {
+		t.Fatalf("log line is not JSON: %s", lines[len(lines)-1])
+	}
+	return rec
+}
+
 func TestEngineLogsHashNotPath(t *testing.T) {
 	var buf bytes.Buffer
 	log := zerolog.New(&buf).Level(zerolog.DebugLevel)

@@ -49,6 +49,7 @@
 - v0.10.0 增补：改为“仓库不保留上游代码”的组装模型（D40）：CI 按 tag+commit 拉取上游、复制 `cache/`、应用 `patches/`；发布仍到 GitHub Releases（D41）；D37/D39 标记 Superseded。
 - v0.11.0：配置解析/引擎骨架和 4 个上游接入补丁进入代码树；单文件门禁、组装脚本可用。旧记录中的“T2”指接入集成，不是 `implementation-plan.md` 的 T2（键、规则匹配与请求准入）。缓存数据路径仍未实现。
 - v0.12.0：新增 `ai-development.md` 与仓库级 `AGENTS.md`，把播客方法（TDD、详细日志、多 agent review、plan/goal、DoD）固化。
+- v0.13.0（2026-12-10）：实现计划 T2 的 Base Key、第一条规则匹配与请求安全准入（`key.go`、`matcher.go`、`policy.go`）；enabled 时只记录准入决定并透传，仍无 lookup/store/HIT。
 - v0.13.0：同步当前实现阶段和已确认决策；区分目标测试矩阵与现有可执行用例；补齐组装测试命令、覆盖率范围及文档-only DoD。独立只读 review 未发现 High/Medium；未完成的集成测试与 CI 项明确标为待补。
 - v0.14.0：将播客中的 AI 经验抽象为通用方法与约束，覆盖风险分级、上下文、编码与数据审计反馈循环、遗留系统、人工责任和成本/质量试点；明确通用风险分级不得放宽仓库既有门槛。
 - v0.15.0：加入 `cloudflared-cache-ai-agent-spec-v0.1.0.md` 汇总草案；标明它与现有 Accepted 决策的冲突，避免成为第二套隐式权威规范。

@@ -31,10 +31,10 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 
 | 威胁 | 缓解 |
 | --- | --- |
-| Host 头差异导致同一资源多键或串键 | Host 统一小写、去默认端口；键使用 `req.Host`，不使用可伪造的 `X-Forwarded-Host` |
-| scheme 混淆 | 只用 `X-Forwarded-Proto` > `URL.Scheme` > `https`；不信任其他转发头；文档声明限制 |
+| Host 头差异导致同一资源多键或串键 | Host 统一小写、去默认端口、去 DNS 尾点、IP 规范字面量；键使用 `req.Host`，不使用可伪造的 `X-Forwarded-Host` |
+| scheme 混淆 | 只用 `X-Forwarded-Proto` > `URL.Scheme` > `https`；XFP 要求恰好一个 `http`/`https` 值，空值/多值/其他协议一律旁路；不信任其他转发头；文档声明限制 |
 | query 被忽略导致私有参数串用 | query 原样参与键，不排序、不删除、不解析 |
-| 路径规范化差异（`..`、编码、大小写） | 使用 `EscapedPath`，不做危险归并；不基于文件扩展名决定缓存 |
+| 路径规范化差异（`..`、编码、大小写） | 使用 `EscapedPath`，不做危险归并；含 dot-segment 或 `%2e`/`%2f`/`%5c` 的路径一律旁路；不基于文件扩展名决定缓存 |
 | 攻击者构造 `/account/private.css` 让缓存误判静态资源 | 规则按显式路径前缀/精确路径，不使用扩展名白名单作为唯一依据 |
 | Vary 缺失导致内容协商串用 | 尊重 Vary；`Vary: *` 不缓存；隐式加入 `Accept-Encoding`；变体头上限 |
 
@@ -44,6 +44,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | --- | --- |
 | Range/206 被错误当作完整对象 | 第一版 Range/If-Range/206 一律旁路 |
 | 请求走私 / 逐跳头重放 | 存储/重放时剥离 Connection、Keep-Alive、Transfer-Encoding、TE、Trailer、Upgrade、Proxy-Authenticate、Proxy-Authorization 等固定 hop-by-hop 字段，并剥离所有由 `Connection` 动态点名的字段 |
+| 请求 `no-store` 或带 Body 的 GET/HEAD 被缓存 | 请求 `Cache-Control: no-store`（含无法安全解析）一律旁路；`ContentLength != 0` 或存在 `TransferEncoding` 的 GET/HEAD 一律旁路 |
 | 未知长度/流式响应被无限缓冲 | 只缓存 `ContentLength >= 0` 且不超过 max_object_size 的响应；SSE/流式旁路 |
 | 101 Switching Protocols 被缓存 | Upgrade/101 一律旁路 |
 | Trailer 丢失或误用 | 有 Trailer 的响应不缓存 |

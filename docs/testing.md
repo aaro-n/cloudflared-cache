@@ -191,6 +191,29 @@ type failFS struct {
 | D43-MERGE-003 | 低优先级含有被高优先级覆盖的非法值 | 定义各来源解析、合并后校验顺序；最终仍保留 CFG-005 字段级错误和 fail-fast | 等 D43 确认；不得静默吞掉配置错误 |
 | D43-ENGINE-001 | 多来源合并完成后调用真实启动链路 | Engine 收到的 Config 与获批 merge 结果逐字段一致 | 等 D43 确认后编写最终期望 |
 
+### 3.13 T2 键与请求准入（已实现，仍无读写）
+
+以下测试已在 `cache/key_test.go`、`cache/matcher_test.go`、`cache/policy_test.go`、`cache/engine_test.go` 中执行；它们只证明“什么可以进入后续 lookup”，不证明 HIT/MISS 或存储正确。
+
+| 用例 | 覆盖 | 断言 |
+| --- | --- | --- |
+| `TestBaseKeyNormalization` | Host 大小写、默认/非默认端口、DNS 尾点、IP 规范形式、query 顺序、fragment、空路径、EscapedPath、IPv6、HTTP/2 server-form、XFP 优先级、`X-Forwarded-Host` 忽略 | 规范化等价与差异符合 §4.1 |
+| `TestBaseKeyUsesURLHostFallback` / `TestParseRequestTargetErrors` | `req.Host` 为空回退 URL host；非法 host/port/scheme/XFP/path；URL userinfo | 错误目标一律 BYPASS |
+| `TestRequestHostForLogValidates` | bypass 日志 host 校验 | 非法/超长 Host 不被原样记录 |
+| `TestBaseKeyQueryHash` | `query_hash` 口径 | 等于原始 query 的 SHA-256 |
+| `TestRuleFirstMatchWins` / `TestDisabledRuleStillMatches` | 第一条匹配；禁用规则终止扫描 | 后续规则不得覆盖显式旁路 |
+| `TestRuleHostMatching` / `TestPathPrefixBoundary` / `TestRuleExactPath` / `TestRuleExtensionsAreAdditionalFilter` / `TestRuleMethods` | host/port、路径边界、精确路径、扩展名附加过滤、方法 | `/media` 不匹配 `/mediator`；扩展名不能单独命中 |
+| `TestRuleRequestHeaders` / `TestRuleRequestHeaderMultiValue` / `TestRuleRequestHeaderEmptyValue` | 请求头缺失/相等/不等/多条件/多值/空值 | 所有值必须匹配；缺失与空值不同 |
+| `TestRequestHeadersJSONYAMLParity` | JSON/YAML `request_headers` | 解析结果一致 |
+| `TestCompileMatcherRejectsInvalidHeaderCondition` / `TestValidateRuleRequestHeaders` | 非法头名、大小写重复 | 启动失败（CFG-005） |
+| `TestEvaluateRequestAdmissionBypasses` / `TestEvaluateRequestConnectionKeepAliveIsAllowed` | 方法、Upgrade、Range、身份头、请求 no-store、非法 Cache-Control、GET/HEAD Body、URL userinfo、dot-segment/编码分隔符 | 逐项 BYPASS；keep-alive 不旁路 |
+| `TestEvaluateRequestEncodedSpaceAllowed` | 普通 `%20` 文件名 | 仍可 eligible |
+| `TestEvaluateRequestAcceptEncodingAdmission` | AE 缺失/空/多字段/非法/重复/超预算；正常值与 q 值 | 逐项 BYPASS；规范化结果保留给变体 Key |
+| `TestEvaluateRequestRuleSelection` / `TestEvaluateRequestQueryAffectsKey` / `TestBypassDecisionHasNoUsableCacheKey` | 未匹配、扩展名不匹配、host 不匹配、query 影响 key；bypass 不暴露可用 key | reason、key 与 eligible 边界符合预期 |
+| `TestEngineEnabledEligibleStillPassthrough` / `TestEngineEnabledAdmissionBypassLogsReason` | enabled 引擎的 T2 行为 | 仍只调用 origin 一次；日志 reason 正确且无敏感值 |
+
+**未覆盖：** `X-Forwarded-Proto` 的真实 Edge 信任边界仍需按 architecture-review U7/AR-14 验证；`request_headers` 的逗号列表语义不在 v1。
+
 ## 4. 集成测试场景
 
 可编程源站至少模拟：核心缓存/条件验证场景按当前版本验收；无 Validator 的同长度变化主动探测仅在 PROBE 获批纳入版本后执行。

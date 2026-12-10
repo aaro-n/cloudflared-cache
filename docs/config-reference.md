@@ -195,12 +195,12 @@ cache:
 
 ### 4.1 规则匹配
 
-- `hosts`：大小写不敏感；支持 ASCII DNS 名称、IPv4、带方括号的 IPv6，可带 1–65535 端口；单独的 `*` 匹配所有 host。国际化域名需先转成 punycode；不支持 `*.example.com` 等模式通配符。
-- `path_prefixes`：按路径边界匹配。`/media` 匹配 `/media` 和 `/media/...`，不匹配 `/mediator`。
-- `paths`：精确路径。
+- `hosts`：大小写不敏感；支持 ASCII DNS 名称、IPv4、带方括号的 IPv6，可带 1–65535 端口；单独的 `*` 匹配所有 host。国际化域名需先转成 punycode；不支持 `*.example.com` 等模式通配符。DNS 尾点会被忽略，IP 使用规范字面量比较；规则带端口时与请求有效端口（显式端口或 scheme 默认端口）比较，不带端口时只比较 host。
+- `path_prefixes`：按路径边界匹配。`/media` 匹配 `/media` 和 `/media/...`，不匹配 `/mediator`；以 `/` 结尾的前缀只匹配该目录前缀（`/assets/` 不匹配 `/assets`）。匹配使用 `EscapedPath`。
+- `paths`：精确路径（`EscapedPath`）。
 - `extensions`：可选附加过滤（例如 `[".css", ".js", ".webp"]`）；只有同时命中 host/路径规则才生效，不能单独构成缓存规则。
 - `methods`：默认 `GET`、`HEAD`。
-- `request_headers`：全部匹配才算命中；值做大小写不敏感的精确比较。YAML 与 JSON 规则模式均支持该字段，解析结果一致（D44 Accepted）。
+- `request_headers`：全部条件必须命中；缺失头不命中；头名大小写不敏感，值按 OWS 裁剪后做大小写不敏感的精确比较；同一头有多个字段值时，所有值都必须等于期望值，否则不命中（逗号列表不会自动拆分）。非法头名或仅大小写不同的重复条件启动失败（CFG-005）。`Host` 请使用 `hosts` 表达，`request_headers` 只检查 `req.Header`。YAML 与 JSON 规则模式均支持该字段，解析结果一致（D44 Accepted）。
 - 响应头规则匹配条件不属于 v1（D44）；响应侧安全检查由统一响应准入独立执行，不因收窄减少。
 - 规则按数组顺序匹配，第一条命中生效。
 - 未匹配任何规则 → BYPASS。

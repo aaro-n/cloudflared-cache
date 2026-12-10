@@ -296,6 +296,19 @@ func (c Config) Validate() error {
 				add("CFG-005", "rule %q method %q not allowed (GET|HEAD)", label, m)
 			}
 		}
+		headerNames := make(map[string]bool, len(r.RequestHeaders))
+		for name := range r.RequestHeaders {
+			if !validHeaderFieldName(name) {
+				add("CFG-005", "rule %q has invalid request_headers name %q", label, name)
+				continue
+			}
+			lower := strings.ToLower(name)
+			if headerNames[lower] {
+				add("CFG-005", "rule %q has duplicate request_headers condition %q (names are case-insensitive)", label, name)
+				continue
+			}
+			headerNames[lower] = true
+		}
 		if r.TTL != nil && *r.TTL < 0 {
 			add("CFG-005", "rule %q ttl must be >= 0", label)
 		}

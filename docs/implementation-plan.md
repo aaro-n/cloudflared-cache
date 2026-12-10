@@ -205,17 +205,17 @@ baseKey = SHA-256(
 
 规则：
 
-- `host` 取 `req.Host`（去掉端口），统一小写；IPv6 用 `net.SplitHostPort` 正确处理。
-- 端口：空、`80`（http）、`443`（https）视为默认并归一化；其他端口保留。
+- `host` 取 `req.Host`（去掉端口），统一小写；`req.Host` 为空（常见于客户端形态 / absolute-form URL）时回退 `req.URL.Host`；IPv6 用 `net.SplitHostPort` 正确处理。DNS 名去掉末尾根点；IP 字面量使用 `net.ParseIP(...).String()` 的规范形式，避免尾点或 IPv6 展开形式绕过规则或碎片化 key。
+- 端口：空、`80`（http）、`443`（https）视为默认并归一化；其他端口保留。显式端口先按十进制规范化（例如 `080` → `80`）；非法端口、空端口、未加方括号的 IPv6 authority 一律 BYPASS。
 - `effectiveScheme`：
-  - 优先 `X-Forwarded-Proto`（若 Edge 提供）；
+  - 优先 `X-Forwarded-Proto`；该头必须恰好一个值且为 `http`/`https`（大小写不敏感），空值、多值、其他协议一律 BYPASS，不静默回退；
   - 否则 `req.URL.Scheme`；
   - 否则固定 `"https"`。
-  - 该限制必须写入运维文档（HTTP/2 入口通常看不到 scheme）。
-- `escapedPath` 取 `req.URL.EscapedPath()`；为空时用 `/`。
+  - 该限制必须写入运维文档（HTTP/2 入口通常看不到 scheme）；`X-Forwarded-Proto` 的信任边界仍需真实 Edge 行为验证（见 security.md / architecture-review U7）。
+- `escapedPath` 取 `req.URL.EscapedPath()`；为空时用 `/`；不以 `/` 开头的目标（如 `OPTIONS *`）或 opaque URL 一律 BYPASS。
 - `rawQuery` 保持原样，不排序、不删除、不解析。
 - Fragment 不参与（本来也不会出现在 HTTP 请求中）。
-- 诊断信息中保存 `host`、`path`、`query_hash`，**不保存原始 query 值**。
+- 诊断信息中保存 `host`、`path`、`query_hash`，**不保存原始 query 值**。日志中的 `cache_key_hash` 使用规范化 base key，而不是 method|host|path 诊断式哈希。
 
 ### 4.2 隐式变体
 
@@ -266,12 +266,26 @@ variantHash = SHA-256(
 
 1. `cache.enabled`。
 2. 方法为 `GET` 或 `HEAD`。
-3. 没有 `Upgrade`/`Connection: upgrade`。
-4. 没有 `Range`、`If-Range`。
-5. 默认没有 `Authorization`。
-6. 默认没有 `Cookie`（`allow_cookie_public` 规则的例外见 D12）。
-7. 匹配到缓存规则（第一条命中生效），且规则 `enabled`。
-8. 请求大小/头大小在限制内。
+3. URL 不含 userinfo（`req.URL.User == nil`）；含凭据的 absolute-form 一律 BYPASS。
+4. EscapedPath 不含 dot-segment（`.`/`..`）或百分号编码的 `.`/`/`/`\`（`%2e`/`%2f`/`%5c`）；这些形状可能被源站按不同规则归一化，一律 BYPASS 而不重写路径。
+5. 没有 `Upgrade`/`Connection: upgrade`（`Connection: keep-alive` 不旁路）。
+6. 没有 `Range`、`If-Range`。
+7. 默认没有 `Authorization`。
+8. 默认没有 `Cookie`（`allow_cookie_public` 规则的例外见 D12；v1 未实现，身份头始终旁路）。
+9. 默认没有 `Signature` 请求头。
+10. 请求 `Cache-Control` 不含 `no-store`；字段语法无法安全解析时也 BYPASS（AR-06）。
+11. GET/HEAD 不携带 Body：`ContentLength != 0`（含 `-1` 未知长度）或存在 `TransferEncoding` 即 BYPASS（AR-15）。不得通过读取 `req.Body` 判断，HTTP/2 服务端始终安装非 `NoBody` 的 body wrapper。
+12. `Accept-Encoding` 按 D42：缺失或空值 BYPASS；必须恰好一个字段值且能由 P3 解析器规范化；多值、重复/冲突 token、非法语法或超出 8192 字节预算一律 BYPASS。解析结果保留给 T2b/T3 的变体 Key。
+13. 匹配到缓存规则（第一条命中生效），且规则 `enabled`。
+14. 请求大小/头大小在入口/Transport 限制内；v1 不新增独立数值上限（尚未有获批的配置字段）。
+
+规则匹配语义（T2 实现，D44）：
+
+- Host：大小写不敏感；规则带端口时与请求的有效端口（显式端口，或 scheme 默认端口）比较；规则不带端口时只比较 host。
+- 路径：使用 `EscapedPath`；`path_prefixes` 按边界匹配（`/media` 不匹配 `/mediator`），`paths` 精确匹配。
+- `extensions` 只能作为附加过滤；规则没有路径条件时永远不匹配（配置层也拒绝该形状）。
+- `request_headers`：所有条件必须命中；缺失头不命中；值按 OWS 裁剪后做大小写不敏感精确比较；同一头有多个字段值时，所有值都必须等于期望值，否则不命中。非法头名或大小写不敏感的重复条件在启动时失败（CFG-005）。
+- 被禁用（`enabled: false`）的第一条匹配规则仍然终止扫描并 BYPASS，防止后续规则静默覆盖显式旁路。
 
 ### 5.2 响应
 
@@ -567,7 +581,7 @@ cache_write_errors_total
 
 每个任务都要求：先写失败测试，再实现；完成后运行 `go test`、`go test -race`（相关包）、`go vet`。
 
-> 当前状态快照：配置解析/引擎骨架部分落地；D43 配置层机制（`ConfigLayer`/`Optional`/严格 YAML 层解析/反射合并与同步测试）已实现但未接线（env/CLI/主配置来源仍走旧解析路径）；`Engine.RoundTrip` 尚未实现缓存行为。按本计划编号，T2（键、规则匹配、请求准入）及其后任务未完成。`cache/README.md` 曾把“4 个上游接入补丁”称为 T2；这是旧称，不代表本计划的 T2 已完成。
+> 当前状态快照：配置解析/引擎骨架部分落地；D43 配置层机制（`ConfigLayer`/`Optional`/严格 YAML 层解析/反射合并与同步测试）已实现但未接线（env/CLI/主配置来源仍走旧解析路径）。T2（Base Key、规则匹配、请求准入）已实现：`Engine.RoundTrip` 在 enabled 时计算并记录准入决定，但没有任何 lookup/store/HIT，仍原样透传 origin。按本计划编号，T3 及其后任务未完成。`cache/README.md` 曾把“4 个上游接入补丁”称为 T2；这是旧称，不代表本计划的 T2。
 
 ### T1：配置 + 引擎骨架 + 总开关
 
@@ -576,11 +590,13 @@ cache_write_errors_total
 - 测试：关闭状态与原始 RoundTripper 的请求/响应/错误逐字段一致；非法配置启动失败；缓存目录不可写时降级；规则来源冲突失败；JSON/YAML 文件单独触发加载、文件变更重启生效、10+ 站点配置；内联/文件/规则大小边界失败。D43 已 Accepted：按 ConfigLayer 实现并测试字段级覆盖、规则列表整体替换、显式空列表、CLI 显式 flag、null/重复键/大小写拒绝与最终传给 Engine 的 `Config`。当前实现只有配置解析、禁用透传和引擎骨架；存储初始化失败降级尚未实现。
 - 验收：LIFE-001、LIFE-002、CFG-001～008。CFG-009 仍为可选 Proposed，不计入 T1。
 
-### T2：键 + 规则 + 请求准入（未实现）
+### T2：键 + 规则 + 请求准入（已实现，仍无读写）
 
-- 文件：`cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`rules.go` 保持配置解析职责，避免混入运行时匹配。规则匹配只使用请求阶段属性（D44 Accepted）：响应头规则条件不在 v1，响应侧检查归 T3 的响应准入。
-- 测试：HTTP/2 与 QUIC 两种请求形态；Host 大小写/端口/IPv6；query 顺序；Range/Upgrade/Authorization/Cookie；规则首条命中；路径边界 `/media` vs `/mediator`；请求头条件缺失/相等/不等/多条件/头名大小写/重复多值；YAML 与 JSON `request_headers` 解析一致。
+- 文件：`cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`rules.go` 保持配置解析职责，未混入运行时匹配。规则匹配只使用请求阶段属性（D44 Accepted）：响应头规则条件不在 v1，响应侧检查归 T3 的响应准入。
+- 内容：Base Key 规范化（host/port/scheme/escaped path/raw query）、第一条匹配、请求安全准入、启动期 `request_headers` 校验。`Engine.RoundTrip` 在 enabled 时计算准入决定并记录 reason，但仍透传 origin；没有 lookup/store/HIT。
+- 测试：HTTP/2 server-form 与 QUIC absolute-form；Host 大小写/默认与非默认端口/IPv6/DNS 尾点/IP 规范形式；`req.Host` 为空时回退 `req.URL.Host`；query 顺序；fragment；EscapedPath；URL userinfo；dot-segment/编码分隔符；XFP 单值/多值/非法；Accept-Encoding 缺失/空值/多字段/非法/超预算/规范化结果；Range/Upgrade/Authorization/Cookie/Signature；请求 `no-store`/非法 `Cache-Control`；GET/HEAD 带 Body；规则首条命中；禁用首条规则终止扫描；路径边界 `/media` vs `/mediator`；请求头缺失/相等/不等/多条件/头名大小写/重复多值；YAML 与 JSON `request_headers` 解析一致。
 - 验收：CACHE-001/002、RULE-001/002/003、HTTP-001/002。
+- 未完成：T2 不产生 HIT，不写盘；`request_headers` 的多值语义采用保守的“所有字段值必须相等”，未来如需逗号列表语义应另立决策；JSON 重复键仍由 `encoding/json` last-wins 处理，属于 T1b/D43 严格化范围；`X-Forwarded-Proto` 的真实 Edge 信任边界仍待 U7/AR-14 验证。
 
 ### T3：响应准入、响应头、Vary 与新鲜度
 
@@ -965,13 +981,13 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 
 | 项目 | 当前状态 | 证据与影响 |
 | --- | --- | --- |
-| 上游基线 / Go | 已准备 | `upstream.lock` 固定 cloudflared `2026.3.0` / commit `d2a87e9b93456ad7f82417400f4209d513668487` / Go `1.24.0`；本次环境为 Go `1.24.4 linux/amd64`。 |
-| 本地组装与补丁 | 已准备 | `./scripts/verify.sh 2026.3.0` 成功组装并应用 0001、0003、0004、0005；补丁边界检查通过。`.build/` 是临时产物，任何 `cache/` 改动后都要重新组装。 |
-| 当前验证基线 | 已准备 | 本次 `verify.sh` 的文件规模、`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建均通过。上游已知 ICMPv6 用例按仓库规则跳过；这不是缓存测试通过的替代条件。 |
-| 配置 / 引擎 | 部分准备 | 环境变量、JSON/YAML 解析、校验和 `Engine` 骨架存在；配置门控有单元测试。`Engine.RoundTrip` 在开启时仍记录 `engine_not_implemented` 并透传，当前没有缓存读写功能。 |
-| 缓存运行时 | 未准备完成 | 当前没有独立运行时的 `key`、请求/响应 `policy`、freshness、`Store`/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics 实现。完成 T1 配置后，先过 D42 设计门，再进入 T2/T3，不把配置骨架误称为缓存 MVP。 |
+| 上游基线 / Go | 已准备 | `upstream.lock` 固定 cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机 `go` 为 1.24.4，已验证模块缓存中的 Go 1.27.4 toolchain 可直接运行。 |
+| 本地组装与补丁 | 已准备 | `./scripts/assemble.sh 2026.12.0` 成功组装并应用 0001、0003、0004、0005；`.build/` 是临时产物，任何 `cache/` 改动后都要重新组装。 |
+| 当前验证基线 | 已准备 | 本轮在 `2026.12.0` 上执行 `./scripts/verify.sh 2026.12.0` 通过：文件规模门禁（仅既有 warning）、组装、补丁边界、`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...` 与二进制构建。上游已知 ICMPv6 用例按仓库规则跳过。 |
+| 配置 / 引擎 | 部分准备 | 环境变量、JSON/YAML 解析、校验和 `Engine` 骨架存在；T2 在 enabled 时计算请求准入并记录 reason，但仍原样透传 origin，没有缓存读写。 |
+| 缓存运行时 | 部分准备 | T2 已实现 `key.go`、`matcher.go`、`policy.go` 与启动期规则编译：Base Key、第一条匹配和安全准入可用，但 `Engine.RoundTrip` 仍不 lookup/store/HIT，也没有 freshness、Store/恢复、索引、tee、flight、revalidate、stale、refresh、Admin/metrics。 |
 | 配置接线 | 部分准备 | 环境变量和独立文件有解析路径；真实 `prepareTunnelConfig` 启动路径的集成测试缺失，CLI 与主配置来源尚未接线。CFG-006/007 在这些路径通过前不能标为完成。 |
-| 测试替身 | 部分准备 | 已有 6 个 `_test.go` 文件，使用标准 `testing`、临时目录和 `fakeOrigin`；可控 `Clock`、`StoreFS` 故障点及贯穿集成测试设施需在相关阶段添加。 |
+| 测试替身 | 部分准备 | 使用标准 `testing`、临时目录和 `fakeOrigin`；T2 新增 `key_test.go`、`matcher_test.go`、`policy_test.go`。可控 `Clock`、`StoreFS` 故障点及贯穿集成测试设施需在相关阶段添加。 |
 | CI / VCS | 部分准备 | 本地 Git 已初始化，分支 `main` 有初始提交 `955f077`；当前未配置 remote，本轮 D42/依赖规范文档改动尚待提交。GitHub Actions 工作流仍未落地；代码可在本地审查，但 PR/CI 需维护者配置远程和工作流。 |
 | 待维护者确认的范围 | 已清空（2026-12-06） | D42（含 D42b 契约）、D43、D44 均已 Accepted；`/fileserver` 默认关闭（D20），启用需接受删除后 TTL 窗口内残留风险；D34-D36 为后续 Proposed，T9 PROBE Deferred。 |
 
@@ -996,7 +1012,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 0. 基线 / 任务规格 | 每个任务写清需求编号、输入/输出、失败行为、文件范围、非目标；检查 lock、Go 版本、组装、patch boundary、file-size。 | `./scripts/verify.sh 2026.3.0`；确认组装 commit 与 lock 一致。 | 排除环境和上游漂移，避免把基础设施错误误判成代码缺陷。 |
 | 1. T1 未完成配置接线 | 先为现有 `Requested`/`FromEnv` 链路补真实 `prepareTunnelConfig` 集成测试和配置来源单独加载测试；维护者确认 D43 的字段级/对象级合并及规则列表语义后，再接入 CLI/主配置并把最终值交给同一 `cache.Config`；必要时只在 `patches/0002-config.patch` 允许路径接线。 | YAML-only/JSON-file-only 加载；显式 env false；字段未设置、false、零、空和非法值；逐对来源优先级；规则列表不被静默拼接；文件变更重启生效；严格错误启动失败；最终 Engine Config 断言；日志无敏感值。 | 来源顺序已定，但 merge 粒度未定；先确认 D43 才能避免“解析通过、启动结果不同”的歧义。 |
 | 2. D42 Accept-Encoding 设计门 | 用 `.build` 中同包临时测试夹具调用实际 `newHTTPTransport`（测试文件留在忽略目录，不改 tracked upstream/patch），`httptest.Server` 检查 AE Header map 的键存在性和值；M0 首选保留 Transport 并对不确定请求旁路。 | 缺失/显式空值/gzip/identity/`gzip;q=0`/`br, gzip`；源站 gzip 与 identity 响应矩阵，包括 gzip 请求→identity 响应、identity 请求→gzip 响应；Transport 后 Body/headers/`ContentLength`；MISS→HIT 客户端编码接受性；关闭缓存仍原样。 | 使用真实上游构造而非 mock；默认 Transport 无法证明表示一致时，旁路比修改上游或入口请求头更安全。 |
-| 3. T2 键、规则和请求准入 | 建 `key.go`、运行时规则匹配/策略代码；匹配只使用请求阶段属性（D44 Accepted），响应头规则条件不在 v1；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；请求头条件各组合及 YAML/JSON 解析一致；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
+| 3. T2 键、规则和请求准入（已实现，仍无读写） | 建 `key.go`、运行时规则匹配/策略代码；匹配只使用请求阶段属性（D44 Accepted），响应头规则条件不在 v1；D42 未获确认时不实现依赖于猜测的 AE variant 命中；不把 JSON 解析和匹配职责继续堆入单一大文件。 | HTTP/2 server-form 与 QUIC absolute-form；Host 大小写、默认/非默认端口、IPv4/IPv6；原始 query 顺序；EscapedPath；路径边界；第一条匹配；请求头条件各组合及 YAML/JSON 解析一致；未匹配、方法、身份头、Range、Upgrade 各自旁路。 | 这是任何 cache lookup 前的安全边界；先验证“什么不能进入缓存”，再引入持久化或命中。 |
 | 4. T3 响应准入、响应头、Vary 与 freshness | 加 `response_headers.go`；拆分 hop-by-hop 过滤、Cache-Control parser、Vary 和 Age/freshness；按已确认的 D42 计算有效 AE variant。 | 状态码与禁止头表驱动；动态 `Connection` 字段；Cache-Control quoted-string/重复/非法值；Vary 多值/缺失/`*`；Age/s-maxage/max-age/Expires/Date；200/203/204 及 206/3xx/5xx。 | 在任何响应可被 HIT 前先完成响应安全判断、end-to-end header 过滤和变体隔离。 |
 | 5. T4 Store / recovery / index | 先实现 Store API、元数据 schema、Generation、原子提交和启动恢复；I/O 通过 `StoreFS` seam，时钟通过 `Clock` seam。用 `os.CreateTemp` 在缓存文件系统内建临时文件，并按平台验证 `os.Rename` 语义。 | 临时目录布局、分片、权限/符号链接；Body 先于元数据；写入/rename/fsync/磁盘满 failpoint；进程中断后重开；孤儿 Body、缺 Body 元数据、损坏 JSON/schema；租约与旧对象不损坏。 | 先独立证明磁盘数据不出现半成品，再让 HTTP 请求路径依赖它；故障范围更小、复现更稳定。 |
 | 6. T5 单请求 MISS tee | 通过 T4 Store 流式复制 origin Body；只在成功读至 EOF、长度/限制校验通过后提交；客户端中断则 abort。 | 首次请求仍原样流式回源；完整响应写入；中断、读错、超限、长度不符不提交；内存不会随 Body 大小增长；HEAD/204 语义。 | 单请求先明确 Body 消费、关闭和提交责任，再引入并发，不把两个问题混在一个失败里。 |
