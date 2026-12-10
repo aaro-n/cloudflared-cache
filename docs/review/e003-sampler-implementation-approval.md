@@ -1,8 +1,8 @@
-# E-003 采样器扩展实现批准记录（proposed，未授权实现）
+# E-003 采样器扩展实现批准记录（accepted，已授权实现）
 
-> **性质：实现批准记录 / 提案。** 状态 `proposed`。本文**不授权实现**，
-> 不修改冻结文件、决策登记或任何状态，不提前实现 T3 响应准入。
-> 只有在"正式裁决"一节记录明确的批准结论后，本记录才转为 `accepted`。
+> **性质：实现批准记录。** 状态 `accepted`。本文记录 2026-12-10 正式裁决批准的实现范围与条件。
+> 获批范围**仅限 §2**，不代表缓存功能整体上线，也不修改冻结文件、决策登记或任何既有决策状态。
+> 裁决记录见 `docs/review/e003-sampler-implementation-adjudication.md`。
 
 ## 1. 裁决对象
 
@@ -12,6 +12,8 @@
 - 实现依据：`docs/review/e003-sampler-candidate-extension-review.md`（已通过设计文本审查）。
 - 证据口径依据：`docs/review/e003-general-evidence-plan-review.md`（已通过设计文本审查）。
 - 两者共同构成实现与取证的文本基线。
+
+**正式裁决（2026-12-10）：批准 §2 所列范围进入实现**，绑定 §3–§8、§11 条件；IA-01、IA-02、TR-01、TR-02 为实施期要求。批准不代表 PD-01、E-002/E-003 证据充分性、Gate 0、T2b 或缓存整体上线获批。
 
 ## 2. 批准的工件与实现范围
 
@@ -161,7 +163,7 @@
 1. 起草本记录（`proposed`）。
 2. 执行 Trailer 前置探针（HTTP/1.1、HTTP/2 分别记录），结果回填 §4.1。
 3. 依据探针结果修订/确认实现规格。
-4. **正式裁决**：记录批准范围与未批准事项，状态转 `accepted`。
+4. **正式裁决**：记录批准范围与未批准事项，状态转 `accepted`。（已完成，2026-12-10）
 5. 获批后才开始实现 → 测试 Tunnel 功能验证 → 正式 E-003 取证。
 
 ## 11. 与冻结设计/决策的关系
@@ -184,3 +186,4 @@
 | 2026-12-10 | 定向修订：HTTP/1.1 依据 `TransferEncoding` 区分——`nil` + 非 chunked → 无 Trailer；`nil` + chunked → `undecidable`；HTTP/2 维持 `nil → undecidable`；README 同步说明 chunked 未声明场景尚未运行时覆盖 |
 | 2026-12-10 | 边界补充：非 chunked 但 `resp.Header` 仍有 `Trailer` 字段 → `undecidable`（Go `fixTrailer` 保留该头部不填充 `resp.Trailer`，属协议格式异常）；探针未覆盖该场景 |
 | 2026-12-10 | 术语修正：`resp.Trailer != nil` 改述为"Go 已识别 Trailer 声明/元数据，按保守策略非候选"，不再声称"已确认实际 Trailer"；`Header` 的 `Trailer` 检测改为键存在性（非 `Get != ""`） |
+| 2026-12-10 | 正式裁决：**批准**（有边界、有条件的实现授权）；本记录 `proposed → accepted`；批准范围仅限 §2，绑定 §3–§8、§11 与 IA-01/IA-02/TR-01/TR-02 |
