@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -309,5 +310,76 @@ func TestEngineLogsHashNotPath(t *testing.T) {
 	}
 	if !strings.Contains(out, "cache_key_hash") {
 		t.Fatalf("log missing cache_key_hash: %s", out)
+	}
+}
+
+// headerSnapshotOrigin wraps an origin and records a copy of the request
+// headers at the moment the origin is invoked, so a test can prove the origin
+// saw unmodified headers even if a later mutation were restored before
+// RoundTrip returns.
+type headerSnapshotOrigin struct {
+	inner  *fakeOrigin
+	atCall http.Header
+}
+
+func (o *headerSnapshotOrigin) RoundTrip(r *http.Request) (*http.Response, error) {
+	o.atCall = r.Header.Clone()
+	return o.inner.RoundTrip(r)
+}
+
+// TestEngineIgnoresForwardedProtoAndPreservesHeaders covers D50 N10: any
+// X-Forwarded-Proto value neither bypasses admission nor changes the request
+// forwarded to the origin, and the cache never mutates request headers.
+func TestEngineIgnoresForwardedProtoAndPreservesHeaders(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Rules = []Rule{{
+		Name: "all", Hosts: []string{"*"}, PathPrefixes: []string{"/"}, Enabled: true,
+	}}
+	eng := newTestEngine(t, cfg)
+
+	cases := map[string][]string{
+		"single http":  {"http"},
+		"single https": {"https"},
+		"invalid ftp":  {"ftp"},
+		"empty":        {""},
+		"duplicate":    {"http", "https"},
+		"list":         {"http, https"},
+		"ows":          {" https "},
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "https://example.com/a", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept-Encoding", "gzip")
+			req.Header["X-Forwarded-Proto"] = append([]string(nil), values...)
+			before := req.Header.Clone()
+
+			origin := &fakeOrigin{}
+			wrapped := &headerSnapshotOrigin{inner: origin}
+			resp, err := eng.RoundTrip(req, wrapped)
+			if err != nil {
+				t.Fatalf("roundtrip: %v", err)
+			}
+			resp.Body.Close()
+
+			if origin.calls != 1 {
+				t.Fatalf("origin calls=%d want 1", origin.calls)
+			}
+			if origin.last != req {
+				t.Fatal("origin must receive the original request pointer")
+			}
+			if !reflect.DeepEqual(wrapped.atCall, before) {
+				t.Fatalf("origin saw mutated request headers:\natCall=%v\nbefore=%v", wrapped.atCall, before)
+			}
+			if !reflect.DeepEqual(req.Header, before) {
+				t.Fatalf("cache mutated request headers:\nbefore=%v\nafter=%v", before, req.Header)
+			}
+			if got := req.Header["X-Forwarded-Proto"]; !reflect.DeepEqual(got, values) {
+				t.Fatalf("X-Forwarded-Proto=%v want %v", got, values)
+			}
+		})
 	}
 }

@@ -59,10 +59,10 @@ func TestBaseKeyNormalization(t *testing.T) {
 			equal: true,
 		},
 		{
-			name:  "default http port",
+			name:  "explicit http port differs from no port",
 			a:     absoluteRequest(t, "http://example.com:80/a"),
 			b:     absoluteRequest(t, "http://example.com/a"),
-			equal: true,
+			equal: false,
 		},
 		{
 			name:  "non-default port is preserved",
@@ -119,7 +119,7 @@ func TestBaseKeyNormalization(t *testing.T) {
 			equal: true,
 		},
 		{
-			name: "forwarded proto wins over URL scheme",
+			name: "forwarded proto does not change the key",
 			a: serverRequest("example.com", "http", "/a", "", http.Header{
 				"X-Forwarded-Proto": []string{"https"},
 			}),
@@ -127,9 +127,9 @@ func TestBaseKeyNormalization(t *testing.T) {
 			equal: true,
 		},
 		{
-			name:  "URL scheme is used without forwarded proto",
+			name:  "URL scheme http matches https key",
 			a:     serverRequest("example.com", "http", "/a", "", nil),
-			b:     absoluteRequest(t, "http://example.com/a"),
+			b:     absoluteRequest(t, "https://example.com/a"),
 			equal: true,
 		},
 		{
@@ -185,7 +185,6 @@ func TestRequestHostForLogValidates(t *testing.T) {
 }
 
 func TestParseRequestTargetErrors(t *testing.T) {
-	badProto := http.Header{"X-Forwarded-Proto": []string{"https", "http"}}
 	tests := []struct {
 		name string
 		req  *http.Request
@@ -201,19 +200,18 @@ func TestParseRequestTargetErrors(t *testing.T) {
 		{name: "large port", req: serverRequest("example.com:70000", "", "/a", "", nil), want: errKeyInvalidPort},
 		{name: "non-numeric port", req: serverRequest("example.com:abc", "", "/a", "", nil), want: errKeyInvalidPort},
 		{name: "empty port", req: serverRequest("example.com:", "", "/a", "", nil), want: errKeyInvalidPort},
-		{name: "invalid forwarded proto", req: serverRequest("example.com", "", "/a", "", badProto), want: errKeyInvalidForwarded},
-		{
-			name: "unsupported forwarded proto",
-			req: serverRequest("example.com", "", "/a", "", http.Header{
-				"X-Forwarded-Proto": []string{"ftp"},
-			}),
-			want: errKeyInvalidForwarded,
-		},
 		{
 			name: "unsupported URL scheme",
 			req:  serverRequest("example.com", "ftp", "/a", "", nil),
 			want: errKeyInvalidScheme,
 		},
+		{name: "URL scheme leading space", req: serverRequest("example.com", " http", "/a", "", nil), want: errKeyInvalidScheme},
+		{name: "URL scheme trailing space", req: serverRequest("example.com", "https ", "/a", "", nil), want: errKeyInvalidScheme},
+		{name: "URL scheme leading tab", req: serverRequest("example.com", "\thttps", "/a", "", nil), want: errKeyInvalidScheme},
+		{name: "URL scheme with colon", req: serverRequest("example.com", "http:", "/a", "", nil), want: errKeyInvalidScheme},
+		{name: "URL scheme with inner space", req: serverRequest("example.com", "http x", "/a", "", nil), want: errKeyInvalidScheme},
+		{name: "websocket scheme", req: serverRequest("example.com", "ws", "/a", "", nil), want: errKeyInvalidScheme},
+		{name: "secure websocket scheme", req: serverRequest("example.com", "wss", "/a", "", nil), want: errKeyInvalidScheme},
 		{name: "asterisk path", req: serverRequest("example.com", "", "*", "", nil), want: errKeyInvalidPath},
 		{
 			name: "URL userinfo",
@@ -249,5 +247,106 @@ func TestParseRequestTargetErrors(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestBaseKeyIgnoresForwardedProto covers D50 N1: any X-Forwarded-Proto value
+// (missing, valid, invalid, empty, duplicate, list, OWS-padded) must not bypass
+// keying or change the base key.
+func TestBaseKeyIgnoresForwardedProto(t *testing.T) {
+	variants := map[string]http.Header{
+		"missing":   nil,
+		"http":      {"X-Forwarded-Proto": {"http"}},
+		"https":     {"X-Forwarded-Proto": {"https"}},
+		"upper":     {"X-Forwarded-Proto": {"HTTP"}},
+		"invalid":   {"X-Forwarded-Proto": {"ftp"}},
+		"empty":     {"X-Forwarded-Proto": {""}},
+		"duplicate": {"X-Forwarded-Proto": {"http", "https"}},
+		"list":      {"X-Forwarded-Proto": {"http, https"}},
+		"ows":       {"X-Forwarded-Proto": {" https "}},
+	}
+	want := mustKey(t, serverRequest("example.com", "", "/a", "", nil)).hash
+	for name, header := range variants {
+		t.Run(name, func(t *testing.T) {
+			got := mustKey(t, serverRequest("example.com", "", "/a", "", header))
+			if got.hash != want {
+				t.Fatalf("X-Forwarded-Proto variant %q changed the base key", name)
+			}
+		})
+	}
+}
+
+// TestBaseKeyURLSchemeDoesNotChangeKey covers D50 N2/N5: an empty scheme (QUIC
+// relative target) and any case variant of http/https all normalize to the same
+// fixed scheme namespace.
+func TestBaseKeyURLSchemeDoesNotChangeKey(t *testing.T) {
+	want := mustKey(t, serverRequest("example.com", "https", "/a", "", nil)).hash
+	for _, scheme := range []string{"", "http", "https", "HTTP", "HttpS"} {
+		got := mustKey(t, serverRequest("example.com", scheme, "/a", "", nil))
+		if got.hash != want {
+			t.Fatalf("scheme %q changed the base key", scheme)
+		}
+	}
+}
+
+// TestBaseKeyPortNormalizationFixed443 covers D50 N6: a portless request and an
+// explicit :443 collapse to one key; :80 and :8080 stay distinct regardless of
+// the request's URL scheme.
+func TestBaseKeyPortNormalizationFixed443(t *testing.T) {
+	base := mustKey(t, absoluteRequest(t, "https://example.com/a"))
+	for _, u := range []string{
+		"https://example.com:443/a",
+		"http://example.com:443/a",
+		"http://example.com/a",
+	} {
+		if mustKey(t, absoluteRequest(t, u)).hash != base.hash {
+			t.Fatalf("%s must share the default-port key", u)
+		}
+	}
+	for _, u := range []string{
+		"http://example.com:80/a",
+		"https://example.com:80/a",
+		"https://example.com:8080/a",
+	} {
+		if mustKey(t, absoluteRequest(t, u)).hash == base.hash {
+			t.Fatalf("%s must not share the default-port key", u)
+		}
+	}
+}
+
+// TestNormalizePort covers D50 N8: the default port is an explicit argument and
+// is not derived from keySchemeToken or the request protocol.
+func TestNormalizePort(t *testing.T) {
+	tests := []struct {
+		port    string
+		hasPort bool
+		def     string
+		want    string
+	}{
+		{port: "", hasPort: false, def: "443", want: ""},
+		{port: "443", hasPort: true, def: "443", want: ""},
+		{port: "80", hasPort: true, def: "443", want: "80"},
+		{port: "8080", hasPort: true, def: "443", want: "8080"},
+		{port: "443", hasPort: true, def: "80", want: "443"},
+		{port: "80", hasPort: true, def: "80", want: ""},
+	}
+	for _, tc := range tests {
+		if got := normalizePort(tc.port, tc.hasPort, tc.def); got != tc.want {
+			t.Fatalf("normalizePort(%q,%v,%q)=%q want %q", tc.port, tc.hasPort, tc.def, got, tc.want)
+		}
+	}
+}
+
+// TestBaseKeyVersionIsolation covers D50 N9: the key version is v2 and a v2 key
+// can never collide with the v1 preimage for the same request.
+func TestBaseKeyVersionIsolation(t *testing.T) {
+	if baseKeyVersion != "v2" {
+		t.Fatalf("baseKeyVersion = %q, want v2", baseKeyVersion)
+	}
+	// v1 preimage for https://example.com/a (no port, scheme https, no query).
+	v1 := sha256.Sum256([]byte("v1\nexample.com\n\nhttps\n/a\n"))
+	got := mustKey(t, absoluteRequest(t, "https://example.com/a"))
+	if got.hash == v1 {
+		t.Fatal("v2 key must differ from the v1 preimage")
 	}
 }

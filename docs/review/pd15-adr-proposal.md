@@ -210,7 +210,7 @@
 2. D16 置 `Superseded`；PD-15 置 `accepted`（`evidence_status: not-required`，gate 移除 `evidence` reason）。
 3. 已同步 `architecture.md` §5、`security.md` §2.2、`testing.md` §3.19、`implementation-plan.md`、登记册/待决视图、findings/assumptions/evidence。
 4. 独立只读审查 ADR 与文档同步：已完成（`docs/review/d50-docs-consistency-review.md`，无遗留 High/Medium）。
-5. 实现作为独立里程碑：修改 `cache/key.go`、`cache/matcher.go`、`cache/policy.go`、版本 token 与测试；不开放 HIT。
+5. 实现作为独立里程碑：修改 `cache/key.go`、`cache/matcher.go`、`cache/policy.go`、版本 token 与测试；不开放 HIT。实施计划见 `docs/review/d50-implementation-plan.md`（未编码，独立审查完成）。
 6. 之后才进入 T4 存储。
 
 ## 8. 本文件不改变的内容

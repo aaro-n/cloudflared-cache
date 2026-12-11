@@ -155,6 +155,11 @@ func (cr *compiledRule) hostMatches(target requestTarget) bool {
 	return false
 }
 
+// matches compares the rule host against the request target. A portless rule
+// matches any request port. A rule with an explicit port matches only that
+// port; target.effectivePort is the explicit port or keyDefaultPort (443),
+// never the request protocol's default (D50), so `host:80` matches only an
+// explicit `:80`.
 func (h compiledHost) matches(target requestTarget) bool {
 	if h.any {
 		return true

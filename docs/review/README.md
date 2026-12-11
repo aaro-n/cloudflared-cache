@@ -35,6 +35,8 @@
 | `pd15-xfp-trust-evidence.md` | PD-15/U7/AR-14 XFP 信任边界：代码级证据、E-001 缺口、A/B/C/D 方案（已裁决：D50） | 审查记录 |
 | `pd15-adr-proposal.md` | D50（PD-15 方案 C1）：固定 scheme token、替代 D16、版本兼容与测试规格（Accepted 2026-12-11） | 实现计划 |
 | `d50-docs-consistency-review.md` | D50 决策文档独立只读一致性审查：2 High/8 Medium 已修复，最终 READY（决策文档层面） | 审查记录 |
+| `d50-implementation-plan.md` | D50 实现计划与测试矩阵：key/matcher/policy 变更、测试清单、阶段与回滚（已实现，见 `testing.md` §3.19） | 实现计划 |
+| `d50-implementation-plan-independent-review.md` | D50 实现计划独立只读审查：无 High，3 Medium 已修复，6 Low 已处理/记录；含计划验收映射复核 | 审查记录 |
 | `evidence.md` | 实验/采样/基准登记 | E 状态源 |
 | `assumptions.md` | 未验证工程假设 | A 状态源 |
 | `requirement-changes.md` | 需求/验收/架构基线变更提案（RCP） | RCP 状态源 |

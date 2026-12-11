@@ -35,7 +35,6 @@ const (
 	reasonMissingHost                decisionReason = "missing_host"
 	reasonInvalidPort                decisionReason = "invalid_port"
 	reasonInvalidScheme              decisionReason = "invalid_scheme"
-	reasonInvalidForwardedProto      decisionReason = "invalid_forwarded_proto"
 	reasonInvalidPath                decisionReason = "invalid_path"
 	reasonUnsafePath                 decisionReason = "unsafe_path"
 	reasonURLUserInfo                decisionReason = "url_userinfo"
@@ -155,8 +154,6 @@ func reasonForKeyError(err error) decisionReason {
 		return reasonInvalidPort
 	case errors.Is(err, errKeyInvalidScheme):
 		return reasonInvalidScheme
-	case errors.Is(err, errKeyInvalidForwarded):
-		return reasonInvalidForwardedProto
 	case errors.Is(err, errKeyInvalidPath):
 		return reasonInvalidPath
 	case errors.Is(err, errKeyURLUserInfo):

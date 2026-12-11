@@ -6,31 +6,40 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/textproto"
 	"strconv"
 	"strings"
 )
 
-// Base key inputs (docs/architecture.md §5, docs/implementation-plan.md §4.1):
+// Base key inputs (docs/architecture.md §5, docs/implementation-plan.md §4.1,
+// D50):
 //
-//	baseKey = SHA-256("v1\n" + host + "\n" + normalizedPort + "\n" +
-//	                  scheme + "\n" + escapedPath + "\n" + rawQuery)
+//	baseKey = SHA-256("v2\n" + host + "\n" + normalizedPort + "\n" +
+//	                  keySchemeToken + "\n" + escapedPath + "\n" + rawQuery)
 //
-// The key snapshot must be taken before origin.RoundTrip: cloudflared's
-// origin rewrites req.URL/req.Host in place.
-const baseKeyVersion = "v1"
+// The scheme field is the fixed keySchemeToken ("https"); it deliberately does
+// not read X-Forwarded-Proto or URL.Scheme, so a client cannot choose the cache
+// identity (D50). The key snapshot must be taken before origin.RoundTrip:
+// cloudflared's origin rewrites req.URL/req.Host in place.
+const baseKeyVersion = "v2"
 
-const forwardedProtoHeader = "X-Forwarded-Proto"
+// keySchemeToken is the fixed scheme namespace written into the base key. It is
+// never derived from the request; URL.Scheme is only validated, not used here.
+const keySchemeToken = "https"
+
+// keyDefaultPort is the fixed default port used for base-key normalization and
+// rule matching. It is independent of keySchemeToken and of the request
+// protocol: a portless request and an explicit ":443" share a key, while ":80"
+// and ":8080" stay distinct (D50).
+const keyDefaultPort = "443"
 
 var (
-	errKeyNilRequest       = errors.New("cache: nil request")
-	errKeyMissingHost      = errors.New("cache: missing host")
-	errKeyInvalidHost      = errors.New("cache: invalid host")
-	errKeyInvalidPort      = errors.New("cache: invalid port")
-	errKeyInvalidScheme    = errors.New("cache: invalid scheme")
-	errKeyInvalidForwarded = errors.New("cache: invalid X-Forwarded-Proto")
-	errKeyInvalidPath      = errors.New("cache: invalid path")
-	errKeyURLUserInfo      = errors.New("cache: URL userinfo is not cacheable")
+	errKeyNilRequest    = errors.New("cache: nil request")
+	errKeyMissingHost   = errors.New("cache: missing host")
+	errKeyInvalidHost   = errors.New("cache: invalid host")
+	errKeyInvalidPort   = errors.New("cache: invalid port")
+	errKeyInvalidScheme = errors.New("cache: invalid scheme")
+	errKeyInvalidPath   = errors.New("cache: invalid path")
+	errKeyURLUserInfo   = errors.New("cache: URL userinfo is not cacheable")
 )
 
 // requestTarget is the immutable key/rule input snapshot for one request.
@@ -39,8 +48,7 @@ type requestTarget struct {
 	host          string // lowercase host name, without port
 	port          string // canonical explicit port, empty when absent
 	hasPort       bool
-	effectivePort string // explicit port, or the scheme default
-	scheme        string // "http" or "https"
+	effectivePort string // explicit port, or keyDefaultPort
 	escapedPath   string // URL.EscapedPath(), "/" when empty
 	rawQuery      string // unchanged; never logged
 }
@@ -61,17 +69,17 @@ func (k baseKey) hex() string { return hex.EncodeToString(k.hash[:]) }
 func (k baseKey) logHash() string { return hex.EncodeToString(k.hash[:8]) }
 
 func (t requestTarget) normalizedPort() string {
-	if t.hasPort && t.port != defaultPortForScheme(t.scheme) {
-		return t.port
-	}
-	return ""
+	return normalizePort(t.port, t.hasPort, keyDefaultPort)
 }
 
-func defaultPortForScheme(scheme string) string {
-	if scheme == "http" {
-		return "80"
+// normalizePort renders the key/matching port: an absent port or the supplied
+// default collapses to "", every other explicit port is preserved. Callers
+// always supply keyDefaultPort, never the real request scheme.
+func normalizePort(port string, hasPort bool, defaultPort string) string {
+	if hasPort && port != defaultPort {
+		return port
 	}
-	return "443"
+	return ""
 }
 
 // parseRequestTarget validates and normalizes the request authority, scheme,
@@ -96,8 +104,7 @@ func parseRequestTarget(req *http.Request) (requestTarget, error) {
 		return requestTarget{}, err
 	}
 
-	scheme, err := effectiveScheme(req)
-	if err != nil {
+	if err := validateURLScheme(req); err != nil {
 		return requestTarget{}, err
 	}
 
@@ -111,7 +118,7 @@ func parseRequestTarget(req *http.Request) (requestTarget, error) {
 
 	effectivePort := port
 	if !hasPort {
-		effectivePort = defaultPortForScheme(scheme)
+		effectivePort = keyDefaultPort
 	}
 
 	return requestTarget{
@@ -119,7 +126,6 @@ func parseRequestTarget(req *http.Request) (requestTarget, error) {
 		port:          port,
 		hasPort:       hasPort,
 		effectivePort: effectivePort,
-		scheme:        scheme,
 		escapedPath:   path,
 		rawQuery:      req.URL.RawQuery,
 	}, nil
@@ -135,7 +141,7 @@ func baseKeyForTarget(t requestTarget) baseKey {
 	}
 	writeKeyField(t.host)
 	writeKeyField(t.normalizedPort())
-	writeKeyField(t.scheme)
+	writeKeyField(keySchemeToken)
 	writeKeyField(t.escapedPath)
 	h.Write([]byte(t.rawQuery))
 
@@ -147,37 +153,25 @@ func baseKeyForTarget(t requestTarget) baseKey {
 	return key
 }
 
-// effectiveScheme follows the documented priority: a valid single
-// X-Forwarded-Proto value, then URL.Scheme, then "https". Ambiguous or invalid
-// forwarded values BYPASS rather than silently falling back.
-func effectiveScheme(req *http.Request) (string, error) {
-	if values, present := req.Header[textproto.CanonicalMIMEHeaderKey(forwardedProtoHeader)]; present {
-		if len(values) != 1 {
-			return "", errKeyInvalidForwarded
-		}
-		v := strings.ToLower(trimOWS(values[0]))
-		if v == "" || strings.Contains(v, ",") {
-			return "", errKeyInvalidForwarded
-		}
-		switch v {
-		case "http", "https":
-			return v, nil
-		default:
-			return "", errKeyInvalidForwarded
-		}
+// validateURLScheme only checks that URL.Scheme is usable; it is not used to
+// derive the base key (see keySchemeToken). An empty scheme is allowed because
+// QUIC relative targets may omit it. Non-empty values must be case-insensitive
+// "http" or "https"; surrounding whitespace is not trimmed, so malformed values
+// BYPASS rather than being silently accepted.
+func validateURLScheme(req *http.Request) error {
+	if req == nil || req.URL == nil {
+		return errKeyNilRequest
 	}
-
-	if req.URL != nil {
-		switch s := strings.ToLower(strings.TrimSpace(req.URL.Scheme)); s {
-		case "":
-			return "https", nil
-		case "http", "https":
-			return s, nil
-		default:
-			return "", errKeyInvalidScheme
-		}
+	scheme := req.URL.Scheme
+	if scheme == "" {
+		return nil
 	}
-	return "https", nil
+	switch strings.ToLower(scheme) {
+	case "http", "https":
+		return nil
+	default:
+		return errKeyInvalidScheme
+	}
 }
 
 // splitAuthority parses a Host header / rule host. A missing port is allowed;

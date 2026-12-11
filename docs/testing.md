@@ -323,24 +323,28 @@ type failFS struct {
 | `TestEngineT3dConcurrentPassthrough` | 50 并发 | origin 计数正确；无共享可变状态；`-race` 通过 |
 | `TestEngineT3dPassthroughEquivalence` | 普通 200、可过滤 hop-by-hop、`Uncompressed`+`Close`、204、Set-Cookie、CE、Trailer、`Vary: *`、origin error、resp+err、nil/nil、bypass | 响应指针与逐字段不变；error 不变；Body 未被读/关且读回内容正确 |
 
-**未覆盖：** T4 存储与索引、T5 MISS 写入、T6 HIT/singleflight、T7 再验证；HIT 仍关闭；PD-15 已由 D50 解决（实现待后续里程碑）。
+**未覆盖：** T4 存储与索引、T5 MISS 写入、T6 HIT/singleflight、T7 再验证；HIT 仍关闭；PD-15 已由 D50 解决并实现（见 §3.19）。
 
-### 3.19 D50 固定 scheme 身份（已 Accepted，待实现）
+### 3.19 D50 固定 scheme 身份（已实现）
 
-D50 于 2026-12-11 Accepted，取代 D16。以下测试**尚未实现**，不计为通过；实现时按 TDD 先写失败测试。
+D50 于 2026-12-11 Accepted，取代 D16；P0–P3 已按 TDD 实现（`key.go`、`policy.go`、`matcher.go` 注释）。HIT 仍关闭，无存储。
 
-| 用例 | 覆盖 | 断言 |
+| 用例 | 测试 | 断言 |
 | --- | --- | --- |
-| XFP 等价性 | XFP 缺失/单值 `http`/`https`/重复行/多值/空/`ftp`/大小写/OWS | 全部不再旁路；得到相同 `baseKey` |
-| `URL.Scheme` 有效性 | 空、`http`、`https`、`HTTP`/`HttpS` | 空与其他值允许；相同 `baseKey` |
-| `URL.Scheme` 异常 | 前后空白、`http:`、`http x`、`ftp`、`ws`、`wss` | `errKeyInvalidScheme` 旁路；不做空白裁剪 |
-| 异常 URL 结构 | opaque URL、userinfo、缺失 host、非 `/` 开头 path | 现有对应错误旁路 |
-| QUIC 形态 | 空 `URL.Scheme` + 相对 path + Host header | eligible；与其他 scheme 相同 `baseKey` |
-| 端口归一化 | 无端口 vs `:443`；`:80`/`:8080` vs 无端口 | `:443` 同键；`:80`/`:8080` 独立；使用 `keyDefaultPort=443` |
-| 规则匹配 | `host:443`、`host:80`、无端口 `host` | `:443` 匹配无端口；`:80` 只匹配显式 `:80`；无端口规则匹配任意端口 |
-| `keySchemeToken` 独立性 | 纯函数 `normalizePort(port, hasPort, defaultPort)` | 不同 `defaultPort` 改变结果；token 不参与端口逻辑 |
-| Header 不变性 | 请求带 XFP 单值/重复/非法/空 | origin 收到同一 `req`；Header 深拷贝一致；无新增/删除键 |
-| 版本 | `baseKeyVersion` | 使用 `v2`；v1 输入不同；不读取 v1 对象 |
+| XFP 等价性 | `TestBaseKeyIgnoresForwardedProto`、`TestEvaluateRequestForwardedProtoIgnored` | 缺失/`http`/`https`/`HTTP`/`ftp`/空/重复行/`http, https`/OWS 全部不旁路；相同 `baseKey` |
+| `URL.Scheme` 有效性 | `TestBaseKeyURLSchemeDoesNotChangeKey` | 空、`http`、`https`、`HTTP`/`HttpS` 允许且相同 `baseKey` |
+| `URL.Scheme` 异常 | `TestParseRequestTargetErrors` 新增行 | `" http"`、`"https "`、`"\thttps"`、`"http:"`、`"http x"`、`ftp`、`ws`、`wss` → `errKeyInvalidScheme`；不做空白裁剪 |
+| 异常 URL 结构 | `TestParseRequestTargetErrors` 既有行 | opaque URL、userinfo、缺失 host、非 `/` 开头 path 仍按原错误旁路 |
+| QUIC 形态 | `TestEvaluateRequestEmptySchemeEligible`、`TestBaseKeyURLSchemeDoesNotChangeKey` | 空 `URL.Scheme` + 相对 path + Host header → eligible；与其他 scheme 相同 `baseKey` |
+| 端口归一化 | `TestBaseKeyPortNormalizationFixed443` | 无端口/`:443`（任意 scheme）同键；`:80`/`:8080` 独立 |
+| 规则匹配 | `TestRuleHostMatching`（更新） | `:443` 匹配无端口与显式 `:443`；`:80` 只匹配显式 `:80`；无端口规则匹配任意端口 |
+| `keySchemeToken` 独立性 | `TestNormalizePort` | `normalizePort(port,hasPort,defaultPort)` 随 `defaultPort` 变化；token 不参与；`defaultPortForScheme` 已删除 |
+| Header 不变性 | `TestEngineIgnoresForwardedProtoAndPreservesHeaders` | `origin.last == req`；Header 深拷贝一致；XFP 值不变；origin 调用 1 次 |
+| 其他准入不变 | `TestEvaluateRequestAdmissionBypasses`（仅删 XFP 行） | Authorization/Cookie/Signature/Range/Upgrade/Body/unsafe path 仍按原 reason 旁路 |
+| T3d passthrough 不变 | `TestEngineT3d*` 既有用例 | 响应/Header/StatusCode/Body/错误不变；origin 调用次数不变；无 HIT；Body 不读不关 |
+| 版本 | `TestBaseKeyVersionIsolation` | `baseKeyVersion=="v2"`；硬编码 v1 预映像哈希不同 |
+
+**验证：** `go test`/`-race`/`vet`/`-cover`（86.9%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未开放 HIT，未启动 T4。
 
 ## 4. 集成测试场景
 

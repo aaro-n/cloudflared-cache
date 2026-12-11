@@ -50,6 +50,47 @@ func TestEvaluateRequestEligible(t *testing.T) {
 	}
 }
 
+// TestEvaluateRequestForwardedProtoIgnored covers D50 N1 at the policy layer:
+// no X-Forwarded-Proto value bypasses admission anymore.
+func TestEvaluateRequestForwardedProtoIgnored(t *testing.T) {
+	eng := newTestEngine(t, enabledTestConfig(Rule{
+		Name: "all", Hosts: []string{"*"}, PathPrefixes: []string{"/"}, Enabled: true,
+	}))
+	cases := map[string][]string{
+		"http":      {"http"},
+		"https":     {"https"},
+		"invalid":   {"ftp"},
+		"empty":     {""},
+		"duplicate": {"http", "https"},
+		"list":      {"http, https"},
+		"ows":       {" https "},
+	}
+	for name, values := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := absoluteRequest(t, "https://example.com/a.css")
+			req.Header["X-Forwarded-Proto"] = append([]string(nil), values...)
+			decision := eng.evaluateRequest(req)
+			if !decision.eligible || decision.reason != reasonEligible {
+				t.Fatalf("eligible=%v reason=%s", decision.eligible, decision.reason)
+			}
+		})
+	}
+}
+
+// TestEvaluateRequestEmptySchemeEligible covers D50 N5: a QUIC relative-target
+// request (empty URL.Scheme, relative path, req.Host set) is eligible.
+func TestEvaluateRequestEmptySchemeEligible(t *testing.T) {
+	eng := newTestEngine(t, enabledTestConfig(Rule{
+		Name: "all", Hosts: []string{"*"}, PathPrefixes: []string{"/"}, Enabled: true,
+	}))
+	req := serverRequest("example.com", "", "/a.css", "", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	decision := eng.evaluateRequest(req)
+	if !decision.eligible || decision.reason != reasonEligible {
+		t.Fatalf("eligible=%v reason=%s", decision.eligible, decision.reason)
+	}
+}
+
 func TestEvaluateRequestCacheDisabled(t *testing.T) {
 	eng := newTestEngine(t, DefaultConfig())
 	decision := eng.evaluateRequest(absoluteRequest(t, "https://example.com/assets/a.css"))
@@ -104,9 +145,6 @@ func TestEvaluateRequestAdmissionBypasses(t *testing.T) {
 			},
 			want: reasonRequestBody,
 		},
-		{name: "invalid forwarded proto", mutate: func(r *http.Request) {
-			r.Header.Set("X-Forwarded-Proto", "ftp")
-		}, want: reasonInvalidForwardedProto},
 		{name: "URL userinfo", mutate: func(r *http.Request) {
 			r.URL.User = url.UserPassword("user", "pass")
 		}, want: reasonURLUserInfo},
