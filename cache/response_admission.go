@@ -132,7 +132,8 @@ func evaluateResponseAdmission(
 		return decision
 	}
 
-	names, outcome := parseVaryNames(resp.Header.Values("Vary"))
+	// Vary is AE-only per PD-01 B / D52: any non-AE field rejects the response.
+	names, outcome := parseVaryNamesAEOnly(resp.Header.Values("Vary"))
 	switch outcome {
 	case varyNeverStore:
 		return fail(responseNotAdmissible, responseReasonVaryStar)

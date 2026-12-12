@@ -101,7 +101,7 @@ func TestEngineT3dPassthroughEquivalence(t *testing.T) {
 				resp := t3dResponse(200, http.Header{
 					"Date":          {t3dT0.Format(http.TimeFormat)},
 					"Cache-Control": {"max-age=60"},
-					"Vary":          {"Accept-Language"},
+					"Vary":          {"Accept-Encoding"},
 					"Content-Type":  {"text/html"},
 					"X-Custom":      {"v"},
 					"Server":        {"origin"},

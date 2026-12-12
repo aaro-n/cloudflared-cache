@@ -1,0 +1,305 @@
+package cache
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"hash"
+	"io"
+	"sync"
+)
+
+var (
+	errStreamClosed         = errors.New("cache stream closed")
+	errStreamTooLarge       = errors.New("cache stream object too large")
+	errStreamLengthMismatch = errors.New("cache stream length mismatch")
+	errStreamTrailer        = errors.New("cache stream trailer present")
+)
+
+// streamWriter writes one object's Body to a temporary file while the client
+// consumes the same bytes. Cache-side failures are swallowed by Write so the
+// origin response is never truncated; only finish decides whether to commit.
+type streamWriter struct {
+	store      *store
+	lease      *writeLease
+	id         objectIdentity
+	key        indexKey
+	fence      uint64
+	meta       storedMetadata
+	file       storeFile
+	tmp        string
+	hasher     hash.Hash
+	n          int64
+	max        int64
+	reserved   int64
+	durability durabilityMode
+
+	mu       sync.Mutex
+	failed   bool
+	finished bool
+	aborted  bool
+	failErr  error
+}
+
+// beginStream acquires the write lease, reserves capacity and creates the
+// temporary body file. A returned error means "do not cache"; the caller must
+// continue forwarding the origin response unchanged.
+func (s *store) beginStream(ctx context.Context, id objectIdentity, meta storedMetadata, maxObjectSize int64, durability durabilityMode) (*streamWriter, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := id.validate(); err != nil {
+		return nil, err
+	}
+	if !durability.valid() {
+		return nil, errPublishInvalid
+	}
+	lease, err := s.acquireWrite(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	ready := s.readyState
+	maxObjectLimit := s.limits.MaxObjectSize
+	maxSizeLimit := s.limits.MaxSize
+	s.mu.RUnlock()
+	if !ready {
+		lease.release()
+		return nil, errStoreNotReady
+	}
+
+	effective := effectiveMaxObjectSize(maxObjectSize, maxObjectLimit)
+	if effective <= 0 && maxSizeLimit > 0 {
+		effective = maxSizeLimit
+	}
+
+	meta.Schema = diskSchemaVersion
+	meta.MetadataFormat = metadataFormatVersion
+	meta.Identity = id
+	meta.Generation = lease.fence + 1
+	if meta.LastAccess.IsZero() {
+		meta.LastAccess = s.now()
+	}
+	needed := effective + estimateMetadataLength(meta, effective)
+	reserved, err := s.reserveCommitCapacity(ctx, needed)
+	if err != nil {
+		lease.release()
+		return nil, err
+	}
+
+	if err := s.fs.mkdirAll(s.layout.tmpDir(), 0o700); err != nil {
+		s.settleReservation(reserved)
+		lease.release()
+		return nil, err
+	}
+	file, err := s.fs.createTemp(s.layout.tmpDir(), "body-*.body")
+	if err != nil {
+		s.settleReservation(reserved)
+		lease.release()
+		return nil, err
+	}
+	return &streamWriter{
+		store:      s,
+		lease:      lease,
+		id:         id,
+		key:        indexKeyFor(id),
+		fence:      lease.fence,
+		meta:       meta,
+		file:       file,
+		tmp:        file.Name(),
+		hasher:     sha256.New(),
+		max:        effective,
+		reserved:   reserved,
+		durability: durability,
+	}, nil
+}
+
+// Write always reports success to the reader chain. A cache-side failure stops
+// further caching but keeps the origin bytes flowing to the client.
+func (w *streamWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.failed || w.finished || w.aborted {
+		return len(p), nil
+	}
+	if w.max > 0 && int64(len(p)) > w.max-w.n {
+		w.abortLocked(errStreamTooLarge)
+		return len(p), nil
+	}
+	if _, err := w.file.Write(p); err != nil {
+		w.abortLocked(err)
+		return len(p), nil
+	}
+	_, _ = w.hasher.Write(p)
+	w.n += int64(len(p))
+	return len(p), nil
+}
+
+// finish commits the staged body only after the EOF, length and trailer checks
+// pass. It never registers a partial object.
+func (w *streamWriter) finish(ctx context.Context, expectedLength int64, trailerOK bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.finished || w.aborted {
+		return errStreamClosed
+	}
+	w.finished = true
+	if w.failed {
+		return w.failErr
+	}
+	if !trailerOK {
+		w.abortLocked(errStreamTrailer)
+		return errStreamTrailer
+	}
+	if expectedLength >= 0 && w.n != expectedLength {
+		w.abortLocked(errStreamLengthMismatch)
+		return errStreamLengthMismatch
+	}
+	if w.durability == durabilitySync {
+		if err := w.file.Sync(); err != nil {
+			w.abortLocked(err)
+			return err
+		}
+	}
+	if err := w.file.Close(); err != nil {
+		w.abortLocked(err)
+		return err
+	}
+	w.meta.BodyLength = w.n
+	w.meta.BodySHA256 = hex.EncodeToString(w.hasher.Sum(nil))
+	if err := w.meta.validate(w.max); err != nil {
+		w.abortLocked(err)
+		return err
+	}
+	return w.store.commitStream(ctx, w)
+}
+
+// abort discards an in-progress write. It is safe to call after finish.
+func (w *streamWriter) abort() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.finished || w.aborted {
+		return
+	}
+	w.aborted = true
+	w.abortLocked(errStreamClosed)
+}
+
+// abortLocked cleans up the temporary file, reservation and lease. Callers hold
+// w.mu.
+func (w *streamWriter) abortLocked(cause error) {
+	if !w.failed {
+		w.failed = true
+		w.failErr = cause
+	}
+	// Resource errors (ENOSPC/EDQUOT) must flip the store unwritable just like
+	// the T4 commit path; non-resource errors are ignored by the classifier.
+	w.store.recordPublishFailure(cause)
+	_ = w.file.Close()
+	if w.tmp != "" {
+		_ = w.store.fs.remove(w.tmp)
+		w.tmp = ""
+	}
+	w.releaseResourcesLocked()
+}
+
+func (w *streamWriter) releaseResourcesLocked() {
+	if w.reserved > 0 {
+		w.store.settleReservation(w.reserved)
+		w.reserved = 0
+	}
+	if w.lease != nil {
+		w.lease.release()
+		w.lease = nil
+	}
+}
+
+// recordPublishFailure mirrors commitObject's ENOSPC/EDQUOT handling for the
+// streaming path. Other errors leave the writable flag unchanged.
+func (s *store) recordPublishFailure(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.recordPublishErrorLocked(err)
+	s.mu.Unlock()
+}
+
+// commitStream publishes the staged body+metadata and registers the index entry
+// under the generation fence. Any error rolls back the published files.
+func (s *store) commitStream(ctx context.Context, w *streamWriter) error {
+	published, err := publishStagedBody(ctx, s.fs, s.layout, w.meta, w.tmp, w.durability)
+	if err != nil {
+		w.abortLocked(err)
+		return err
+	}
+	w.tmp = ""
+
+	var oldBodies []string
+	var oldBodyLengths []int64
+	s.mu.Lock()
+	if !s.readyState || s.generations[w.key] != w.fence || s.writers[w.key] != w.lease {
+		storeReady := s.readyState
+		writerOK := s.writers[w.key] == w.lease
+		s.mu.Unlock()
+		s.rollbackPublished(published)
+		w.releaseResourcesLocked()
+		if !storeReady {
+			return errStoreNotReady
+		}
+		if !writerOK {
+			return errWriteLeaseReleased
+		}
+		return errGenerationStale
+	}
+	if old, ok := s.index.lookup(w.id); ok && old.Generation != published.Generation {
+		s.subUsageLocked(old.MetadataLength)
+		oldBody, pathErr := s.layout.bodyPath(old.Identity, old.Generation)
+		if pathErr != nil {
+			s.addPendingBodyLocked(w.key, old.Generation, pendingDeletion{BodyLength: old.BodyLength})
+		} else if s.readRefs[w.key][old.Generation] == 0 {
+			oldBodies = append(oldBodies, oldBody)
+			oldBodyLengths = append(oldBodyLengths, old.BodyLength)
+		} else {
+			s.addPendingBodyLocked(w.key, old.Generation, pendingDeletion{BodyLength: old.BodyLength})
+		}
+	}
+	s.addUsageLocked(published.BodyLength + published.MetadataLength)
+	if w.reserved > 0 {
+		s.settleReservationLocked(w.reserved)
+		w.reserved = 0
+	}
+	s.index.upsert(indexEntry{
+		Identity:       w.id,
+		Generation:     published.Generation,
+		Revision:       w.meta.Revision,
+		Status:         w.meta.Status,
+		BodyLength:     w.meta.BodyLength,
+		MetadataLength: published.MetadataLength,
+		Freshness:      w.meta.Freshness,
+		LastAccess:     w.meta.LastAccess,
+	})
+	s.generations[w.key] = published.Generation
+	needEnforce := s.limits.MaxSize > 0
+	s.mu.Unlock()
+
+	for i, path := range oldBodies {
+		_ = s.deleteBodyDirect(path, oldBodyLengths[i])
+	}
+	if w.lease != nil {
+		w.lease.release()
+		w.lease = nil
+	}
+	if needEnforce {
+		_ = s.enforceCapacity(ctx)
+	}
+	return nil
+}
+
+// compile-time guard: streamWriter is an io.Writer for the tee.
+var _ io.Writer = (*streamWriter)(nil)

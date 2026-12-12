@@ -1,0 +1,4 @@
+# Unified diffs store context lines as "space + tab"; they are not source
+# indentation. Exclude stored patches from git's whitespace checker so
+# `git diff --check` reflects source changes only.
+patches/*.patch -whitespace

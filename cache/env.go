@@ -112,6 +112,13 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			cfg.MaxObjectSize = n
 		}
 	}
+	if v, ok := get("TUNNEL_CACHE_MIN_FREE_BYTES"); ok {
+		if n, err := ParseByteSize(v); err != nil {
+			addErr("CFG-005: TUNNEL_CACHE_MIN_FREE_BYTES: %v", err)
+		} else {
+			cfg.MinFreeBytes = n
+		}
+	}
 	if v, ok := get("TUNNEL_CACHE_MEMORY_INDEX_BUDGET"); ok {
 		if n, err := ParseByteSize(v); err != nil {
 			addErr("CFG-005: TUNNEL_CACHE_MEMORY_INDEX_BUDGET: %v", err)

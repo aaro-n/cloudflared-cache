@@ -214,7 +214,7 @@ func TestEngineEnabledEligibleStillPassthrough(t *testing.T) {
 	}
 
 	rec := lastLogRecord(t, &buf)
-	if rec["result"] != "bypass" || rec["reason"] != string(reasonNotImplemented) {
+	if rec["result"] != "miss" || rec["reason"] != string(reasonMiss) {
 		t.Fatalf("unexpected decision log: %v", rec)
 	}
 	if _, ok := rec["cache_key_hash"]; !ok {

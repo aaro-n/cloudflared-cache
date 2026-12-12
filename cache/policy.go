@@ -39,6 +39,10 @@ const (
 	reasonUnsafePath                 decisionReason = "unsafe_path"
 	reasonURLUserInfo                decisionReason = "url_userinfo"
 	reasonNotImplemented             decisionReason = "cache_not_implemented"
+
+	// T6 read-path outcomes.
+	reasonHit  decisionReason = "hit"
+	reasonMiss decisionReason = "miss"
 )
 
 // requestDecision is T2's request-phase result. It authorizes a future cache

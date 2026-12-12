@@ -40,9 +40,10 @@ func (v variantDecision) usableKey() (variantKey, bool) {
 	return v.key, true
 }
 
-// evaluateResponseVariant computes the variant identity for an eligible T2
-// request. It only reads request/response headers: it never mutates either
-// object, never touches the Body, and never changes the T2 admission decision.
+// evaluateResponseVariant computes the AE-only variant identity (PD-01 B / D52)
+// for an eligible T2 request. It only reads request/response headers: it never
+// mutates either object, never touches the Body, and never changes the T2
+// admission decision. Any non-AE Vary field makes the response unstorable.
 //
 // Response admission (status, Cache-Control, Set-Cookie, CE, freshness) is
 // intentionally out of scope; T3 decides whether a response may be stored.
@@ -57,7 +58,7 @@ func evaluateResponseVariant(req *http.Request, decision requestDecision, resp *
 		return variantDecision{reason: variantAEInvalid}
 	}
 
-	names, outcome := parseVaryNames(resp.Header.Values("Vary"))
+	names, outcome := parseVaryNamesAEOnly(resp.Header.Values("Vary"))
 	switch outcome {
 	case varyNeverStore:
 		return variantDecision{reason: variantVaryStar}

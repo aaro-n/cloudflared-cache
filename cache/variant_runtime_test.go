@@ -124,71 +124,39 @@ func TestEvaluateResponseVariantDifferentAE(t *testing.T) {
 	}
 }
 
-func TestEvaluateResponseVariantLanguage(t *testing.T) {
-	en := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {"en"}})
-	fr := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {"fr"}})
-	enDecision := variantEligibleDecision(t, en)
-	frDecision := variantEligibleDecision(t, fr)
-
-	enVariant := evaluateResponseVariant(en, enDecision, variantResponse([]string{"Accept-Language"}))
-	if !enVariant.computed {
-		t.Fatalf("en variant not computed: %s", enVariant.reason)
+func TestEvaluateResponseVariantNonAERejected(t *testing.T) {
+	cases := []struct {
+		name string
+		vary []string
+	}{
+		{"accept-language", []string{"Accept-Language"}},
+		{"x-custom", []string{"X-Custom"}},
+		{"explicit-ae-plus-language", []string{"Accept-Encoding, Accept-Language"}},
+		{"multiple-lines", []string{"Accept-Language", "X-Custom"}},
 	}
-	if !reflect.DeepEqual(enVariant.names, []string{"accept-language"}) {
-		t.Fatalf("names=%v", enVariant.names)
-	}
-	frVariant := evaluateResponseVariant(fr, frDecision, variantResponse([]string{"Accept-Language"}))
-	if !frVariant.computed {
-		t.Fatalf("fr variant not computed: %s", frVariant.reason)
-	}
-	if enVariant.key.hash == frVariant.key.hash {
-		t.Fatal("different Accept-Language values must not share a variant hash")
-	}
-
-	// Same value must produce the same identity.
-	enAgain := evaluateResponseVariant(en, enDecision, variantResponse([]string{"Accept-Language"}))
-	if enVariant.key != enAgain.key {
-		t.Fatal("same request variant produced different identities")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {"en"}})
+			vd := evaluateResponseVariant(req, variantEligibleDecision(t, req), variantResponse(tc.vary))
+			if vd.computed || vd.reason != variantVaryInvalid {
+				t.Fatalf("computed=%v reason=%s, want %s", vd.computed, vd.reason, variantVaryInvalid)
+			}
+			if vd.key != (variantKey{}) || vd.names != nil {
+				t.Fatalf("non-AE Vary returned partial identity: %+v", vd)
+			}
+		})
 	}
 }
 
-func TestEvaluateResponseVariantMissingVsEmpty(t *testing.T) {
-	missing := variantRequest(t, []string{"gzip"}, nil)
-	empty := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {""}})
-	missingDecision := variantEligibleDecision(t, missing)
-	emptyDecision := variantEligibleDecision(t, empty)
-
-	missingVariant := evaluateResponseVariant(missing, missingDecision, variantResponse([]string{"Accept-Language"}))
-	emptyVariant := evaluateResponseVariant(empty, emptyDecision, variantResponse([]string{"Accept-Language"}))
-	if !missingVariant.computed || !emptyVariant.computed {
-		t.Fatalf("both variants should compute: %s / %s", missingVariant.reason, emptyVariant.reason)
+func TestEvaluateResponseVariantExplicitAEOnly(t *testing.T) {
+	req := variantRequest(t, []string{"gzip"}, nil)
+	decision := variantEligibleDecision(t, req)
+	vd := evaluateResponseVariant(req, decision, variantResponse([]string{"Accept-Encoding"}))
+	if !vd.computed || vd.reason != variantComputed {
+		t.Fatalf("computed=%v reason=%s", vd.computed, vd.reason)
 	}
-	if missingVariant.key.size != emptyVariant.key.size {
-		t.Fatalf("sizes differ: %d vs %d", missingVariant.key.size, emptyVariant.key.size)
-	}
-	if missingVariant.key.hash == emptyVariant.key.hash {
-		t.Fatal("missing and explicit-empty Vary field must have different identities")
-	}
-}
-
-func TestEvaluateResponseVariantFieldLineBoundaryAndOrder(t *testing.T) {
-	oneLine := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {"a,b"}})
-	twoLines := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {"a", "b"}})
-	reversed := variantRequest(t, []string{"gzip"}, map[string][]string{"Accept-Language": {"b", "a"}})
-
-	one := evaluateResponseVariant(oneLine, variantEligibleDecision(t, oneLine), variantResponse([]string{"Accept-Language"}))
-	two := evaluateResponseVariant(twoLines, variantEligibleDecision(t, twoLines), variantResponse([]string{"Accept-Language"}))
-	rev := evaluateResponseVariant(reversed, variantEligibleDecision(t, reversed), variantResponse([]string{"Accept-Language"}))
-	for name, v := range map[string]variantDecision{"one": one, "two": two, "reversed": rev} {
-		if !v.computed {
-			t.Fatalf("%s not computed: %s", name, v.reason)
-		}
-	}
-	if one.key.hash == two.key.hash {
-		t.Fatal("single field line and two field lines must have different identities")
-	}
-	if two.key.hash == rev.key.hash {
-		t.Fatal("field-line order must be part of the identity")
+	if len(vd.names) != 0 {
+		t.Fatalf("explicit AE must be deduped into the implicit dimension: %v", vd.names)
 	}
 }
 
@@ -232,16 +200,16 @@ func TestEvaluateResponseVariantInvalid(t *testing.T) {
 	}
 }
 
-func TestEvaluateResponseVariantBudget(t *testing.T) {
+func TestEvaluateResponseVariantNonAERejectsBeforeBudget(t *testing.T) {
 	req := variantRequest(t, []string{"gzip"}, map[string][]string{
 		"X-Large": {strings.Repeat("a", maxVariantSize)},
 	})
 	vd := evaluateResponseVariant(req, variantEligibleDecision(t, req), variantResponse([]string{"X-Large"}))
-	if vd.computed || vd.reason != variantBudgetExceeded {
-		t.Fatalf("computed=%v reason=%s", vd.computed, vd.reason)
+	if vd.computed || vd.reason != variantVaryInvalid {
+		t.Fatalf("computed=%v reason=%s, want %s", vd.computed, vd.reason, variantVaryInvalid)
 	}
 	if vd.key != (variantKey{}) {
-		t.Fatalf("budget overflow returned partial key: %+v", vd)
+		t.Fatalf("non-AE Vary returned partial key: %+v", vd)
 	}
 }
 
@@ -282,7 +250,7 @@ func TestEvaluateResponseVariantDoesNotMutateOrConsume(t *testing.T) {
 	decision := variantEligibleDecision(t, req)
 	resp := &http.Response{
 		StatusCode: http.StatusCreated,
-		Header:     http.Header{"Vary": {"Accept-Language"}},
+		Header:     http.Header{"Vary": {"Accept-Encoding"}},
 		Body:       body,
 	}
 	reqHeaders := req.Header.Clone()
@@ -351,7 +319,7 @@ func TestEngineVariantRuntimeDoesNotMutateResponse(t *testing.T) {
 	body := &trackingBody{data: "ok"}
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
-		Header:     http.Header{"Vary": {"Accept-Language"}},
+		Header:     http.Header{"Vary": {"Accept-Encoding"}},
 		Body:       body,
 	}
 	origin := &variantOrigin{resp: resp}
@@ -373,7 +341,7 @@ func TestEngineVariantRuntimeDoesNotMutateResponse(t *testing.T) {
 	if body.reads != 0 || body.closes != 0 {
 		t.Fatalf("engine consumed the origin body: reads=%d closes=%d", body.reads, body.closes)
 	}
-	if got.StatusCode != http.StatusOK || got.Header.Get("Vary") != "Accept-Language" {
+	if got.StatusCode != http.StatusOK || got.Header.Get("Vary") != "Accept-Encoding" {
 		t.Fatal("engine mutated the origin response")
 	}
 }

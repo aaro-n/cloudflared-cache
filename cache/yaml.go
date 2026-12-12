@@ -40,6 +40,11 @@ func ParseYAMLConfig(data []byte) (Config, error) {
 	} else if v != nil {
 		cfg.MaxObjectSize = *v
 	}
+	if v, err := parseOptionalSize(yc.MinFreeBytes); err != nil {
+		return Config{}, fmt.Errorf("CFG-005: min_free_bytes: %w", err)
+	} else if v != nil {
+		cfg.MinFreeBytes = *v
+	}
 	if v, err := parseOptionalSize(yc.MemoryIndexBudget); err != nil {
 		return Config{}, fmt.Errorf("CFG-005: memory_index_budget: %w", err)
 	} else if v != nil {
@@ -202,6 +207,7 @@ type yamlCache struct {
 	Directory         string       `yaml:"directory"`
 	MaxSize           string       `yaml:"max_size"`
 	MaxObjectSize     string       `yaml:"max_object_size"`
+	MinFreeBytes      string       `yaml:"min_free_bytes"`
 	MemoryIndexBudget string       `yaml:"memory_index_budget"`
 	Durability        string       `yaml:"durability"`
 	Defaults          yamlDefaults `yaml:"defaults"`

@@ -1,0 +1,92 @@
+package cache
+
+import (
+	"context"
+	"time"
+)
+
+// Open creates and recovers the store for an enabled engine. A storage failure
+// is returned so the caller can log LIFE-002 degradation; the store stays nil
+// and the engine remains a strict passthrough.
+func (e *Engine) Open(ctx context.Context) error {
+	if e == nil || !e.cfg.Enabled {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	if e.currentStore() != nil {
+		return nil
+	}
+	st, err := openStore(ctx, e.cfg, e.now)
+	if err != nil {
+		return err
+	}
+	e.setStore(st)
+	return nil
+}
+
+// Close drains and shuts down the store within ctx. It is idempotent and safe
+// when no store is attached. Setting the store to nil first makes new requests
+// bypass the cache immediately while the drain completes.
+func (e *Engine) Close(ctx context.Context) error {
+	if e == nil {
+		return nil
+	}
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	st := e.currentStore()
+	if st == nil {
+		return nil
+	}
+	e.setStore(nil)
+	return st.shutdown(ctx)
+}
+
+// StoreReady reports whether an enabled engine currently has a recovered store.
+func (e *Engine) StoreReady() bool {
+	if e == nil {
+		return false
+	}
+	st := e.currentStore()
+	return st != nil && st.ready()
+}
+
+func (e *Engine) currentStore() *store {
+	if e == nil {
+		return nil
+	}
+	e.storeMu.RLock()
+	defer e.storeMu.RUnlock()
+	return e.store
+}
+
+func (e *Engine) setStore(st *store) {
+	if e == nil {
+		return
+	}
+	e.storeMu.Lock()
+	e.store = st
+	e.storeMu.Unlock()
+}
+
+// openStore builds the D52 layout and limits from config and runs startup
+// recovery. Any failure disables storage (passthrough), not the tunnel.
+func openStore(ctx context.Context, cfg Config, now func() time.Time) (*store, error) {
+	fs := newStoreFS()
+	if !fs.valid() {
+		return nil, errStoreFSInvalid
+	}
+	limits := storeLimits{
+		MaxSize:       cfg.MaxSize,
+		MaxObjectSize: cfg.MaxObjectSize,
+		MinFreeBytes:  cfg.MinFreeBytes,
+	}
+	st := newStoreWithLimits(newObjectLayout(cfg.DiskPath), fs, now, limits)
+	if err := st.recover(ctx); err != nil {
+		return nil, err
+	}
+	return st, nil
+}

@@ -27,7 +27,7 @@ func pipelineTestResponse(body *trackingBody, mutate func(*http.Response)) *http
 		Header: http.Header{
 			"Date":           {pipelineT1.Format(http.TimeFormat)},
 			"Cache-Control":  {"max-age=60"},
-			"Vary":           {"Accept-Language"},
+			"Vary":           {"Accept-Encoding"},
 			"Content-Type":   {"text/html"},
 			"Content-Length": {"10"},
 		},

@@ -1,8 +1,13 @@
 diff --git a/orchestration/orchestrator.go b/orchestration/orchestrator.go
-index ca63061..4a97443 100644
+index ca63061..cf4e3cf 100644
 --- a/orchestration/orchestrator.go
 +++ b/orchestration/orchestrator.go
-@@ -11,6 +11,7 @@ import (
+@@ -7,10 +7,12 @@ import (
+ 	"strconv"
+ 	"sync"
+ 	"sync/atomic"
++	"time"
+ 
  	pkgerrors "github.com/pkg/errors"
  	"github.com/rs/zerolog"
  
@@ -10,7 +15,7 @@ index ca63061..4a97443 100644
  	"github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
  	"github.com/cloudflare/cloudflared/config"
  	"github.com/cloudflare/cloudflared/connection"
-@@ -40,6 +41,7 @@ type Orchestrator struct {
+@@ -40,6 +42,7 @@ type Orchestrator struct {
  	flowLimiter cfdflow.Limiter
  	// Origin dialer service to manage egress socket dialing.
  	originDialerService *ingress.OriginDialerService
@@ -18,7 +23,16 @@ index ca63061..4a97443 100644
  	// httpRequestAuthorizer is process-local and persists across configuration updates.
  	httpRequestAuthorizer connection.HTTPRequestAuthorizer
  	log                   *zerolog.Logger
-@@ -89,6 +91,7 @@ func newOrchestrator(
+@@ -48,6 +51,8 @@ type Orchestrator struct {
+ 	shutdownC <-chan struct{}
+ 	// Closing proxyShutdownC will close the previous proxy
+ 	proxyShutdownC chan<- struct{}
++	// shutdownDone is closed after the proxy/cache shutdown sequence finishes.
++	shutdownDone chan struct{}
+ }
+ 
+ func NewOrchestrator(ctx context.Context,
+@@ -89,9 +94,11 @@ func newOrchestrator(
  		tags:                  tags,
  		flowLimiter:           cfdflow.NewLimiter(config.WarpRouting.MaxActiveFlows),
  		originDialerService:   config.OriginDialerService,
@@ -26,7 +40,11 @@ index ca63061..4a97443 100644
  		httpRequestAuthorizer: httpRequestAuthorizer,
  		log:                   log,
  		shutdownC:             ctx.Done(),
-@@ -224,6 +227,7 @@ func (o *Orchestrator) updateIngress(ingressRules ingress.Ingress, warpRouting i
++		shutdownDone:          make(chan struct{}),
+ 	}
+ 	if err := o.updateIngress(*config.Ingress, config.WarpRouting); err != nil {
+ 		return nil, err
+@@ -224,6 +231,7 @@ func (o *Orchestrator) updateIngress(ingressRules ingress.Ingress, warpRouting i
  		o.httpRequestAuthorizer,
  		o.log,
  	)
@@ -34,3 +52,32 @@ index ca63061..4a97443 100644
  	o.proxy.Store(proxy)
  	o.config.Ingress = &ingressRules
  	o.config.WarpRouting = warpRouting
+@@ -303,11 +311,26 @@ func (o *Orchestrator) GetFlowLimiter() cfdflow.Limiter {
+ 
+ func (o *Orchestrator) waitToCloseLastProxy() {
+ 	<-o.shutdownC
++	defer close(o.shutdownDone)
+ 	o.lock.Lock()
+-	defer o.lock.Unlock()
+-
+ 	if o.proxyShutdownC != nil {
+ 		close(o.proxyShutdownC)
+ 		o.proxyShutdownC = nil
+ 	}
++	o.lock.Unlock()
++
++	if o.cacheEngine != nil {
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++		if err := o.cacheEngine.Close(ctx); err != nil {
++			o.log.Warn().Err(err).Msg("cache store shutdown incomplete")
++		}
++		cancel()
++	}
++}
++
++// WaitForShutdown blocks until the proxy and cache shutdown sequence completes.
++// The caller joins this with the process WaitGroup so a bounded cache drain is
++// not cut short by process exit.
++func (o *Orchestrator) WaitForShutdown() {
++	<-o.shutdownDone
+ }

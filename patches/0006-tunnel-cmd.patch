@@ -1,0 +1,19 @@
+diff --git a/cmd/cloudflared/tunnel/cmd.go b/cmd/cloudflared/tunnel/cmd.go
+index 8896c8d..d7bd1e1 100644
+--- a/cmd/cloudflared/tunnel/cmd.go
++++ b/cmd/cloudflared/tunnel/cmd.go
+@@ -472,6 +472,14 @@ func StartServer(
+ 		return err
+ 	}
+ 
++	// Join the cache/proxy shutdown sequence so a bounded cache drain is not cut
++	// short by process exit. The orchestrator closes shutdownDone after Close.
++	wg.Add(1)
++	go func() {
++		defer wg.Done()
++		orchestrator.WaitForShutdown()
++	}()
++
+ 	metricsListener, err := metrics.CreateMetricsListener(&listeners, c.String("metrics"))
+ 	if err != nil {
+ 		log.Err(err).Msg("Error opening metrics server listener")

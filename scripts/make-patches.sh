@@ -36,3 +36,4 @@ gen 0002-config config/configuration.go
 gen 0003-orchestration-config orchestration/config.go
 gen 0004-orchestrator orchestration/orchestrator.go
 gen 0005-tunnel-config cmd/cloudflared/tunnel/configuration.go
+gen 0006-tunnel-cmd cmd/cloudflared/tunnel/cmd.go

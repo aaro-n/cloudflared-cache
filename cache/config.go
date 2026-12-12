@@ -103,6 +103,7 @@ type Config struct {
 	DiskPath          string
 	MaxSize           int64
 	MaxObjectSize     int64
+	MinFreeBytes      int64
 	MemoryIndexBudget int64
 	Durability        Durability
 
@@ -127,6 +128,7 @@ func DefaultConfig() Config {
 		DiskPath:          DefaultDiskPath,
 		MaxSize:           DefaultMaxSize,
 		MaxObjectSize:     DefaultMaxObjectSize,
+		MinFreeBytes:      0,
 		MemoryIndexBudget: DefaultMemoryIndexBudget,
 		Durability:        DurabilityMeta,
 		Defaults: Freshness{
@@ -185,6 +187,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxObjectSize > c.MaxSize {
 		add("CFG-005", "max_object_size (%d) must be <= max_size (%d)", c.MaxObjectSize, c.MaxSize)
+	}
+	if c.MinFreeBytes < 0 {
+		add("CFG-005", "min_free_bytes must be >= 0")
 	}
 	if c.MemoryIndexBudget <= 0 {
 		add("CFG-005", "memory_index_budget must be > 0")

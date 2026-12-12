@@ -76,6 +76,7 @@ type ConfigLayer struct {
 	DiskPath          Optional[string]       `yaml:"directory"`
 	MaxSize           Optional[FlexByteSize] `yaml:"max_size"`
 	MaxObjectSize     Optional[FlexByteSize] `yaml:"max_object_size"`
+	MinFreeBytes      Optional[FlexByteSize] `yaml:"min_free_bytes"`
 	MemoryIndexBudget Optional[FlexByteSize] `yaml:"memory_index_budget"`
 	Durability        Optional[Durability]   `yaml:"durability"`
 

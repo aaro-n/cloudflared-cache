@@ -39,11 +39,18 @@ const (
 
 func (r bypassReason) Error() string { return string(r) }
 
+// variantHashVersionString is the D52 AE-only variant identity version. It is
+// independent of baseKeyVersion and the disk schema version.
+const variantHashVersionString = "v2"
+
 // variantHashVersion is the internal schema tag for the variant hash encoding.
-var variantHashVersion = []byte("v1")
+var variantHashVersion = []byte(variantHashVersionString)
 
 // parseVaryNames parses response Vary field lines into normalized explicit
 // names. The implicit accept-encoding dimension is deliberately not included.
+//
+// This is the generic T2a primitive; production response paths must use
+// parseVaryNamesAEOnly (PD-01 B / D52), which rejects every non-AE dimension.
 //
 // Precedence: an invalid non-empty member wins over "*"; both make the response
 // unstorable. On any non-supported outcome the returned names are nil.
@@ -88,6 +95,21 @@ func parseVaryNames(fieldValues []string) ([]string, varyOutcome) {
 	}
 	sort.Strings(names)
 	return names, varySupported
+}
+
+// parseVaryNamesAEOnly applies PD-01 B: v1 supports only the implicit
+// Accept-Encoding dimension. Any explicit non-AE Vary field makes the response
+// unstorable; explicit Accept-Encoding is deduplicated into the implicit
+// dimension.
+func parseVaryNamesAEOnly(fieldValues []string) ([]string, varyOutcome) {
+	names, outcome := parseVaryNames(fieldValues)
+	if outcome != varySupported {
+		return nil, outcome
+	}
+	if len(names) != 0 {
+		return nil, varyUnsupported
+	}
+	return nil, varySupported
 }
 
 // variantKeyFor computes the variant key from the request headers. It is the

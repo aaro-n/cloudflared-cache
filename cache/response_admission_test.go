@@ -237,12 +237,11 @@ func TestEvaluateResponseAdmission(t *testing.T) {
 			wantAdmission: responseNotAdmissible, wantReason: responseReasonVaryInvalid,
 		},
 		{
-			name: "vary names retained",
+			name: "non-AE vary rejected",
 			resp: admissionResponse(200, 10, func(resp *http.Response) {
 				resp.Header.Set("Vary", "Accept-Language")
 			}),
-			wantAdmission: responseAdmissible, wantReason: responseReasonAdmissible,
-			wantVaryNames: []string{"accept-language"},
+			wantAdmission: responseNotAdmissible, wantReason: responseReasonVaryInvalid,
 		},
 		{
 			name: "content-encoding empty",
@@ -513,7 +512,7 @@ func TestEvaluateResponseAdmissionDoesNotMutateOrConsume(t *testing.T) {
 	decision := variantEligibleDecision(t, req)
 	resp := &http.Response{
 		StatusCode:    http.StatusOK,
-		Header:        http.Header{"Vary": {"Accept-Language"}, "Content-Type": {"text/html"}},
+		Header:        http.Header{"Vary": {"Accept-Encoding"}, "Content-Type": {"text/html"}},
 		ContentLength: 7,
 		ProtoMajor:    1,
 		Body:          body,
