@@ -5,10 +5,10 @@
 核心定位：**静态文件 / 指定目录缓存**。参考 nginx `proxy_cache`、Varnish、ATS、Souin、Trickster 等实现，但以 cloudflared 的 RoundTripper、ingress、配置和生命周期为准，不追求 nginx 兼容。只缓存显式配置的路径或目录，未匹配一律旁路；无 Validator 的周期性 SHA-256 主动探测已 Deferred from v1，属于后续可选增强。
 
 - 部署形态：本项目仓库不保存上游代码，发布时按 tag + commit 拉取官方 cloudflared，复制 `cache/`、应用 `patches/` 组装后编译成单二进制；缓存模块路径 `github.com/cloudflare/cloudflared/cache`。不引入 Nginx/Traefik/Souin。
-- 当前阶段：Phase 0 已完成；配置解析/引擎骨架与 4 个接入补丁在代码树中。这里不把接入补丁称为 `implementation-plan.md` 的 T2。
-- 当前状态：`Engine.RoundTrip` 仍是透传骨架，实际缓存策略、存储及读写均未实现；本轮已组装锁定上游并通过构建、相关包测试、cache race/vet 与补丁边界检查，但这不代表缓存功能验收完成。
-- 自动化状态：本地组装/门禁脚本存在；GitHub Actions、每日上游同步、自动 PR、漏洞扫描和 Release workflow 尚未落地。
-- 上游基线：`cloudflared 2026.3.0`（commit `d2a87e9`，Go 1.24.0）
+- 当前阶段：成熟项目研究与总体设计已收敛；T1–T3d/D50 已实现，T4 存储设计已由 D52 冻结，T4a–T4e 已实现，T4f 未开始。
+- 当前状态：`Engine.RoundTrip` 仍不 lookup/store/HIT；存储、MISS/HIT、singleflight、304、stale、Admin 与指标尚未实现。
+- 自动化状态：test-image/release-image 工作流已存在；每日上游同步 PR、漏洞扫描和完整发布流程尚未落地。
+- 上游基线（D51）：`cloudflared 2026.12.0`（commit `735442ba3f83806cb7e9c350d94b1b3904de1638`，Go `1.27.4`）
 
 ## 文档导航
 
@@ -21,7 +21,7 @@
 | [`docs/requirements.md`](docs/requirements.md) | 合并规范、讨论增量、GTS 实测后的需求基线与验收条件 |
 | [`docs/static-cache.md`](docs/static-cache.md) | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 |
 | [`docs/rule-model.md`](docs/rule-model.md) | Cloudflare Cache Rules、CloudFront cache policies/behaviors 对比与规则模型 |
-| [`docs/decisions.md`](docs/decisions.md) | D1-D43 架构决策，含状态和理由 |
+| [`docs/decisions.md`](docs/decisions.md) | D1-D52 架构决策，含状态和理由 |
 | [`docs/architecture.md`](docs/architecture.md) | 组件、状态机、接口、存储、并发、热更新 |
 | [`docs/config-reference.md`](docs/config-reference.md) | 完整 YAML/环境变量/默认值/校验/示例 |
 | [`docs/gotosocial.md`](docs/gotosocial.md) | GTS 响应头实测、隐私语义、预设、待确认问题 |
@@ -68,17 +68,18 @@
 | 项目 | 值 |
 | --- | --- |
 | 仓库 | `github.com/cloudflare/cloudflared` |
-| 版本 | `2026.3.0`（tag） |
-| commit | `d2a87e9` |
-| Go 指令 | `go 1.24.0` |
-| 本机 Go | `1.24.4` |
+| 版本 | `2026.12.0`（tag） |
+| commit | `735442ba3f83806cb7e9c350d94b1b3904de1638` |
+| Go | `1.27.4` |
+| 本机默认 Go | `1.24.4`（验证时使用 `GOTOOLCHAIN=go1.27.4`） |
 | 许可证 | Apache-2.0 |
 
-选择 `2026.3.0` 的原因：
+选择 `2026.12.0` 的原因（D51）：
 
-- 上游 `master`（`60656a9`）已要求 `go 1.27.4`，最新发布版 `2026.12.0` 同样要求 `go 1.27.4`。
-- 本机是 Go 1.24.4，`2026.3.0` 是仍声明 `go 1.24.0` 的最近发布版，可以在不下载新 toolchain 的情况下构建和测试。
-- 后续升级到 2026.5+ 需要先升级 Go toolchain，或启用 `GOTOOLCHAIN=auto`。
+- 与 `upstream.lock` 一致，避免为了适应本机旧工具链而回退上游。
+- 项目维护以锁定上游为准，不以当前开发机器方便与否为准。
+- 本机默认 Go 1.24.4 可通过 `GOTOOLCHAIN=go1.27.4` 使用锁定工具链；2026-12-12 已完成实际组装、构建与测试。
+- 历史勘察/审计中出现的 2026.3.0 是当时基线，不回写；当前验收以 D51 为准。
 
 ## 目录
 
@@ -87,7 +88,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── cache/                    # 缓存引擎源码（组装时复制进上游模块）
 ├── patches/                  # 4 个补丁文件（0002 预留）
 ├── scripts/                  # 上游检测/组装/门禁（发布流程待落地）
-├── .github/                  # CI（待落地）
+├── .github/                  # test-image/release-image 工作流；上游同步/漏洞扫描待落地
 ├── docs/                     # 需求、决策、架构、配置、测试、运维、上游维护
 ├── upstream.lock             # 上游 tag + commit + go 版本
 ├── .build/                   # 组装产物与上游代码（git 忽略）
@@ -96,24 +97,24 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 
 `cache/` 是本仓库的自有包；组装时复制到上游模块内，成为 `github.com/cloudflare/cloudflared/cache`，因此 `go build ./...`、`go test ./...` 按普通包工作，不需要 `replace`/`go.work`/overlay。当前仓库有 4 个补丁文件（0001、0003、0004、0005）；0002 仍预留，且每次组装都必须重新验证补丁。
 
-上游代码不进入本仓库：目标流程是按 `upstream.lock` 的 tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41）。CI 和 Release workflow 当前尚未落地。
+上游代码不进入本仓库：目标流程是按 `upstream.lock` 的 tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41）。test-image/release-image 工作流已存在；上游同步 PR、漏洞扫描和完整发布流程尚未落地。
 
 ## 构建与测试
 
 仓库不含上游代码。先组装，再构建/测试：
 
 ```sh
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off ./scripts/assemble.sh 2026.3.0
-cd .build/2026.3.0
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go build ./...
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go test ./cache/...
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+cd .build/2026.12.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build ./...
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test ./cache/...
 ```
 
 当前网络访问 `proxy.golang.org` 会超时，但 `goproxy.cn` 可用。缓存实现后的完整测试命令见 [`docs/testing.md`](docs/testing.md)。
 
 ## 下一步
 
-1. 决策状态见 [`docs/decisions.md`](docs/decisions.md)：D8/D9/D10/D20/D21/D24、D40/D41 已 Accepted；D42（Accept-Encoding 与上游 Transport 的有效表示）和 D43（配置来源合并粒度）仍为 Proposed。
-2. 代码现状：环境变量/JSON/YAML 解析和引擎骨架存在；`Engine.RoundTrip` 仍透传。仓库中有 4 个补丁文件，但只有组装验证通过后才算应用成功。
-3. 按 [`docs/schedule.md`](docs/schedule.md) 与 [`docs/implementation-plan.md`](docs/implementation-plan.md) 继续实现：先补配置来源独立加载/启动测试；D43 确认后再接多源 merge；用真实 Transport 测试确认 D42，M0 推荐对表示不确定请求旁路。未确认前不得接入依赖猜测的配置 merge 或 Accept-Encoding variant HIT。
+1. 决策状态见 [`docs/decisions.md`](docs/decisions.md)：D42/D43/D44/D50/D51/D52 已 Accepted；PD-01 B（AE-only）已 Accepted；PD-02/12/17 等在对应后续阶段决定。
+2. 代码现状：T1–T3d/D50 已实现；`Engine.RoundTrip` 仍不 lookup/store/HIT。T4 设计已冻结，下一步是 T4a。
+3. 按 [`docs/review/t4-implementation-plan.md`](docs/review/t4-implementation-plan.md) 与 [`docs/review/t4-test-matrix.md`](docs/review/t4-test-matrix.md) 实施 T4a–T4f；T4 完成不等于开放 HIT/MISS。
    - 默认只启用 `/assets` 安全配置，`/fileserver` 保持关闭；周期性主动 PROBE 属于 v1 后可选增强。

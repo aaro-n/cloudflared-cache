@@ -6,7 +6,7 @@
 
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
-| D1 | 上游基线锁定 cloudflared 2026.3.0 | Accepted |
+| D1 | 上游基线锁定 cloudflared 2026.3.0 | Superseded by D51 |
 | D2 | 缓存接入点在 `proxyHTTPRequest` 的 `RoundTrip` 调用处 | Accepted |
 | D3 | 配置以 Docker 环境变量 + JSON 规则为主，YAML 为兼容 | Accepted |
 | D4 | 使用标准库文件存储，不引入嵌入式 KV | Accepted |
@@ -51,16 +51,21 @@
 | D43 | 配置来源优先级的合并粒度（字段级覆盖 + ConfigLayer） | Accepted（2026-12-06） |
 | D44 | v1 规则匹配仅限请求阶段属性；响应头规则匹配条件延期至 v2，响应侧安全检查由响应准入独立负责 | Accepted（2026-12-06） |
 | D50 | v1 缓存身份使用固定 scheme 字面量（C1）；`X-Forwarded-Proto`/`URL.Scheme` 不决定 scheme；`keyDefaultPort=443`；`baseKeyVersion=v2` | Accepted（2026-12-11） |
+| D51 | 上游基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`，取代 D1 | Accepted（2026-12-12） |
+| D52 | T4 存储层设计冻结：Variant 独立文件、Metadata allowlist、原子发布、none/sync durability、单进程恢复与租约、Linux v1 | Accepted（2026-12-12） |
+| D53 | T5 单请求 MISS 写入契约：`none→none`、`meta/full→sync`；HEAD/204 不写；EOF+长度+Trailer 校验后提交 | Accepted（2026-12-12） |
+| D54 | T6 HIT + MISS singleflight 契约：只服务新鲜对象、HEAD 不读缓存、按完整 objectIdentity 合并、HIT 重算 Age、等待者上限为内部常量；HIT 复用请求准入、必释放读引用、singleflight 不承担正确性 | Accepted（2026-12-12） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
 ## 2. 关键决策说明
 
-### D1 上游基线
+### D1 上游基线（Superseded by D51）
 
 - 选择 `2026.3.0`（commit `d2a87e9`，`go 1.24.0`）。
 - 原因：本机 Go 1.24.4；master 和 2026.12.0 都要求 Go 1.27.4。
 - 后果：升级到 2026.5+ 需要先升级 Go toolchain；升级前必须跑代理回归测试。
+- **2026-12-12：由 D51 取代。** 当前基线为 `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。
 
 ### D2 接入点
 
@@ -269,13 +274,15 @@
 - 发布仓库是本项目的**独立组装仓库**（非 Fork），其中不含上游代码。
 - 产物发布到 **GitHub Releases**：多架构二进制、`SHA256SUMS`、SBOM。
 - 容器镜像可选：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时。
-- 版本命名：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
+- 版本命名：`v<上游tag>-cache.<n>`，例如 `v2026.12.0-cache.1`。
 
 ### D42 Accept-Encoding 与上游 Transport（Accepted，含 D42b 缓存表示契约）
 
 状态：**Accepted（2026-12-06，维护者裁决）。** D42a 事实调查已完成（见下）；D42b 缓存表示契约按本节执行，是 T2/T3 实现的唯一 AE 语义依据。
 
 事实（cloudflared `2026.3.0` + Go `1.24.4` stdlib；2026-12-06 D42a 实测，数据与夹具见 `phase0-recon.md` §4.4）：
+
+> 基线提醒：以上事实采集于旧基线。D51 已把构建基线切到 `2026.12.0` + Go `1.27.4`；T5/T6 任何依赖 Transport 自动压缩/解压语义的实现前，必须在新基线上复验同一矩阵，不得直接沿用旧结论。
 
 - `ingress/origin_service.go` 的 `newHTTPTransport` 未设置 `DisableCompression`（默认 `false`）。
 - 请求缺失 `Accept-Encoding` 时，Transport 自动补 `gzip` 并对 gzip 响应透明解压：缓存层收到的响应被**删除 `Content-Encoding` 与 `Content-Length` 头**、`ContentLength=-1`、Body 为解压后明文（`resp.Uncompressed=true`）。
@@ -391,6 +398,142 @@ M0 优先建议仍是**方案 B（保留 Transport 默认行为 + 保守旁路�
 - 适用范围：cloudflared 进程内、由 ingress hostname/path 选择单一 origin 的 v1 缓存；不适用于旁路代理、多租户共享缓存或按外部 scheme 区分内容的部署。
 
 影响：删除 `errKeyInvalidForwarded`/`reasonInvalidForwardedProto` 及相关旁路测试；更新端口归一化/规则匹配测试；新增 XFP/URL.Scheme 等价性与 Header 不变性测试。详细测试规格见 `docs/review/pd15-adr-proposal.md` §5。E-001 保留为信息性证据；A-01 retired。
+
+### D51 上游基线切换为 cloudflared 2026.12.0（Accepted）
+
+状态：**Accepted（2026-12-12，维护者批准）。** 取代 D1。
+
+决策：
+
+- 上游 tag：`2026.12.0`；annotated tag 对象 `cf9568565b199c1b9ad1d37422778837fed28886`；解引用 commit `735442ba3f83806cb7e9c350d94b1b3904de1638`。
+- Go：`1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`（或安装同版本工具链）。
+- `upstream.lock` 是该基线的唯一机器可读来源；组装脚本必须校验组装 HEAD 等于锁文件 commit。
+- 所有当前操作文档、脚本、CI 使用该基线；带日期的历史审计/验证记录保留其原始基线，不回写。
+- 实际验证：2026-12-12 在 `2026.12.0` / commit `735442ba...` / Go 1.27.4 上执行 `./scripts/verify.sh 2026.12.0` 通过，详见 `verification.md`。
+- D42a 的 AE/Transport 事实采集于 `2026.3.0` + Go 1.24.4；不得把该事实直接当作 `2026.12.0` + Go 1.27.4 的运行时证明。T5/T6 任何依赖 AE 自动压缩/解压语义的实现前，必须在新基线上复验。
+
+### D52 T4 存储层设计冻结（Accepted）
+
+状态：**Accepted（2026-12-12，维护者批准）。** 仅冻结 T4 存储层，不授权 Engine 接线、HIT/MISS 或 T5+。
+
+适用范围：单进程、Linux（含 WSL2 ext4）；Windows 上禁用缓存并 passthrough。多进程共享同一 cache root 不在 v1。
+
+**1. 对象身份与布局**
+
+- 对象键 = Base Key hash + Variant hash；Base Key 版本沿用 D50 `v2`；`variantHashVersion` 是独立版本空间，AE-only 冻结为 `v2`。
+- 每个 Variant 独立元数据文件与独立 Body 路径：
+  - `<root>/v1/meta/<k0:2>/<k2:4>/<baseHash>/<variantHash>.json`
+  - `<root>/v1/bodies/<k0:2>/<k2:4>/<baseHash>/<variantHash>/<generation>.body`
+- 路径只使用 hash，不暴露 URL/Path/Query。
+- 旧完整 Vary 格式（`variantHashVersion=v1`）不读取、不迁移；启动时隔离或清理。
+
+**2. Metadata allowlist**
+
+- 允许：disk schema version、base key version/hash、variant hash/version、generation、revision、HTTP status、允许持久化的响应头、body length、body SHA-256、Content-Encoding、ETag、Last-Modified、freshness 所需时间、last access snapshot。
+- 禁止：原始 URL/Path/Query、Cookie、Authorization、Signature、完整请求头、原始 Accept-Encoding、token。
+- 响应头使用允许列表，不无差别持久化所有源站头。
+- last access 以内存索引为主；metadata 只在提交/淘汰/优雅关闭等有界时机写快照，不为每次读取改写 metadata。恢复缺失/损坏时回退到 metadata mtime。
+
+**3. 原子发布**
+
+- 临时文件与目标同一文件系统；Body 临时写入 → 可选 fsync → rename；metadata 临时写入 → 可选 fsync → rename；索引只在 Body/metadata 长度、SHA-256、generation 配对校验通过后注册。
+- Body 先发布，metadata 后发布；临时文件永不视为有效对象。
+- 崩溃后允许丢对象，不允许命中半成品。
+
+**4. Durability**
+
+- 默认 `none`：只保证同文件系统 rename 的可见性原子；不承诺断电后的文件持久性；启动必须校验配对、长度和 SHA-256。
+- 可选 `sync`：显式承担文件与父目录 fsync 的持久性保证。
+- 不得把 `none` 描述为具备断电持久性。
+
+**5. Recover / lease / index**
+
+- Store 在 Recover 完成前不 Ready。
+- 启动扫描：临时文件、孤儿 Body、缺 Body 的 metadata、损坏 JSON、长度/hash 不符、schema 不兼容 → 隔离或清理，不注册。
+- 旧对象若已过期，恢复为 stale，不得恢复为 fresh。
+- 恢复失败按 LIFE-002：禁用缓存、记录错误、Tunnel 继续 passthrough。
+- 单一写租约按 `baseKey||variantHash`；读租约通过打开 fd 保持，淘汰/替换/删除必须等待租约归零。
+- 内存索引不是权威数据源，必须可从磁盘重建；分片是实现细节，不作为验收合同。
+
+**6. 非目标**
+
+- 不解决 PD-02/PD-12/PD-17/PD-05/PD-19；T4 只预留 `Content-Encoding` 表示字段，CE 支持集合由后续阶段决定。
+- 不实现 HTTP 准入、304、stale、singleflight、Admin、指标、Engine 接线、HIT/MISS。
+
+### D54 T6 HIT + MISS singleflight 契约（Accepted）
+
+状态：**Accepted（2026-12-12，维护者批准）。** 仅冻结 T6 的读取路径与并发合并契约，不授权 304/再验证、stale、失效、Range、Admin/指标/X-Cache 或新增配置字段；实现为后续 TDD 任务。
+
+适用范围：`cache/` 内 GET 的 Store lookup、新鲜 HIT 回放与同 Variant MISS 合并；不改变 D14/D15/D17/D53 的状态。
+
+**1. 服务范围（F1）**
+
+- 只服务新鲜对象：`serviceable(now) = !Revalidate && !FreshUntil.IsZero() && now < FreshUntil`。
+- 过期、`no-cache`/需 revalidate、stale（含 grace）→ 视为 MISS 回源；读路径不删除对象。
+- 不发 304、不做 stale-while-refresh（属 T7/T8）。
+
+**2. HEAD（F2）**
+
+- T6 不读缓存：HEAD 直接回源，不 lookup、不写。
+- 如需 HEAD 由 GET 元数据提供，列入后续独立任务。
+
+**3. 合并键（F3）**
+
+- singleflight 分组键为完整 `objectIdentity`（BaseKey + Variant），不是 BaseKey。
+- AE-only 下 Variant hash 仅取决于规范化请求 `Accept-Encoding`。
+
+**4. HIT 合成（F4）**
+
+- 回放 metadata allowlist 内的端到端响应头，并经 `filterResponseHeaders` 二次过滤。
+- 设置 `Content-Length` 头与 `resp.ContentLength`；按架构 §7 重算 `Age`，不复用存储值。
+- `X-Cache` 保持默认关闭（属 T10）。
+
+**5. 等待者上限（F5）**
+
+- 等待者上限为内部常量（不新增配置字段）；超上限直接 bypass 回源，不返回 503。
+
+**6. 三个实现边界**
+
+1. **HIT 必须再次检查请求准入**：不能仅凭 BaseKey+Variant 命中就返回；Authorization、Cookie、方法及其他既有 bypass 条件仍然有效（复用 T2 请求准入结果）。
+2. **读取必须正确释放 T4 读引用**：正常读完、提前关闭、读取出错都必须释放，不得因 HIT 被客户端中断而阻塞 Evict/Invalidate。
+3. **singleflight 不承担缓存正确性**：仅减少同 Variant 重复回源；leader 提交后等待者重新 lookup，leader 失败/未提交时等待者自行回源，等待者取消不影响 leader，超上限 bypass 不返回 503，**不允许等待者复用 leader 的响应 Body**。
+
+**7. 非目标**
+
+- 不实现客户端条件请求与 304、stale serving、Range、失效、Admin/指标/X-Cache、新配置字段。
+
+### D53 T5 单请求 MISS 写入契约（Accepted）
+
+状态：**Accepted（2026-12-12，维护者批准）。** 仅冻结 T5 单请求写路径，不授权 HIT/MISS、lookup、singleflight、304、stale、Range 或失效；Engine 对读取仍是 passthrough。
+
+适用范围：`cache/` 内的单请求 MISS 写入；不改变 D14/D15 的状态。
+
+**1. durability 映射**
+
+`Config.Durability` 到 T4 Store `durabilityMode` 的映射冻结为：
+
+| Config.Durability | Store durability | 语义 |
+| --- | --- | --- |
+| `none` | `none` | 只保证同文件系统 rename 可见性，不承诺断电持久性 |
+| `meta` | `sync` | 使用 T4 已实现的完整同步流程，保证不弱于配置要求 |
+| `full` | `sync` | Body、Metadata 及相关目录同步 |
+
+- 0.1.0 中 `meta` 可能执行比最低要求更强的同步；这是为了避免配置承诺高于实际保证。
+- 不在 T5 扩展 T4 durability 实现；将来有性能证据再拆分 metadata-only 与 full。
+
+**2. HEAD / 204**
+
+- T5 不缓存 HEAD：不写入 Store。
+- T5 不缓存 204：不写入 Store，也不创建空 Body 对象。
+- GET 继续由既有准入判断；200/203 在满足既有准入与其他缓存条件时可进入写入流程。
+- 不为支持 204 空对象增加新的 Store 状态或特殊处理。D14/D15 的状态不变；若 v1 最终需要缓存 204，必须另行排期实现。
+
+**3. 提交与错误隔离**
+
+- 只有完整读到 EOF、写入长度等于 `Content-Length`、Trailer 复查通过后，才调用 T4 提交原语。
+- 客户端提前关闭、origin 读错、长度不符、Trailer 复查失败、超 `max_object_size`：abort，不提交。
+- 缓存侧写失败、容量不足、关闭/取消不得截断、替换或修改 origin 的 Status/Header/Content-Length/Body。
+- 不改变响应语义；不开放 HIT/MISS；不增加缓存读取路径。
 
 ## 3. 已确认的决策（2026-12-05）
 

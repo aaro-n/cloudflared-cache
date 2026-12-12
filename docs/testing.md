@@ -73,6 +73,8 @@ type failFS struct {
 | STORE-003 | max_size/max_object_size；LRU；失效优先；租约；磁盘低水位 |
 | STORE-004 | 正常/异常重启；孤儿 Body；缺 Body 元数据；损坏 JSON；不兼容 schema；符号链接拒绝；目录/文件权限 |
 
+T4 的冻结测试规格见 `docs/review/t4-test-matrix.md`（T4a–T4f）；本表只保留需求级映射，不重复 T4 细节。
+
 ### 3.4 新鲜度、验证、探测
 
 > FRESH 条件验证是核心缓存能力；PROBE-001..004 的周期性主动探测、EDF 和内容哈希审计是可选增强，Deferred from v1，不是 v1 发布门槛。未纳入某个版本时应将这些测试标为 N/A/Deferred，而不是失败或通过。
@@ -344,7 +346,178 @@ D50 于 2026-12-11 Accepted，取代 D16；P0–P3 已按 TDD 实现（`key.go`�
 | T3d passthrough 不变 | `TestEngineT3d*` 既有用例 | 响应/Header/StatusCode/Body/错误不变；origin 调用次数不变；无 HIT；Body 不读不关 |
 | 版本 | `TestBaseKeyVersionIsolation` | `baseKeyVersion=="v2"`；硬编码 v1 预映像哈希不同 |
 
-**验证：** `go test`/`-race`/`vet`/`-cover`（86.9%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未开放 HIT，未启动 T4。
+**验证：** `go test`/`-race`/`vet`/`-cover`（86.9%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未开放 HIT；T4 设计已冻结，T4a 已实现。
+
+### 3.20 T4a 对象身份、schema、metadata allowlist、Variant 布局（已实现）
+
+D52/PD-01 B 的 T4a 切片已按 TDD 实现；HIT/MISS 未开放。T4b 见 §3.21，T4c 见 §3.22，T4d 见 §3.23，T4e 见 §3.24，T4f 见 §3.25。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| AE-only 身份 | `TestT4AParseVaryNamesAEOnly`、`TestEvaluateResponseVariantNonAERejected` | 缺失/空/仅 AE 允许；`Accept-Language`、`X-Custom`、混合字段、非法成员 → 不可存储；`Vary: *` → `varyNeverStore`；显式 AE 去重 |
+| 变体版本 | `TestT4AVariantHashVersionV2` | `variantHashVersion=v2`；与 Base Key v2 独立判断 |
+| 对象身份 | `TestT4AObjectIdentityVersions` | Base Key v2、Variant v2；v1、短 hash、大写 hash 拒绝 |
+| 磁盘 schema | `TestT4ADiskSchemaVersions` | schema `v1`/metadata format `v1`；不兼容版本、零 generation、非法状态/长度/hash/年龄拒绝 |
+| Metadata allowlist | `TestT4AMetadataHeaderAllowlist`、`TestT4AMetadataJSONPrivacy` | 仅允许 Cache-Control/Content-Type/Date/Expires/Etag/Last-Modified/Vary/Content-Encoding/Content-Language；Set-Cookie/Cookie/Authorization/Connection/Age/CL/TE/未知头拒绝；JSON 无原始 URL/Query/身份头 |
+| Metadata 构建 | `TestT4AMetadataFromSnapshot` | 仅 ready snapshot；过滤非 allowlist 头；保留 ETag/Last-Modified/Content-Encoding；非法 body hash 拒绝 |
+| Variant 布局 | `TestT4ALayoutVariantIndependent`、`TestT4ALayoutHashOnly`、`TestT4ALayoutSharding` | 每 Variant 独立 meta/body；路径只含 hash；分片 `<k0:2>/<k2:4>`；generation 只进 body |
+| 临时/trash 布局 | `TestT4ALayoutTempSameRoot` | temp/trash 位于 `<root>/v1` 下；拒绝 `..`/分隔符/safe-name 逃逸 |
+| 容量 | `TestT4ADiskSchemaVersions` | `body_length > max_object_size` 拒绝 |
+| 准入边界 | `TestT4AStorageEligibility`、`TestT4AMetadataServiceable` | notAdmissible/undecidable 不存；candidate 单独不是提交许可；fresh 可服务；no-cache/stale 可存但不可直接服务 |
+| 依赖/scope | `TestT4ANoForbiddenKVImports`、`TestT4ANoEngineStorageWiring`、`TestT4ANoHITMISSWiring` | 不引入 bbolt/Badger/Pebble/Redis；T4a 不接线 Engine；无 HIT/MISS/singleflight |
+
+**验证：** `go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go test -cover ./cache/...`（86.9%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未推送，未开放 HIT。
+
+### 3.21 T4b 临时文件、原子发布与 durability（已实现）
+
+T4b 实现 `publishObject`：Body 临时文件 → 可选 fsync → Body rename → Metadata 临时文件 → 可选 fsync → Metadata rename。`none` 只保证同文件系统 rename 可见性；`sync` 额外对文件与父目录执行 fsync。任何运行期错误都会回滚本次创建的文件；进程崩溃留下的孤儿 Body 由 T4c 恢复处理。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 正常发布 | `TestT4BPublishNone`、`TestT4BPublishEmptyBody` | Body/Metadata 最终路径存在；长度/SHA-256 与元数据一致；tmp 清空 |
+| none durability | `TestT4BPublishNone` | 不调用文件或目录 fsync |
+| sync durability | `TestT4BPublishSync` | Body/Metadata 各 1 次文件 fsync；各自父目录 1 次目录 fsync |
+| 超限 | `TestT4BPublishTooLarge` | 返回 `errPublishObjectTooLarge`；无最终对象；tmp 清空 |
+| Body 读取错误 | `TestT4BPublishBodyReadError` | 无最终对象；tmp 清空 |
+| Body 写入错误（磁盘满模拟） | `TestT4BPublishBodyWriteError` | 无最终对象；tmp 清空 |
+| Body rename 失败 | `TestT4BPublishBodyRenameError` | 无最终对象；tmp 清空 |
+| Metadata 创建/写入失败 | `TestT4BPublishMetadataCreateError`、`TestT4BPublishMetadataWriteError` | 已发布 Body 回滚；无 Metadata；tmp 清空 |
+| Metadata rename 失败 | `TestT4BPublishMetadataRenameKeepsOldMetadata` | 旧 Metadata 保持不变；新 Body 回滚 |
+| 目录 fsync 失败 | `TestT4BPublishSyncDirError` | sync 模式失败关闭；无最终对象 |
+| 取消 | `TestT4BPublishCanceled` | `context.Canceled`；无最终对象 |
+| 输入校验 | `TestT4BPublishInvalidInputs`、`TestT4BPublishInvalidMetadata` | nil body/非法 durability/空 FS/v1 identity/非法 metadata 拒绝 |
+
+**验证：** `go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go test -cover ./cache/...`（86.4%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未推送；T4b 本身不实现索引、恢复、租约、淘汰或 HIT/MISS（索引/恢复见 §3.22）。
+
+### 3.22 T4c 启动扫描、配对校验、索引重建与 Ready 契约（已实现）
+
+T4c 新增 `store_index.go`（单 map 索引、`serviceable` 判定）、`store_recover.go`（`store` 类型、`recover`、Ready/失败状态）与 `store_scan.go`（目录扫描、metadata/Body 配对、长度与 SHA-256 校验、清理、写探针、深度限制、符号链接拒绝、严格 JSON）。`storeFS` seam 扩展 `removeAll`/`readDir`/`stat`/`lstat`/`open`；`store_layout.go` 增加 `metadataRoot`/`bodyRoot`。恢复完成前 `ready()==false`；任一扫描/清理错误都会清空索引并保持未 Ready，调用方据此禁用缓存并继续 passthrough。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 启动扫描与索引重建 | `TestT4CRecoverRegistersValidObject`、`TestT4CRecoverScalesToManyObjects`、`TestT4CRecoverIsIdempotent` | 合法对象注册；48 对象分片扫描；重复扫描结果一致且不删除有效文件 |
+| 配对与长度 | `TestT4CRecoverRemovesLengthMismatch`、`TestT4CRecoverRemovesGenerationMismatch`、`TestT4CRecoverRemovesMetadataWithoutBody` | 不注册；metadata/Body 清理 |
+| SHA-256 | `TestT4CRecoverRemovesHashMismatch` | 不注册；配对文件清理 |
+| 损坏/不兼容元数据 | `TestT4CRecoverRemovesCorruptMetadata` | 非法 JSON、尾随 JSON、不兼容 schema/identity 均隔离，不崩溃 |
+| 未知字段 | `TestT4CRecoverRejectsUnknownMetadataFields` | 含 `raw_url` 等非 allowlist 字段的 metadata 被拒绝 |
+| 孤儿/旧 generation | `TestT4CRecoverRemovesOrphanBody`、`TestT4CRecoverRemovesOldGeneration` | 孤儿旧 Body 删除；当前 generation 保留 |
+| 临时/trash | `TestT4CRecoverRemovesTempFiles`、`TestT4CRecoverClearsTrash` | tmp 清空；trash 尽力清理 |
+| 符号链接/目录权限 | `TestT4CRecoverRejectsSymlinkBody`、`TestT4CRecoverRejectsSymlinkedRoot`、`TestT4CRecoverCreatesPrivateDirs` | Body 或扫描根为符号链接时拒绝；新建目录 0700 |
+| 清理失败/边界 | `TestT4CRecoverFailsOnCleanupError`、`TestT4CRecoverRejectsDeepDirectory`、`TestT4CRecoverRejectsOversizedMetadata` | 清理失败、超深目录、超大 metadata 均失败关闭 |
+| Ready/失败隔离 | `TestT4CRecoverRegistersValidObject`、`TestT4CRecoverFailsWhenRootNotWritable`、`TestT4CRecoverFailsWhenScanFails`、`TestT4CRecoverFailureAfterSuccessClearsIndex`、`TestT4CRecoverCanceled` | 恢复前/失败后不 Ready；失败清空索引；取消中止 |
+| 访问时间 | `TestT4CRecoverRestoresLastAccess` | 优先 metadata snapshot；缺失回退 metadata mtime |
+| stale | `TestT4CRecoverKeepsStaleButNotFresh`、`TestT4CIndexEntryServiceable` | 过期对象保留但不可直接服务；未来对象可服务 |
+| 索引基础 | `TestT4CIndexUpsertLookup`、`TestT4CIndexNilSafe` | 替换/查找/空索引安全；完整并发租约属 T4d |
+
+**验证：** `go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go test -cover ./cache/...`（86.1%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未推送；T4c 本身未实现租约/淘汰（T4d 见 §3.23），未接 Engine、无 HIT/MISS。启动期对通过结构检查的对象执行 SHA-256 校验；惰性/按需校验不作为 v1 要求（维护者 2026-12-12 已批准）。
+
+### 3.23 T4d 写入租约、generation fencing 与读引用（已实现）
+
+T4d 新增 `store_lease.go`（写租约、`commitObject`、generation 计数、`invalidate`/`evict`、pending Body 删除）与 `store_reader.go`（`openObject`、按 generation 的读引用、`objectReader`、Double Close 安全）。`store_index.go` 增加 `remove`/`snapshot`；`store_recover.go` 串行化扫描、活跃租约时返回 busy，并从恢复的 metadata generation 初始化 fence。提交全程持有写租约锁；发布后再次校验 fence，旧 generation 只能回滚，不能覆盖或删除新对象。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 写租约 | `TestT4DWriteLeaseSingleCommitter`、`TestT4DConcurrentWriteLeaseSingleWinner` | 同一 key 仅一个提交者；busy；release 幂等 |
+| 租约前置 | `TestT4DWriteLeaseRequiresReady`、`TestT4DAcquireWriteContextCanceled`、`TestT4DCommitRequiresValidLease` | 未 Ready/取消/外来或已释放租约拒绝 |
+| 提交与 generation | `TestT4DCommitRegistersAndAdvancesGeneration`、`TestT4DRecoverInitializesGenerationFence` | 提交注册并递增 generation；恢复后从 metadata 续接 fence |
+| 旧 generation 防护 | `TestT4DStaleCommitAfterInvalidate`、`TestT4DInvalidateDuringCommitRollsBack` | Invalidate 与 Commit 交错时旧提交回滚，不覆盖新状态 |
+| 读引用与替换/淘汰 | `TestT4DOpenEvictWaitsForClose`、`TestT4DCommitKeepsOldBodyForReaders` | 活跃读取期间 Body 不删除；引用归零后删除 |
+| Close 与读错误 | `TestT4DDoubleCloseReleasesOnce`、`TestT4DReadErrorReleasesLease` | Close 只释放一次；EOF/读错误最终释放 |
+| 取消 | `TestT4DContextCanceledOperations` | open/invalidate/commit 均返回 `context.Canceled` |
+| 恢复隔离 | `TestT4DConcurrentRecoverSerialized`、`TestT4DRecoverRejectsActiveLease` | 并发扫描串行；活跃租约时拒绝重扫且保持 Ready |
+| 并发索引/读写淘汰 | `TestT4DConcurrentIndexUpdates`、`TestT4DConcurrentOpenEvictRace` | race detector 通过；无提前删除 |
+
+**验证：** `go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go test -cover ./cache/...`（86.0%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未推送；T4d 直接删除 Body，trash/淘汰策略与重试归 T4e（见 §3.24）；未接 Engine、无 HIT/MISS。
+
+### 3.24 T4e 容量、淘汰、Trash 与 MinFreeBytes（已实现）
+
+T4e 新增 `store_capacity.go`（`storeLimits`、usage/reserved、`MinFreeBytes`、writable、maintain、`estimateMetadataLength`、`errCapacityExceeded`/`errFreeSpaceLow`/`errDiskCheckFailed`）、`store_evict.go`（Keep 到期优先、LRU、trash rename/删除/重试、body 删除重试）与 `store_disk_linux.go`/`store_disk_other.go`（Statfs、ENOSPC/EDQUOT/EMFILE 分类）。`store_lease.go` 提交预检/记账、evict 走 trash；`store_reader.go` touch `LastAccess`；`store_recover.go` 初始化账本并拒绝在途删除时重扫；`config.go`/`layer.go`/`yaml.go`/`env.go` 增加 `MinFreeBytes`。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 配置 | `TestT4EMinFreeBytesDefaultAndValidation`、`TestT4EMinFreeBytesFromEnv`、`TestT4EMinFreeBytesFromYAML`、`TestT4EMinFreeBytesLayer` | 默认 0；负数拒绝；env/YAML/layer 均解析 |
+| 容量与预留 | `TestT4ECapacityRejectsBeforeWrite`、`TestT4EConcurrentReservationsRespectBudget` | 超预算不写文件；并发预留不突破 max_size |
+| metadata 预留上界 | `TestT4ESmallBudgetAccountsMetadata`、`TestT4ESmallBudgetRejectsMetadataOverflow`、`TestT4ECommitNeverExceedsMaxSize`、`TestT4EConcurrentCommitsRespectMetadataBudget` | 极小 max_size 下实际 metadata 计入 usage；提交后不超 max_size；预算不足时写前拒绝且无文件；并发不能绕过 |
+| MinFreeBytes | `TestT4EMinFreeBytesDisabled`、`TestT4EMinFreeBytesRejectsLowSpace`、`TestT4EMinFreeBytesAllowsSufficientSpace`、`TestT4EStatfsFailureRejects`、`TestT4ERejectionLeavesReadsWorking` | 0 关闭；低值/Statfs 失败拒写；足够值允许；已有对象仍可读 |
+| 淘汰顺序 | `TestT4EEvictionExpiredBeforeLRU`、`TestT4EEvictionLRU`、`TestT4ETouchMovesObjectOutOfLRU` | Keep 到期优先；再按 LastAccess；打开会 touch |
+| Trash | `TestT4EEvictMovesToTrashAndDeletes`、`TestT4EEvictWaitsForReader`、`TestT4ETrashDeleteFailureRetries`、`TestT4EBodyDeleteFailureQueuesAndRetries`、`TestT4ERestartAfterTrashFailure` | 有读者时保留；删除失败入队重试；不复活；usage 只在移除后扣减 |
+| Invalidate 隔离 | `TestT4EInvalidateMetadataFailureKeepsObject` | metadata 删除失败时对象保持索引可读 |
+| 资源恢复 | `TestT4EENOSPCStopsAndRecovers`、`TestT4EEDQUOTRequiresProbe`、`TestT4EEDQUOTProbeCleanupFailure`、`TestT4EEMFILEOnlyFailsCurrentOperation`、`TestT4ERecoveredWriteFailureReDisables` | ENOSPC 按空间恢复；EDQUOT 仅探测成功且清理成功才恢复；EMFILE 不永久停写；恢复后失败重新停写 |
+| 账本 | `TestT4ECommitUsageAccounting` | 提交计入 Body+metadata；失效归零 |
+
+**验证：** `go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go test -cover ./cache/...`（85.4%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未推送；未接 Engine、无 HIT/MISS；T4f 见 §3.25。
+
+### 3.25 T4f 崩溃注入与综合验证（已实现）
+
+T4f 新增 `store_lifecycle.go`（`store.shutdown(ctx)`：拒绝新写入/打开，按 ctx 有界排空在途写入与删除，排空后清理 `tmp/` 并置未就绪）、`store_crash_test.go`、`store_lifecycle_test.go`、`store_t4f_scope_test.go`；`store_recover.go` 增加 `closing`/`closed` 状态，`store_lease.go`/`store_reader.go` 在关闭期间返回 `errStoreClosed`。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 崩溃注入恢复 | `TestT4FCrashInjectionRecovery`（13 个子用例） | 临时 Body/metadata、孤儿 Body、缺 Body metadata、完整配对、trash 场景重启不注册半成品；控制对象不丢；tmp/trash 清空；二次恢复幂等 |
+| 旧 generation | `TestT4FCrashBeforeOldGenerationCleanup` | 新 generation 注册并可读；旧 generation 在新对象确认后才删除 |
+| 恢复失败 | `TestT4FCrashRecoveryFailureKeepsStoreDisabled` | 清理失败时 Store 不 Ready、记录错误；修复后重启恢复完整对象（LIFE-002） |
+| 并发+恢复 | `TestT4FConcurrentWorkThenRecover` | 并发 commit/open/invalidate 后重启只注册完整对象（-race） |
+| 优雅关闭 | `TestT4FShutdownDrainsWriterThenClose`、`TestT4FShutdownBoundedTimeout`、`TestT4FShutdownCleansTemporaryFiles`、`TestT4FShutdownThenRecover` | 先拒绝新任务再排空在途写入；ctx 超时有界返回且写入回滚；清理临时文件；关闭后可重启（LIFE-003） |
+| hop-by-hop | `TestT4FMetadataNeverPersistsHopByHop` | metadata 与回放不含 Connection/Keep-Alive/Proxy-Connection/Transfer-Encoding/Upgrade（T4-050） |
+| Trailer scope | `TestT4FTrailerDecisionStaysOutOfStorage` | `nil`/空 Trailer 等价；HTTP/2 pending 交由 T5；metadata 不载体 Trailer 决策（T4-040） |
+
+**验证：** `go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go test -cover ./cache/...`（85.5%）、`./scripts/verify.sh 2026.12.0`、`check-decisions.sh`、`git diff --check` 均通过。未提交，未推送；未接 Engine、无 HIT/MISS；T4-044 由既有 T3d passthrough 回归证明。
+
+### 3.26 T5 单请求 MISS 写入（已实现并验收）
+
+T5 新增 `store_stream.go`（推送式流写入）、`store_staged.go`（`publishStagedBody`）、`tee.go`（`teeBody`）；`engine.go` 增加 `store` seam 与 `maybeTee`。写路径仅在准入通过且可存储时启用，Engine 仍不 lookup/HIT。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 提交与恢复 | `TestT5GetMissCommitsAndRecovers`、`TestT5EmptyBody200Commits` | 完整 Body 提交；重启 recover 可读；空 200 提交 |
+| 流式 | `TestT5StreamingBeforeEOF` | origin 未完前客户端已能读到首段 |
+| 中断/错误不提交 | `TestT5ClientCloseBeforeEOFDrops`、`TestT5OriginReadErrorDrops`、`TestT5LengthMismatchDrops`、`TestT5TrailerAtEOFAborts` | 不提交；tmp 清空 |
+| 错误隔离 | `TestT5StoreWriteFailureStillForwards`、`TestT5CapacityRejectionStillForwards`、`TestT5MinFreeBytesRejectionForwards`、`TestT5WriteErrorDisablesStore` | 客户端 Body 完整；ENOSPC 停写 |
+| 准入/方法 | `TestT5HeadAnd204NotWritten`、`TestT5ImplicitAEAndNonAEVaryNotWritten`、`TestT5NonStorablePassthroughEquality`、`TestT5VariantIsolation` | HEAD/204/缺省 AE/非 AE Vary 不写；不同 AE 隔离 |
+| 并发/生命周期 | `TestT5GenerationStaleRollsBack`、`TestT5StoreClosedDoesNotWrite`、`TestT5LeaseBusyForwards`、`TestT5ConcurrentDistinctKeys` | fence 回滚；关闭/租约忙不写；并发不同 Key（-race） |
+| durability/隐私 | `TestT5DurabilityMapping`、`TestT5MetadataHasNoSecrets` | `meta/full` 同步；metadata 无 URL/AE/Cookie |
+
+**验证：** `go test`/`-race`/`vet`/`-cover`（84.4%）、`verify.sh`、`check-decisions.sh`、`file-size`、`git diff --check` 均通过。未接 HIT/MISS；Store 进程生命周期未接。
+
+### 3.27 Store 生产生命周期集成（已实现，待验收）
+
+`Engine` 新增 `Open(ctx)`/`Close(ctx)`/`StoreReady()`；`cache/engine_store.go` 按配置构建 layout/limits 并 Recover，成功才 attach。补丁 `0005` 启动时 `Open`，补丁 `0004` 关闭时 10s 内 `Close`，补丁 `0006` 将 `Orchestrator.WaitForShutdown()` 纳入进程级 `wg`，保证正常退出前关闭排空完成。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 禁用 no-op | `TestEngineOpenDisabledIsNoop` | 禁用时不创建 store |
+| 启动恢复与写入 | `TestEngineOpenRecoversAndWrites` | Open 后 Ready；写后可重启恢复 |
+| 失败 passthrough | `TestEngineOpenFailureLeavesPassthrough` | Open 失败不 attach store；响应完整转发（LIFE-002） |
+| 关闭 | `TestEngineCloseIdempotentAndStopsWrites`、`TestEngineCloseBoundsStuckWriter`、`TestEngineCloseCleansTemp` | 关闭后 passthrough；超时有界；tmp 清理（LIFE-003） |
+| 幂等/取消 | `TestEngineDoubleOpenIdempotent`、`TestEngineOpenCanceled` | 重复 Open/Close 安全；取消 ctx 不就绪 |
+
+**验证：** `go build ./...`、`go test ./cache/... ./orchestration/ ./cmd/cloudflared/tunnel/`、`-race`、`vet`、`verify.sh`、`patch boundary`、`check-decisions.sh`、`file-size`、`git diff --check` 均通过。关闭顺序：无缓存时 `Close` no-op；有缓存时 `gracePeriod` + 10s 有界；`waitToCloseLastProxy` 关闭 `proxyShutdownC` 后 `Close` 返回并 `close(shutdownDone)`，join goroutine 只等待 `shutdownDone`，无死锁。
+
+### 3.28 T6 HIT + MISS singleflight（已实现，待验收）
+
+按 D54 冻结：GET 新鲜对象 HIT、同对象 MISS singleflight、HIT 重算 Age、复用请求准入、释读引用。`cache/hit.go`（`lookupIdentity`/`serveHit`/`cacheCurrentAge`/`ceAcceptable`）、`cache/flight.go`（`flightGroup`）、`Engine.flightMiss`/`forwardMiss`。
+
+| 用例 | 测试 | 断言 |
+| --- | --- | --- |
+| 第二次 HIT 不回源 | `TestT6SecondRequestHitsWithoutOrigin` | origin 仅 1 次 |
+| HIT 头/CL/Age | `TestT6HitSynthesizesHeadersAndAge` | `Content-Length`、`Content-Type`、`Age=600` |
+| 过期 MISS | `TestT6ExpiredObjectMisses` | 过期对象回源 |
+| no-cache 不无验证服务 | `TestT6NoCacheObjectIsNotServedWithoutValidation` | 已存但回源 |
+| 条件请求旁路 | `TestT6ClientConditionalBypassesHit` | `If-None-Match` 回源 |
+| HEAD 不读缓存 | `TestT6HeadIsNotServedFromCache` | HEAD 回源 |
+| 变体隔离 | `TestT6VariantIsolation` | 不同 AE 不共享 |
+| 并发只回源一次 | `TestT6ConcurrentMissSingleOrigin` | 100 并发 origin 恰 1 次 |
+| 读引用释放 | `TestT6HitCloseReleasesReadRef`、`TestT6HitEarlyCloseReleasesReadRef` | 读后/提前关闭均无残留 |
+| 重启后 HIT | `TestT6RestartStillHits` | recover 后可命中 |
+| leader 失败释放 | `TestT6LeaderOriginErrorReleasesFlight` | 下一请求可回源 |
+| 等待者超限 bypass | `TestT6WaiterBypassStillServes` | 不返回 503，正常响应 |
+| 失效后 MISS | `TestT6InvalidatedObjectMisses` | invalidate 后回源 |
+| 非 GET 旁路 | `TestT6NonGetBypassesCache` | POST 不读不写 |
+| flight 角色/等待者计数 | `TestT6FlightGroupRolesAndWake`、`TestT6FlightGroupWaiterDoneIsInstanceScoped` | leader/follower/bypass；按实例计数 |
+| 等待者取消不影响 leader | `TestT6WaiterCancelDoesNotCancelLeader` | waiter 及时退出；leader 完成提交；后续请求 HIT（channel 屏障，无 Sleep） |
+| CE 纯函数 | `TestT6CeAcceptable` | CE 与 AE 兼容性表 |
+
+**验证：** `go test ./cache/`、`-race`（含 T6 重复 10 次）、`vet`、`-cover`（84.7%）、`verify.sh`、`check-decisions.sh`、`file-size`、`git diff --check` 均通过。注意：T3c 拒绝任何 `Content-Encoding`（PD-02 未决），因此 v1 只存储 identity 表示；`ceAcceptable` 为防御性纯函数。
 
 ## 4. 集成测试场景
 
@@ -409,10 +582,11 @@ D50 于 2026-12-11 Accepted，取代 D16；P0–P3 已按 TDD 实现（`key.go`�
 仓库根目录没有 `go.mod`；所有 Go 测试、覆盖率、vet 和 build 命令都必须在组装后的上游模块目录执行。
 
 ```sh
-./scripts/assemble.sh 2026.3.0
-cd .build/2026.3.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+cd .build/2026.12.0
+export GOTOOLCHAIN=go1.27.4
+export GOSUMDB=sum.golang.org
 export GOPROXY=https://goproxy.cn,direct
-export GOSUMDB=off
 
 # 缓存包
 go test -coverprofile=coverage.out ./cache/...
@@ -429,7 +603,7 @@ go build ./...
 # 仓库根目录：文件规模门禁与补丁边界
 cd ../..
 go run ./scripts/filesize/main.go
-./scripts/check-patch-boundary.sh 2026.3.0
+./scripts/check-patch-boundary.sh 2026.12.0
 ```
 
 ## 8. 日志隐私扫描

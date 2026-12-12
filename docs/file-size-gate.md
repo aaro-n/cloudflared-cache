@@ -122,8 +122,9 @@ max_test_lines=1200
 | `proxy/proxy.go` | `patches/0001-proxy.patch` | + 字段、+1 调用点 |
 | `config/configuration.go` | `patches/0002-config.patch` | +1 字段 |
 | `orchestration/config.go` | `patches/0003-orchestration-config.patch` | +1 字段 |
-| `orchestration/orchestrator.go` | `patches/0004-orchestrator.patch` | engine 传递、`SetCache` |
+| `orchestration/orchestrator.go` | `patches/0004-orchestrator.patch` | engine 传递、`SetCache`、关闭排空/`WaitForShutdown` |
 | `cmd/cloudflared/tunnel/configuration.go` | `patches/0005-tunnel-config.patch` | 加载配置、创建 engine、失败降级/报错 |
+| `cmd/cloudflared/tunnel/cmd.go` | `patches/0006-tunnel-cmd.patch` | 将 `WaitForShutdown` 加入进程 `wg` |
 
 合计约 1723 行上游文件，实际 diff 预计 40-80 行。
 v1 实际应用 4 个补丁；`patches/0002-config.patch`（`config/configuration.go`）预留给 CLI/主配置接线。

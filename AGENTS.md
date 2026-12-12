@@ -22,27 +22,29 @@
 
 ## 常用命令
 
+当前基线（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。本机默认 Go 1.24.4，命令使用 `GOTOOLCHAIN=go1.27.4`。
+
 组装上游 + cache + 补丁：
 
 ```sh
-./scripts/assemble.sh 2026.3.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
 ```
 
-构建与测试（在 `.build/<tag>/` 内）：
+构建与测试（在 `.build/2026.12.0/` 内）：
 
 ```sh
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go build ./...
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go test ./cache/...
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go test -race ./cache/...
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go vet ./cache/...
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build ./...
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test ./cache/...
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race ./cache/...
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
 ```
 
 门禁与补丁：
 
 ```sh
 go run ./scripts/filesize/main.go
-./scripts/check-patch-boundary.sh 2026.3.0
-./scripts/make-patches.sh 2026.3.0
+./scripts/check-patch-boundary.sh 2026.12.0
+./scripts/make-patches.sh 2026.12.0
 ```
 
 已知环境问题：`ingress` 的 `TestConcurrentRequestsToSameDst` 在本机因 ICMPv6 不可用而失败；**未修改的上游同样失败**。验证时用 `-skip TestConcurrentRequestsToSameDst` 排除，不要为此改上游代码。

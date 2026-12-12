@@ -27,6 +27,16 @@
 | `t3c-independent-review.md` | T3c 独立只读复审：无 High，两项 Medium 已补测，Low 已修复/记录 | 审查记录 |
 | `t3d-implementation-plan.md` | T3d Engine 响应管线接线：范围、接口、时间采样、测试与遗留（implemented，范围限定） | 实现计划 |
 | `t3d-independent-review.md` | T3d 独立只读复审：无 High，三项 Medium 已补测，七项 Low 已修复/记录 | 审查记录 |
+| `t4-implementation-plan.md` | T4 存储层实施计划：D52 冻结的布局、metadata allowlist、原子发布、none/sync、恢复/租约、T4a–T4f（设计已冻结；T4a–T4f 已实现） | 实施计划 |
+| `t4-test-matrix.md` | T4a–T4f 测试矩阵（已冻结；T4a–T4f 已执行并通过） | 测试规格 |
+| `t4-implementation-plan-independent-review.md` | T4 计划独立审查（2026-12-11 历史记录；R-01/R-02/R-04 已由 D52 关闭） | 审查记录 |
+| `t5-implementation-plan.md` | T5 单请求 MISS 写入实施计划：推送式流写入、Engine 最小接线、EOF/Trailer/长度校验、错误隔离；含 2026.12.0 D42a 复验（已实现并验收 2026-12-12；D53；生产生命周期集成待办） | 实施计划 |
+| `t5-test-matrix.md` | T5 单请求 MISS 写入测试矩阵（已执行并通过并验收 2026-12-12） | 测试规格 |
+| `t6-implementation-plan.md` | T6 HIT + MISS singleflight 实施计划：HIT 合成/Age 重算/新鲜度门控/客户端条件旁路/singleflight（D54 冻结；已实现，待验收） | 实施计划 |
+| `t6-test-matrix.md` | T6 HIT + MISS singleflight 测试矩阵（D54 冻结；已实现，待验收） | 测试规格 |
+| `r01-pd01-variant-metadata-options.md` | Variant 持久化方案分析（历史；D52 已采纳每 Variant 独立布局） | 决策材料 |
+| `r02-fsync-rename-durability-options.md` | fsync/rename durability 分析（历史；D52 已冻结 none/sync、Linux-only） | 决策材料 |
+| `project-implementation-audit.md` | 项目级技术审查（2026-12-11，只读；不改变决策状态） | 审查记录 |
 | `pending-decisions.md` | 开放决策视图（仅 `proposed` / `pending-evidence`） | 由登记册派生 |
 | `findings.md` | 统一问题台账；稳定 F-ID；保留全部来源编号 | F 状态源 |
 | `adjudication.md` | 问题裁决记录；RFC A/B/C/D/E/F 分类；被驳回的审计结论 | 裁决事实 |
@@ -114,12 +124,13 @@ go test -race scripts/decisioncheck/main.go scripts/decisioncheck/model.go scrip
 ## 6. 当前结论
 
 - 缓存数据路径仍是透传骨架；没有已证实的运行时 Critical。
-- 已证实的 P0 缺口集中在：Vary 查找/匹配、unsafe 失效、请求 no-store 写侧、304 校验/合并、HIT CL/204、Age、s-maxage/must-revalidate、§3.1 头存储、D43 活跃路径。
-- 当前最重要的不是增加代码，而是：通过 Gate 0 基线决策；再进入阶段 A→D。
-- 开放决策 16 项（16 `proposed` + 0 `pending-evidence`）；`PD-15` 已 `accepted`（D50）；`PD-10` 为 `deferred`。
-- D50（PD-15 方案 C1）已 Accepted：固定 scheme token，XFP/URL.Scheme 不决定身份；D16 Superseded；E-001 降为信息性，A-01 retired。实现待独立里程碑。
-- 推荐裁决见 `gate-0-recommendations.md`：PD-01 推荐完整 Vary + BYPASS 兜底；AE-only 才需 RCP-01。
+- 已证实的 P0 缺口集中在：AE-only Vary 缩减实现、unsafe 失效、请求 no-store 写侧、304 校验/合并、HIT CL/204、Age、s-maxage/must-revalidate、§3.1 头存储、D43 活跃路径。
+- 当前最重要的是：完成 T4 前的有限设计冻结（基线、存储布局、durability、元数据、恢复），而不是继续整体审计。
+- 开放决策 14 项（14 `proposed` + 0 `pending-evidence`）；`PD-01` 已 `accepted`（B：AE-only）；`PD-18` 已 `accepted`（D52：Linux-only）；`PD-15` 已 `accepted`（D50）；`PD-10` 为 `deferred`。
+- D50（PD-15 方案 C1）已 Accepted：固定 scheme token，XFP/URL.Scheme 不决定身份；D16 Superseded；E-001 降为信息性，A-01 retired。D50 已实现（提交 `cf55a72`）；HIT 仍关闭。
+- `PD-01` 已 Accepted B（AE-only + 非 AE Vary 旁路），RCP-01 已批准；不再作为开放决策。
 - 维护者已选定：PD-11 方案 a（清理恢复对象）、PD-07 不改 metrics 默认值、PD-17 补缺失 Date、PD-18 仅承诺 Linux。ADR 草案见 `adr-drafts.md`。
 - T-C1 AE 子集（`TC-C1-AE-01..05`、`08..20`）P3 已 `verified`（范围限定：P6 复审通过、cache 包测试通过；未做 RFC 逐字核对、完整回归、fuzz、真实 Transport、Engine 集成）；见 `p6-ae-review.md`。CE、多字段与 T2 完整变体预算未实现。
-- T2a 纯函数（Vary 解析、presence、字节预算、Hash）已通过第三轮独立只读复审，登记为 `verified`（范围限定，16/16 测试）；T2b 候选索引与完整变体预算未开始，PD-01 仍 `proposed / needed / n/a`，F-103 仍 Open。
+- T2a 纯函数（Vary 解析、presence、字节预算、Hash）已通过第三轮独立只读复审，登记为 `verified`（范围限定）；T2b 运行时身份已实现（范围限定）；PD-01 已 Accepted B，完整 Vary 候选索引不属于 v1；F-103 仍 Open。
+- T4 存储设计已由 D52 冻结；T4a（身份/schema/metadata/layout/AE-only Vary）、T4b（临时文件/原子发布/durability）、T4c（启动扫描/配对校验/索引重建/Ready）、T4d（写租约/generation fencing/读引用）、T4e（容量/淘汰/trash/MinFreeBytes）与 T4f（崩溃注入/综合验证/优雅关闭）已实现。
 - 未决事项见 `pending-decisions.md`；不要在没有批准的情况下实现 PD 选项。

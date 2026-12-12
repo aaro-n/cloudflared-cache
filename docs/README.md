@@ -18,7 +18,7 @@
 | `ai-development.md` | AI 协作方法与边界：TDD、详细日志、多 agent review、风险分级、验证和 DoD | 方法基线 |
 | `cloudflared-cache-ai-agent-spec-v0.1.0.md` | 缓存功能的汇总执行草案；与 Accepted 决策冲突时不具权威性 | 补充草案，待一致性核对 |
 | `requirements.md` | 合并规范 v0.1.0、讨论增量和 GTS 实测后的需求目录 | 需求基线 |
-| `decisions.md` | 架构决策记录（D1-D43），含状态和理由 | 决策基线 |
+| `decisions.md` | 架构决策记录（D1-D54），含状态和理由 | 决策基线 |
 | `architecture.md` | 组件、数据流、状态机、接口、存储、并发、依赖白名单 | 设计基线 |
 | `static-cache.md` | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 | 产品定位基线 |
 | `rule-model.md` | Cloudflare Cache Rules、CloudFront cache policies/behaviors 的对比与规则模型 | 规则设计参考 |
@@ -38,6 +38,7 @@
 
 ## 完成度
 
+- 2026-12-12：D51 基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`；D52 冻结 T4 存储设计；PD-01 B 与 PD-18 已 Accepted；T4 测试矩阵冻结。
 - v0.2.0 文档初稿已完成：需求、决策、架构、配置、GTS、安全、测试、运维、上游维护。
 - v0.3.0 增补：静态缓存模型与设计参考，明确项目是静态文件/指定目录缓存，不追求 nginx 兼容。
 - v0.4.0 增补：环境变量简单目录模式（`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`EXTENSIONS`/`TTL`），与 JSON 规则模式互斥。
@@ -55,7 +56,7 @@
 - v0.13.3（2026-12-10）：T3b Freshness/Age 纯函数（`freshness.go`）；`s-maxage > max-age > Expires-Date > RuleTTL`、禁用启发式、Age 取首/非法忽略/`2^31` 饱和、复用资格与 T3a 非放宽契约；不接 Engine、不读写缓存、不开放 HIT，无生产日志。独立只读复审无 High/Medium。
 - v0.13.4（2026-12-10）：T3c 响应头过滤与可缓存快照（`response_headers.go`、`response_snapshot.go`）；过滤固定/动态 hop-by-hop 与代理专属头、校验 `resp.TransferEncoding`/协议/CL、Trailer 区分声明/条目/pending、Set-Cookie/CE/Uncompressed 过滤前拒绝；深拷贝且不读 Body。不接 Engine、不读写缓存、不开放 HIT。独立只读复审无 High，Medium 已补测。
 - v0.13.5（2026-12-10）：T3d Engine 响应管线接线（`pipeline.go`、`engine.go`）；eligible 请求按 T2b→T3a→T3b→T3c 形成候选并丢弃，注入时钟采样与 panic fail-open；逐字段证明 enabled 与原始 passthrough 等价；无写入、无 HIT、无新日志。独立只读复审无 High，Medium/Low 已处理。
-- v0.13.6（2026-12-11）：D50 Accepted（PD-15 方案 C1）：v1 缓存身份使用固定 scheme token，XFP/URL.Scheme 不决定身份；`keyDefaultPort=443`；`baseKeyVersion=v2`；D16 Superseded，PD-15 accepted，E-001 降为信息性，A-01 retired。实现待独立里程碑；HIT 仍关闭。
+- v0.13.6（2026-12-11）：D50 Accepted（PD-15 方案 C1）：v1 缓存身份使用固定 scheme token，XFP/URL.Scheme 不决定身份；`keyDefaultPort=443`；`baseKeyVersion=v2`；D16 Superseded，PD-15 accepted，E-001 降为信息性，A-01 retired。D50 已实现（提交 `cf55a72`）；HIT 仍关闭。
 - v0.13.0：同步当前实现阶段和已确认决策；区分目标测试矩阵与现有可执行用例；补齐组装测试命令、覆盖率范围及文档-only DoD。独立只读 review 未发现 High/Medium；未完成的集成测试与 CI 项明确标为待补。
 - v0.14.0：将播客中的 AI 经验抽象为通用方法与约束，覆盖风险分级、上下文、编码与数据审计反馈循环、遗留系统、人工责任和成本/质量试点；明确通用风险分级不得放宽仓库既有门槛。
 - v0.15.0：加入 `cloudflared-cache-ai-agent-spec-v0.1.0.md` 汇总草案；标明它与现有 Accepted 决策的冲突，避免成为第二套隐式权威规范。
@@ -119,24 +120,17 @@
 - 未确认的决策不得由 AI 代理自行拍板；必须标记为 Proposed 并请求确认。
 - 如果上游代码与勘察报告不符，先更新 `phase0-recon.md`，再改实现。
 
-## 当前状态
+## 当前状态（2026-12-12）
 
-- 已完成：Phase 0 代码勘察、GoToSocial 响应头核实、文档集整理；配置解析/引擎骨架和 4 个接入补丁已存在于代码树。
-- 已完成（代码，未发布）：配置/引擎骨架、请求 Base Key/规则匹配/请求准入（T2）、Vary 运行时身份（T2b）、响应准入纯函数（T3a）、Freshness/Age 纯函数（T3b）、响应头过滤与可缓存快照（T3c）、Engine 响应管线接线（T3d，纯 passthrough）。
-- 已完成（决策）：D50（PD-15 方案 C1）已 Accepted，D16 Superseded；缓存身份固定 scheme token，XFP/URL.Scheme 不决定身份。键/matcher 实现待独立里程碑。
-- 未完成：D50 键行为实现、存储与索引（T4）、命中/写入（T5/T6）、singleflight、再验证（T7）、stale、Admin、指标及其发布验收；周期性主动 PROBE 已明确 Deferred from v1，属后续可选增强。缓存 HIT 仍关闭；D50 实现与后续存储完成前不得开放缓存查找。
-- AI 执行规范：`cloudflared-cache-ai-agent-spec-v0.1.0.md` 是补充汇总草案；状态码、Cookie 公开例外、HEAD 探测和配置优先级等事项须逐项遵守 `decisions.md`、`requirements.md` 和 `config-reference.md`。
-- 验证状态（2026-12-06）：本仓库不含上游源码或 `go.mod`；Go 测试必须在 `.build/<tag>/` 组装后运行。本次本地会话 `go version` 为 `go1.24.4 linux/amd64`，`./scripts/verify.sh 2026.3.0` 成功，校验锁定 commit `d2a87e9b93456ad7f82417400f4209d513668487`、组装补丁、文件规模、补丁边界、`go build ./...`、相关上游包测试（按约定跳过已知 ICMPv6 用例）、`go test -race ./cache/...`、`go vet ./cache/...` 和二进制构建。详细命令与结果见 `docs/verification.md`。该验证在本地 Git 初始提交前运行，当时没有项目 commit hash，也不是 CI artifact；当前已有本地 `main` 初始提交 `955f077`，但未配置 remote，本次之后的 D42 文档改动尚待提交。合并前须在对应提交上重跑并关联 PR/CI 记录。该验证不包含 GoToSocial E2E、性能测试或发布 workflow。缓存核心功能仍未实现；当前可执行测试主要覆盖配置解析/校验和透传骨架，不代表缓存需求通过。
-- 上游 CI/每日同步、自动 PR、漏洞扫描和发布工作流尚未落地；相关文档是设计/草案，不代表已有自动化。
-- 已确认（2026-12-05，按推荐）：
-  - D8 探测 SLA：预算允许时尽力覆盖，暴露风险指标，不承诺绝对时限；PROBE 本身 Deferred from v1。
-- 已确认（2026-12-06，维护者裁决）：D42（含 D42b 缓存表示契约：缺失/空 AE 旁路、保留 q 值/wildcard 的规范化协商 Key、CE 整链可接受性、原样存储 + HIT 二次校验回源）；D43（ConfigLayer 字段级覆盖 + rules 替换 + 前置严格校验限定缓存配置子树）。
-  - D9 404/410：若未来启用 PROBE，连续 2 次、间隔 ≥1m 才失效。
-  - D10 301/308：第一版不缓存。
-  - D20 `/fileserver`：默认关闭，显式 opt-in 才匿名只读缓存。
-  - D21 `Cloudflare-CDN-Cache-Control` 注入：默认关闭。
-  - D24 覆盖 `/assets` 的 `no-cache`：默认关闭，只做 304 验证。
-- 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口（后续增强）。D42（含 D42b 契约）、D43、D44 已于 2026-12-06 Accepted。
+- 基线（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4，使用 `GOTOOLCHAIN=go1.27.4`。
+- 已完成（代码）：配置/引擎骨架、D43 配置层机制（未接线）、T2 请求 Base Key/规则/请求准入、T2b Vary 运行时身份、T3a 响应准入、T3b Freshness/Age、T3c 响应头过滤与快照、T3d Engine 管线接线（纯 passthrough）、D50 固定 scheme 身份。
+- 已完成（设计）：D52 冻结 T4 存储布局、metadata allowlist、原子发布、`none`/`sync` durability、单进程恢复与租约、Linux v1；D53 冻结 T5 单请求 MISS 写入；**D54 冻结 T6 HIT + MISS singleflight**（只服务新鲜对象、HEAD 不读缓存、按完整 objectIdentity 合并、HIT 重算 Age、等待者上限内部常量；HIT 复用请求准入、必释放读引用、singleflight 不承担正确性）。T6 已实现（待验收）。
+- 已完成（代码）：T4a 对象身份、AE-only Variant `v2`、磁盘 schema/metadata allowlist、每 Variant 独立布局；T4b 临时文件、Body/metadata 原子发布、`none`/`sync` durability 与运行期失败回滚；T4c 启动扫描、metadata/Body 配对、长度与 SHA-256、孤儿/临时/旧 generation 清理、索引重建与 Ready 契约；T4d 写租约/generation fencing、读引用、Close/读错误释放、Invalidate/Evict 交错保护；T4e 容量账本、Keep/LRU 淘汰、trash/删除重试、`MinFreeBytes` 与 ENOSPC/EDQUOT/EMFILE 恢复；T6 HIT + MISS singleflight 读取路径已实现（待验收）。
+- 未完成：T7 再验证、T8 stale、T10 Admin/指标、T13 GoToSocial E2E、T14 Cloudflare 头。T5b（Store 生产生命周期集成）已实现并验收；T6 HIT/MISS（D54）已实现待验收。
+- 验证（2026-12-12）：在 `2026.12.0` / commit `735442ba...` / Go 1.27.4 上执行 `./scripts/verify.sh 2026.12.0` 通过（覆盖 T4a–T4f + T5 测试）；另执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go test -race -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go vet ./cache/...`。当前工作区 HEAD `cf55a72` 且包含本冻结包文档改动，未提交，不是 CI artifact；合并前须在目标提交上重跑。详见 `docs/verification.md`。
+- 历史文档说明：`architecture-review/`、`phase0-recon.md`、`docs/audits/`、带日期的验证/实施记录保留其原始基线，不回写；当前验收基线以 D51 和 `upstream.lock` 为准。
+- 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口；PD-02/12/17 等在对应后续阶段决定。T9 PROBE Deferred。
+- 上游 CI/每日同步 PR、漏洞扫描和完整发布流程尚未落地；test-image/release-image 工作流已存在。
 
 ## 文档变更记录
 

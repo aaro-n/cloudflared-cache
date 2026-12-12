@@ -10,14 +10,14 @@
 先组装上游与 cache，再在 `.build/<tag>/` 中构建：
 
 ```sh
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off ./scripts/assemble.sh 2026.3.0
-cd .build/2026.3.0
-GOPROXY=https://goproxy.cn,direct GOSUMDB=off go build -o cloudflared ./cmd/cloudflared
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+cd .build/2026.12.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build -o cloudflared ./cmd/cloudflared
 ```
 
 ### 1.1 从 GitHub Releases 获取发布产物
 
-目标是由本项目组装仓库发布 GitHub Releases（D41），版本命名 `v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。**当前尚无 Release workflow 或可下载发行产物**；以下文件清单和校验步骤仅适用于首个 Release 流程落地后：
+目标是由本项目组装仓库发布 GitHub Releases（D41），版本命名 `v<上游tag>-cache.<n>`，例如 `v2026.12.0-cache.1`。**当前尚无 Release workflow 或可下载发行产物**；以下文件清单和校验步骤仅适用于首个 Release 流程落地后：
 
 - `cloudflared-linux-amd64` / `cloudflared-linux-arm64`
 - `SHA256SUMS`
@@ -35,7 +35,7 @@ sha256sum -c SHA256SUMS
 镜像基于官方镜像固定 digest，只替换二进制：
 
 ```dockerfile
-FROM cloudflare/cloudflared:2026.3.0@sha256:<digest>
+FROM cloudflare/cloudflared:2026.12.0@sha256:<digest>
 COPY cloudflared-linux-amd64 /usr/local/bin/cloudflared
 ```
 
@@ -51,7 +51,7 @@ COPY cloudflared-linux-amd64 /usr/local/bin/cloudflared
 ```yaml
 services:
   cloudflared:
-    image: your-registry/cloudflared-cache:2026.3.0-cache.1
+    image: your-registry/cloudflared-cache:2026.12.0-cache.1
     container_name: cloudflared-cache
     restart: unless-stopped
     command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
@@ -98,7 +98,7 @@ volumes:
 ```yaml
 services:
   cloudflared:
-    image: your-registry/cloudflared-cache:2026.3.0-cache.1
+    image: your-registry/cloudflared-cache:2026.12.0-cache.1
     command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
     environment:
       TUNNEL_CACHE_ENABLED: "true"
@@ -235,6 +235,20 @@ cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
 | 检查孤儿 | 重启时自动清理；也可离线扫描 |
 
 不要手工删除单个 Body 或元数据文件后继续运行；重启会重新校验，但运行中可能产生不一致。
+
+### 权限要求
+
+- 缓存根目录及 `v1/`、`meta/`、`bodies/`、`tmp/`、`trash/` 仅允许 cloudflared 运行用户读写（`0700`）；进程新建目录使用 `0700`。
+- 缓存目录内不得使用符号链接；启动恢复会拒绝符号链接 Body 或扫描根，并禁用缓存。
+- 进程不会自动修正既有目录权限。升级、迁移或挂载卷后，由运维确认 `chown` 与 `chmod 0700`；目录过宽或只读会导致缓存禁用，Tunnel 继续 passthrough。
+- 挂载卷必须保证临时文件与最终对象位于同一文件系统，以支持原子 rename。
+
+### 启动恢复与关闭排空
+
+- **启动**：缓存启用时，`Engine.Open` 按 `disk_path`、`max_size`、`max_object_size`、`min_free_bytes` 构建布局与限额，并在 Ready 前完成恢复扫描（清理临时文件、孤儿 Body、不配对/损坏对象）。
+- **初始化失败**：目录不可用、权限不足、恢复失败等存储类错误只记录 warning（`cache store disabled: initialization failed`）并禁用缓存；Tunnel 继续 passthrough，不阻止启动（LIFE-002）。
+- **关闭（SIGTERM）**：先停止新请求进入缓存（新请求直接 passthrough），再有界等待在途写入排空（上限 10s）并清理 `tmp/`；超时记录 `cache store shutdown incomplete`，遗留临时文件由下次启动恢复清理（LIFE-003）。
+- 关闭排空依赖进程在退出前等待 orchestrator；若进程被强制终止，行为等同于崩溃，下次启动恢复负责清理。
 
 ## 7. 升级与回滚
 

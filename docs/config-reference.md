@@ -31,6 +31,7 @@
 | `TUNNEL_CACHE_DISK_PATH` | path | `/var/cache/cloudflared` | 缓存目录（兼容别名 `TUNNEL_CACHE_DIRECTORY`） |
 | `TUNNEL_CACHE_MAX_SIZE` | size | `2GiB` | 磁盘缓存上限 |
 | `TUNNEL_CACHE_MAX_OBJECT_SIZE` | size | `64MiB` | 单对象上限 |
+| `TUNNEL_CACHE_MIN_FREE_BYTES` | size | `0` | 触发主动剩余空间检查；低于该值停止新写入；`0` 关闭 |
 | `TUNNEL_CACHE_MEMORY_INDEX_BUDGET` | size | `32MiB` | 索引内存预算 |
 | `TUNNEL_CACHE_DURABILITY` | enum | `meta` | `none`/`meta`/`full` |
 | `TUNNEL_CACHE_RULES` | JSON array | `[]` | 规则列表（内联，适合小规模） |
@@ -129,6 +130,7 @@ cache:
   directory: /var/cache/cloudflared
   max_size: 2GiB
   max_object_size: 64MiB
+  min_free_bytes: 0           # 0 关闭主动剩余空间阈值
   memory_index_budget: 32MiB
   durability: meta            # none | meta | full
 
@@ -234,6 +236,8 @@ cache:
 | `probe.enabled=true` 且 `cache.enabled=false` | 启动失败 |
 | `min_interval > max_interval` | 启动失败 |
 | `max_object_size > max_size` | 启动失败 |
+| `min_free_bytes < 0` | 启动失败 |
+| 可用空间低于 `min_free_bytes` | 停止新写入；已有对象仍可读取；空间恢复后由维护检查恢复 |
 | `ttl/grace/keep` 为负 | 启动失败 |
 | `concurrency <= 0` 或 `rate <= 0` | 启动失败 |
 | `hosts` 中含非法 DNS/IP、非法端口、URL 或部分通配符 | 启动失败；仅允许单独的 `*` 表示任意 host |

@@ -2,6 +2,277 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-12：T6 HIT + MISS singleflight（已实现，待验收）
+
+- 项目工作区：`HEAD cf55a72` + T6 代码/文档改动；**未提交**，不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 依据：D54、`docs/review/t6-implementation-plan.md`、`docs/review/t6-test-matrix.md`。
+- 新增：`cache/hit.go`（`lookupIdentity`/`serveHit`/`cacheCurrentAge`/`ceAcceptable`/`hasClientConditional`）、`cache/flight.go`（`flightGroup`：`enter`/`leaderDone`/`waiterDone`，等待者上限与 `flightWaitCap`）、`cache/t6_test.go`、`cache/t6_unit_test.go`、`cache/t6_edge_test.go`。修改：`cache/engine.go`（`roundTrip` 接入 HIT + `flightMiss`/`forwardMiss`；`maybeTee` 返回 bool 并携带 leader `onDone`；`Engine.flight`）、`cache/tee.go`（`onDone` 在 commit/abort/读错/关闭时恰好触发一次）、`cache/store_reader.go`（`openObjectEntry` 返回 `indexEntry`；`readMetadata`；`peekEntry`）、`cache/policy.go`（`reasonHit`/`reasonMiss`）、`cache/store_scope_test.go`（改为禁止未来阶段符号）、`cache/engine_test.go`（eligible 无 store 记为 miss）。
+- 语义（D54）：只服务新鲜对象（过期/no-cache/stale → MISS）；HEAD 不读缓存；singleflight 按完整 `objectIdentity` 合并，等待者自行 lookup/回源、不复用 leader Body、超限 bypass 不返回 503；HIT 重算 `Age`、回放 allowlist 头、`Content-Length`；HIT 复用 T2 请求准入；正常/提前关闭/读错均释放 T4 读引用。
+- 独立只读审查：无 High；已修正 Medium：`waiterDone` 改为按 flight 实例计数（避免旧 follower 扣减新 flight 的等待者）；补充 T6-032/033/035/012 等集成测试；Low：HIT 先用 `peekEntry` 过滤不可服务对象再 open；follower 计时器改用 `time.NewTimer`。已知限制：T3c 拒绝任何 `Content-Encoding`（PD-02 未决），v1 仅存 identity 表示，`ceAcceptable` 为防御性纯函数；HIT/MISS 结构化日志的 `status/duration/bytes/generation` 字段留给 T10（OBS）。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`）：`go build ./...`、`go test -count=1 ./cache/`、`go test -race -count=1 ./cache/`（T6 另 `-race -count=10`）、`go vet ./cache/...`、`-cover`（84.7%）、`verify.sh`（`verify OK`）、`check-decisions.sh`（PASS）、`file-size`（2 个既有 warning）、`git diff --check`、`gofmt -l cache/`（空）均通过。
+
+## 2026-12-12：D51 基线（cloudflared 2026.12.0 / Go 1.27.4）
+
+- 项目工作区：`HEAD cf55a72`，包含本冻结包（D51/D52）文档改动；**未提交**，因此没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游身份：tag `2026.12.0`；annotated tag 对象 `cf9568565b199c1b9ad1d37422778837fed28886`；解引用 commit `735442ba3f83806cb7e9c350d94b1b3904de1638`。`upstream.lock` 的 commit 与解引用结果一致。
+- 工具链：本机默认 `go1.24.4 linux/amd64`；以下命令使用 `GOTOOLCHAIN=go1.27.4`，实际运行版本为 `go1.27.4 linux/amd64`。
+- 执行命令与结果：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`。
+  - 文件规模门禁：通过，2 个既有 warning（`cache/sample_observe.go` 695 行、`scripts/decisioncheck/validate.go` 404 行）。
+  - 组装：commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；应用 0001、0003、0004、0005。
+  - 补丁边界：`patch boundary OK (2026.12.0)`。
+  - `go build ./...`：通过。
+  - 相关上游包测试：`cache`、`proxy`、`ingress`、`ingress/middleware`、`ingress/origins`、`orchestration`、`config`、`cmd/cloudflared/tunnel` 均通过；按仓库规则跳过 `TestConcurrentRequestsToSameDst`。
+  - `go test -race ./cache/...`、`go vet ./cache/...`：通过。
+  - 二进制构建与 `version`：`DEV (built unknown)`。
+
+- 为排除 Go 测试缓存，另在 `.build/2026.12.0/` 执行：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  ```
+
+  - 结果：`cache` 测试通过（0.072s）；race 通过（1.224s）；vet 通过。
+
+- 未覆盖：GoToSocial E2E、真实 Edge 请求、崩溃/掉电/磁盘满/inode 注入、benchmark/pprof、Release workflow。
+- 基线提醒：D42a 的 AE/Transport 事实采集于 `2026.3.0` + Go `1.24.4`；T5/T6 任何依赖该语义的实现前，必须在本基线上复验。
+
+## 2026-12-12：T4a 对象身份/schema/metadata/layout（已实现）
+
+- 项目工作区：`HEAD cf55a72` + T4a 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增/修改：`cache/store_schema.go`、`cache/store_layout.go`、AE-only `Vary` 收敛（`parseVaryNamesAEOnly`、`variantHashVersion=v2`）及对应测试。
+- 执行命令与结果（`.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：86.9%。
+
+- 完整组装验证：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`；文件规模门禁 2 个既有 warning；补丁边界 OK；`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建通过。
+  - `./scripts/check-decisions.sh`：PASS。
+  - `git diff --check`：通过。
+
+- 未覆盖：T4c–T4f（恢复、租约、容量/淘汰、崩溃注入）、HIT/MISS、T5+、真实 Edge/GTS E2E、性能基准。
+
+## 2026-12-12：T4b 临时文件/原子发布/durability（已实现）
+
+- 项目工作区：`HEAD cf55a72` + T4b 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增：`cache/store_fs.go`（`storeFile`/`storeFS` seam、`publishObject`、`copyBody`、`durabilityNone`/`durabilitySync`）与 `cache/store_fs_test.go`；`cache/store_layout.go` 增加 `tmpDir`/`trashDir`/`metadataDir`/`bodyDir`。
+- 写入顺序遵循 D52：Body 临时文件 → 可选 fsync → Body rename → Metadata 临时文件 → 可选 fsync → Metadata rename；`none` 仅承诺同文件系统 rename 可见性，`sync` 额外对文件与父目录 fsync；运行期错误回滚本次创建的文件，崩溃遗留孤儿 Body 交由 T4c 恢复。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`，再在 `.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：86.4%。
+
+- 完整组装验证：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`；文件规模门禁 2 个既有 warning；补丁边界 OK；`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建通过。
+  - `./scripts/check-decisions.sh`：PASS。
+  - `git diff --check`：通过。
+
+- 未覆盖：T4c–T4f（恢复/索引/租约/容量/崩溃注入）、HIT/MISS、T5+、真实 Edge/GTS E2E、性能基准。
+
+## 2026-12-12：T4c 启动扫描/配对校验/索引重建（已实现）
+
+- 项目工作区：`HEAD cf55a72` + T4c 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增：`cache/store_index.go`、`cache/store_recover.go`、`cache/store_scan.go` 及对应测试；`cache/store_fs.go` 扩展 `removeAll`/`readDir`/`stat`/`lstat`/`open` seam；`cache/store_layout.go` 增加 `metadataRoot`/`bodyRoot`。
+- 恢复契约：扫描 `<root>/v1`；校验 metadata JSON（严格字段/尾随数据/大小上限）、schema/identity、metadata 路径与 identity 一致性；按 generation 配对 Body；校验普通文件、长度和 SHA-256；清理临时文件、trash、孤儿 Body、缺 Body 的 metadata、旧 generation、损坏/不匹配对象；扫描根拒绝符号链接，新建目录 0700。`store.recover` 完成前不 Ready；任一扫描/清理错误清空索引并保持未 Ready（LIFE-002：调用方禁用缓存、Tunnel 继续 passthrough）。
+- T4-052 说明：扫描覆盖分片大规模目录，并仅对通过结构检查的候选对象计算 SHA-256；维护者已批准（2026-12-12）启动期校验策略，惰性“首次读取时按需校验”不作为 v1 要求；仅在有性能证据时调整。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`，再在 `.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：86.1%。
+
+- 完整组装验证：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`；文件规模门禁 2 个既有 warning；补丁边界 OK；`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建通过。
+  - `./scripts/check-decisions.sh`：PASS。
+  - `git diff --check`：通过。
+
+- 未覆盖：T4d–T4f（租约/generation/容量/淘汰/崩溃注入）、HIT/MISS、T5+、真实 Edge/GTS E2E、性能基准。
+
+## 2026-12-12：T4d 写入租约/generation fencing/读引用（已实现）
+
+- 项目工作区：`HEAD cf55a72` + T4d 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增：`cache/store_lease.go`（写租约、`commitObject`、generation 计数、`invalidate`/`evict`、pending Body 删除）与 `cache/store_reader.go`（`openObject`、按 generation 的读引用、`objectReader`、Double Close 安全）及对应测试；`cache/store_index.go` 增加 `remove`/`snapshot`；`cache/store_recover.go` 串行化扫描、活跃租约时返回 busy，并从恢复的 metadata generation 初始化 fence。
+- 语义：同一 `baseKey||variantHash` 仅一个提交者；提交前后都校验 fence，失效/淘汰推进 fence，旧提交回滚文件；读引用在查找同一临界区先增后打开文件，替换/失效时引用归零后才删除 Body；`recover` 存在活跃租约时不清空状态。
+- 独立只读 review：无 High；已修正并发 `recover` 覆盖租约状态、提交与 `release` 竞争、删除前路径解析、删除失败重新挂起等 Medium。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`，再在 `.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：86.0%。
+
+- 完整组装验证：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`；文件规模门禁 2 个既有 warning；补丁边界 OK；`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建通过。
+  - `./scripts/check-decisions.sh`：PASS。
+  - `git diff --check`：通过。
+
+- 未覆盖：T4e–T4f（容量/淘汰/trash/崩溃注入）、HIT/MISS、T5+、真实 Edge/GTS E2E、性能基准。
+
+## 2026-12-12：T4e 容量/淘汰/Trash/MinFreeBytes（已实现）
+
+- 项目工作区：`HEAD cf55a72` + T4e 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增：`cache/store_capacity.go`（limits/usage/reserved、MinFreeBytes、writable、maintain、`estimateMetadataLength`）、`cache/store_evict.go`（Keep/LRU、trash、删除重试）、`cache/store_disk_linux.go`/`store_disk_other.go`（Statfs、ENOSPC/EDQUOT/EMFILE）；`store_lease.go` 提交预检/记账与 trash 删除；`store_reader.go` touch；`store_recover.go` 账本初始化与恢复隔离；`store_fs.go` freeBytes/MetadataLength；`config.go`/`layer.go`/`yaml.go`/`env.go` 的 `MinFreeBytes`；对应测试。
+- 语义：usage 覆盖索引 Body+metadata+trash；提交前预留并检查 `max_size`/`MinFreeBytes`；淘汰先 Keep 到期再 LRU；evict 经 trash，删除失败重试且不重新注册；ENOSPC 按空间/阈值恢复，EDQUOT 必须临时写探测且清理成功，EMFILE 只失败当前操作。
+- metadata 预留：提交预留在 `commitObject` 用 `needed = effective 上限 + estimateMetadataLength(meta, effective)`；`estimateMetadataLength` 以 `BodyLength=effective`、64 个 0 的 `BodySHA256` 序列化取上界（实际 body ≤ effective、SHA-256 恒为 64 字符，故为真实上界）。已移除固定 8 KiB 预留常量，极小 `MaxSize` 下也不会让实际 metadata 计入后突破 `MaxSize`，无法满足预算时在写文件前拒绝并回滚。
+- 独立 review：首轮发现一个 High（非 trash 删除/rename 失败导致 usage 虚增、错误淘汰/写死）及若干 Medium；已修正（body 删除重试队列、metadata 删除先于索引变更、maintain 串行化、探测移出锁、限额锁内读取）；复查无剩余 High。维护者边界复核后又修正一处：固定 8 KiB metadata 预留改为按实际 metadata 上界估算（`TestT4ESmallBudgetAccountsMetadata`、`TestT4ESmallBudgetRejectsMetadataOverflow`、`TestT4ECommitNeverExceedsMaxSize`、`TestT4EConcurrentCommitsRespectMetadataBudget`）。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`，再在 `.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：85.4%。
+
+- 完整组装验证：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`；文件规模门禁 2 个既有 warning；补丁边界 OK；`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建通过。
+  - `./scripts/check-decisions.sh`：PASS。
+  - `git diff --check`：通过。
+
+- 未覆盖：HIT/MISS、T5+、真实 Edge/GTS E2E、性能基准。
+
+## 2026-12-12：T4f 崩溃注入与综合验证（已实现）
+
+- 项目工作区：`HEAD cf55a72` + T4f 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增：`cache/store_lifecycle.go`（`shutdown`：拒绝新写入/打开、按 ctx 有界排空在途写入与删除、排空后清理 `tmp/` 并置未就绪；不重写 metadata）、`cache/store_crash_test.go`、`cache/store_lifecycle_test.go`、`cache/store_t4f_scope_test.go`。修改：`store_recover.go`（`closing`/`closed` 字段与 recover 重置）、`store_lease.go`/`store_reader.go`（关闭期间 `errStoreClosed`）。
+- 覆盖：崩溃点→磁盘残留→重启恢复矩阵（临时 Body/metadata、孤儿 Body、缺 Body metadata、坏 metadata JSON、长度/SHA-256 不符、旧 generation、trash）；恢复幂等；旧 generation 在新对象确认后再清理；恢复失败时 Store 不 Ready 且重启可恢复；并发 commit/open/invalidate 后重启 race；`shutdown` 排空/有界超时/临时文件清理/关闭后可重启；metadata 与回放不含 hop-by-hop；`nil`/空 Trailer 与 HTTP/2 pending 交由 T5。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`，再在 `.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：85.5%。
+
+- 完整组装验证：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.0
+  ```
+
+  - 结果：`verify OK (2026.12.0)`；文件规模门禁 2 个既有 warning；补丁边界 OK；`go build ./...`、相关上游包测试、`go test -race ./cache/...`、`go vet ./cache/...`、二进制构建通过。
+  - `./scripts/check-decisions.sh`：PASS。
+  - `git diff --check`：通过。
+
+- 未覆盖：HIT/MISS、T5+、真实 Edge/GTS E2E、性能基准。T4f 的 `shutdown` 是存储层原语，尚未接入 Engine 生命周期；关闭期 metadata 快照写入留给 T5。
+
+## 2026-12-12：T5 单请求 MISS 写入（已实现并验收）
+
+- 项目工作区：`HEAD cf55a72` + T5 代码/文档改动；**未提交**，没有可关联的项目 commit hash，也不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）。
+- 新增：`cache/store_stream.go`（推送式流写入 `beginStream`/`Write`/`finish`/`abort`）、`cache/store_staged.go`（`publishStagedBody`）、`cache/tee.go`（`teeBody`）、`cache/t5_test.go`、`cache/t5_edge_test.go`。修改：`cache/engine.go`（`store` seam、`maybeTee`、durability 映射、绝对 freshness）、`cache/store_scope_test.go`（允许写路径，仍禁读/服务符号）。
+- 语义：GET 200/203 在准入通过且可存储时边转发边写；EOF + 长度相符 + Trailer 复查通过才提交；客户端关闭/读错/长度不符/Trailer/超限/容量不足/Store 关闭均不提交；缓存侧失败不改变客户端响应；`none→none`、`meta/full→sync`；HEAD/204 不写；HIT/lookup/singleflight/304/stale 未接入。
+- 独立 review：无 High；已修正三项：流式 ENOSPC/EDQUOT 调用 `recordPublishErrorLocked`、panic 时 abort 已开始的流、`FreshUntil` 基于 `Now`。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`，再在 `.build/2026.12.0/`）：
+
+  ```sh
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race -count=1 ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+  GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -count=1 -cover ./cache/...
+  ```
+
+  - `go test -count=1 ./cache/...`：通过（含 T5-001..026 对应用例）。
+  - `go test -race -count=1 ./cache/...`：通过。
+  - `go vet ./cache/...`：通过。
+  - `-cover`：84.4%。
+
+- 完整组装验证：`./scripts/verify.sh 2026.12.0` → `verify OK`；`check-decisions.sh` PASS；文件规模门禁 2 个既有 warning；`git diff --check` 通过。
+- 未覆盖 / 已知限制：**Store 生产生命周期集成（`New` 创建、recover、Ready、shutdown、passthrough）为独立待办任务，真实部署尚未自动写入；需单独授权后实施。** HIT/MISS、singleflight、304/stale、Admin、指标、真实 Edge/GTS E2E 未开始。
+
+## 2026-12-12：Store 生产生命周期集成（已实现，待验收）
+
+- 项目工作区：`HEAD cf55a72` + 生命周期代码/补丁/文档改动；**未提交**，不是 CI artifact。
+- 上游：`2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638`；Go `1.27.4`。
+- 新增：`cache/engine_store.go`（`Open`/`Close`/`StoreReady`/`openStore`）、`cache/engine_store_test.go`。修改：`cache/engine.go`（`storeMu`/`lifecycleMu`，`maybeTee` 通过 `currentStore` 读取）、`cache/store_lifecycle.go`（shutdown 临时文件清理使用调用方 ctx）。补丁：`0005` 在 `prepareTunnelConfig` 调用 `engine.Open(ctx)`；`0004` 在 `waitToCloseLastProxy` 用 10s 超时调用 `cacheEngine.Close(ctx)`，并暴露 `shutdownDone`/`WaitForShutdown()`；`0006` 在 orchestrator 创建后 `wg.Add(1)` 并 `go orchestrator.WaitForShutdown()`，把关闭排空纳入进程级 `wg`。新增 `.gitattributes` 排除 `patches/*.patch` 的 whitespace 检查。
+- 语义：启动时按 config 构建 layout/limits 并 Recover，成功才 attach store；失败只 warning 并保持 passthrough（LIFE-002）。关闭时先把 store 置 nil（新请求 passthrough），再有序排空/清理，超时记录（LIFE-003）。
+- 独立 review：无 High；已修正：temp 清理改为受 ctx 约束；测试补充“失败不 attach 半就绪 store”“关闭超时有界”“关闭清理 tmp”“double Open/Close 幂等”。关闭 goroutine 现已由补丁 `0006` 纳入进程级 `wg`，正常退出保证 `waitToShutdown` 的 `wg.Wait()` 等到 `cacheEngine.Close(ctx)` 完成后才返回；强制 `SIGKILL` 仍属尽力而为，由下次 Recover 兜底。
+- 执行命令与结果（先 `./scripts/assemble.sh 2026.12.0`）：`go build ./...`、`go test -count=1 ./cache/... ./orchestration/ ./cmd/cloudflared/tunnel/`、`go test -race ./cache/...`、`go vet ./cache/...`、`-cover`（84.5%）、`verify.sh`（`verify OK`）、`check-decisions.sh`（PASS）、`file-size`（2 个既有 warning）、`patch boundary OK`、`git diff --check` 均通过。关闭 join 验证：无缓存时 `cacheEngine==nil`，`Close` no-op，join goroutine 在 ctx 取消后立即返回；有缓存时 `waitToCloseLastProxy` 关闭 `proxyShutdownC`→`Close`→`close(shutdownDone)`，join goroutine 仅等待 `shutdownDone`，无死锁；`wg` 生命周期由 `wg.Add(1)`/`defer wg.Done()` 配对。
+
 ## 2026-12-06：cloudflared 2026.3.0 基线
 
 - 工作区提交：验证执行时尚无 `.git` 元数据，无法记录本项目 commit hash；以下证据对应当时磁盘上的工作区快照，不是可关联 PR 的 CI artifact。之后建立的本地初始提交为 `955f077`，但该验证未在此提交上重跑。

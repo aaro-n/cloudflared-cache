@@ -1,7 +1,7 @@
 # 架构设计
 
 > 需求见 `requirements.md`；决策见 `decisions.md`；配置见 `config-reference.md`。
-> 上游接入点基于 `phase0-recon.md` 的实测结果（cloudflared 2026.3.0）。
+> 上游接入点最初基于 `phase0-recon.md` 的 2026.3.0 实测；当前构建基线为 D51 的 `2026.12.0` / commit `735442ba...` / Go `1.27.4`，接入点在当前组装验证中保持。
 
 ## 1. 设计约束
 
@@ -214,37 +214,25 @@ baseKey = SHA-256(
 ### 5.1 变体
 
 - 解析响应 `Vary`，头名小写。
-- `Vary: *` → 不缓存。
-- 变体值：按头名排序，每个 `name=normalizedValues`，缺失用空标记。
-- 隐式加入 `Accept-Encoding`（规范化：小写、去空格、按 token 排序），但有效值必须反映源站线上请求与缓存所持表示。锁定上游 Transport 的自动压缩行为及待确认策略见 D42；未确认前不得仅以缓存入口原始头值宣称已解决该语义。
-- 变体预算（8 KiB，维护者 2026-12-08 冻结）：
+- 响应侧规则：
+  - `Vary` 缺失或仅含 `accept-encoding`：允许进入后续缓存准入/存储判定。
+  - `Vary` 含任何非 `accept-encoding` 字段（含 `host`、`accept-language`、`user-agent` 及混合字段）：不缓存该响应（BYPASS）。
+  - `Vary: *`：不缓存。
+  - 非法或无法解析的 `Vary`：不缓存。
+- `Vary: Host` 由“非 AE Vary 不缓存”通用规则覆盖；保留为未来扩大 Vary 支持范围时的专项问题（F-104），不是 AE-only v1 的独立前置条件。
+- 无 `Vary` 的响应也使用 canonical `Accept-Encoding` 作为变体维度：这是项目保守的缓存身份策略，不是 HTTP 要求源站必须按 AE 区分表示；可能造成缓存碎片，但不会因忽略 AE 产生跨变体错误命中。
+- 不建立完整 Vary 候选索引；不实现非 AE 头的 missing/空值/排序匹配。
+- AE 预算沿用现有 P3 早停公式：
 
   ```text
-  variant_size = sum(
-    len(lowercase_header_name)
-    + 1
-    + len(normalized_value)
-  )
+  L_AE = len("accept-encoding") + 1 + len(normalizedAE) = 15 + 1 + len(normalizedAE)
   ```
 
-  单位为 UTF-8 字节，按以下规则计算：
-
-  1. 隐式 `Accept-Encoding` 必须计入。
-  2. 显式 `Vary` 请求头必须计入。
-  3. header name 必须计入。
-  4. `=` 必须计入。
-  5. 多值之间的 `,` 必须计入。
-  6. 缺失字段按 `name=` 空值计入。
-  7. 重复的 `Accept-Encoding` 维度只计一次。
-  8. 值使用实际参与变体 Key 的规范化表示，不使用原始头值。
-  9. 超过 8192 字节 → 不缓存（BYPASS）。
-  10. 不计 HTTP framing 字节。
-
-  实现分两阶段：P3 按 `L_AE = len("accept-encoding") + 1 + len(normalizedAE) = 15 + 1 + len(normalizedAE)` 计算 AE 维度预算，`L_AE > 8192` 时提前 BYPASS（AE 是变体的子集，提前旁路不会误伤合法请求，且与 T2 总预算公式一致）；完整 Vary 预算（去重、排序、与隐式 AE 合并）在 T2 统一实现。超限只旁路缓存，不影响原始请求转发。
-
-最终对象键：`baseKey || variantHash`。
-
-运行时身份（T2b）：T2 eligible 请求携带已规范化的 `Accept-Encoding`；`variant_runtime.go` 只读取响应 `Vary`，调用 T2a 的 `parseVaryNames` 与预算/Hash 算法生成 `variantDecision`。`Vary: *`、非法成员、预算超限或不满足 T2 准入时返回零 key；不修改请求/响应、不读取 Body、不进行 lookup/store/HIT。响应 `Vary` 不得反向改变 T2 的请求准入结论。
+  `L_AE > 8192` → BYPASS。该公式是项目编码预算的继承项，不是 HTTP 协议要求。
+- 最终对象键：`baseKey || variantHash`。
+- `variantHashVersion` 是独立版本空间；D52 冻结为 `v2`。旧完整 Vary 的 `v1` 变体不读取、不迁移，启动时隔离或清理。
+- 运行时身份（T2b）：T2 eligible 请求携带已规范化的 `Accept-Encoding`；`variant_runtime.go` 只读取响应 `Vary`，若含非 AE 字段、`*`、非法成员或预算超限则返回零 key（不存储）；否则按 canonical AE 生成 `variantDecision`。不修改请求/响应、不读取 Body、不进行 lookup/store/HIT。响应 `Vary` 不得反向改变 T2 的请求准入结论。
+- 304 合并后必须重新检查 `Vary`；若变为非 AE 或超出支持范围，旧对象退出可服务集合，按 T4 fencing 规则注销/更新。
 
 ## 6. 准入与规则
 
@@ -351,47 +339,58 @@ T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `Reque
 
 ## 8. 存储
 
-### 8.1 布局
+### 8.1 布局（D52）
 
 ```text
 <root>/v1/
-  bodies/<key[0:2]>/<key[2:4]>/<key>/<generation>.body
-  meta/<key[0:2]>/<key[2:4]>/<key>.json
+  meta/<k0:2>/<k2:4>/<baseHash>/<variantHash>.json
+  bodies/<k0:2>/<k2:4>/<baseHash>/<variantHash>/<generation>.body
   tmp/<random>.body
   tmp/<random>.meta
   trash/<random>
 ```
 
-- 每个 generation 独立 Body 文件，便于并发读取和原子替换。
-- 不做跨 key 内容去重，换取更简单的引用语义。
-- 元数据 JSON 含 schema、键组件、状态、头、时间、validator、generation；PROBE 时间/失败字段仅在未来增强实现时加入。
-- `<root>/v1/` 是**磁盘存储 schema 版本**，独立于 Base Key 的 `baseKeyVersion`（D50 为 `v2`）；T4 设计时需明确两者关系与迁移。
+- 每个 Variant 独立元数据与独立 Body 路径，与对象键 `baseHash || variantHash` 一一对应。
+- `baseHash` 使用 D50 的 `baseKeyVersion=v2`；`variantHash` 使用独立版本空间，D52 冻结为 `v2`。旧完整 Vary 的 `v1` 对象不读取、不迁移，启动时隔离或清理。
+- 路径只使用经过验证的 hash，不暴露原始 URL、Path 或 Query。
+- 元数据使用明确 allowlist：schema/version、base key version/hash、variant hash/version、generation、revision、status、允许持久化的响应头、body length、body SHA-256、Content-Encoding、ETag、Last-Modified、freshness 时间、last access snapshot。禁止原始 URL/Path/Query、Cookie、Authorization、Signature、完整请求头、原始 Accept-Encoding、token。
+- 响应头按 allowlist 持久化，不无差别保存所有源站头。
+- last access 以内存索引为主；metadata 只在提交/淘汰/优雅关闭等有界时机写快照，不为每次读取改写 metadata。恢复缺失/损坏时回退到 metadata mtime。
 
-### 8.2 原子提交
+### 8.2 原子提交与 durability（D52）
 
-1. 写 Body 临时文件，流式计算大小/SHA-256；
-2. 超过 max_object_size → 中止；
-3. 按 durability 配置 fsync；
-4. rename Body 到最终路径；
-5. 写元数据临时文件并 fsync；
-6. rename 元数据；
-7. 更新索引；
-8. 删除旧 generation Body（引用归零后）。
+1. 写 Body 临时文件，流式计算大小/SHA-256；超过 `max_object_size` → 中止并删除临时文件。
+2. 按 durability 模式决定是否 `fsync` Body 临时文件。
+3. rename Body 到最终 generation 路径。
+4. 写元数据临时文件；按 durability 模式决定是否 `fsync`。
+5. rename 元数据到最终 `<variantHash>.json`。
+6. 校验 Body/metadata 的 generation、长度、SHA-256 配对通过后，才注册索引。
+7. 旧 generation 的 Body 在引用归零后删除。
+
+Durability 模式：
+
+- `none`（默认）：只保证同一文件系统内 rename 的可见性原子；**不承诺断电后的文件持久性**；启动必须校验配对、长度和 SHA-256。
+- `sync`：显式承担文件与父目录 `fsync` 的持久性保证。
 
 崩溃语义：
 
 - Body 已提交、元数据未提交 → 启动清理孤儿 Body。
-- 元数据存在、Body 缺失/大小不符 → 删除元数据。
-- schema 不兼容 → 隔离/清理，不崩溃。
+- 元数据存在、Body 缺失/大小或 hash 不符 → 隔离/删除 metadata，不注册。
+- schema/版本不兼容 → 隔离/清理，不崩溃，不做复杂迁移。
 - 临时文件永不视为有效对象。
+- 崩溃允许丢缓存对象，不允许命中半成品。
 
-### 8.3 索引、租约、淘汰
+### 8.3 索引、租约、恢复与淘汰（D52）
 
-- 64 片 map，键为 `key || variantHash`。
-- 每项记录大小、最后访问、过期、generation、引用计数。
-- 打开 Body 增加租约，Close 释放。
-- 淘汰：先清失效/超 Keep，再 LRU；先移出索引，引用归零后 rename 到 trash 再删除。
-- 磁盘剩余低于阈值 → 停止写入，读取不受影响。
+- Store 在 Recover 完成前不 Ready。
+- 单进程；多进程共享同一 cache root 不在 v1。
+- 写租约按 `baseKey||variantHash`，同一对象同一时刻最多一个提交者。
+- 读租约通过打开 fd 保持；淘汰、替换和删除必须等待租约归零。
+- 内存索引不是权威数据源，必须可从磁盘重建；分片是实现细节，不作为验收合同。
+- 启动扫描清理临时文件、孤儿 Body、缺 Body 的 metadata、损坏 JSON、长度/hash 不符对象；旧对象若已过期，恢复为 stale，不得恢复为 fresh。
+- 恢复失败按 LIFE-002：禁用缓存、记录错误、Tunnel 继续 passthrough。
+- 淘汰顺序：先清失效/超 Keep，再 LRU；先移出索引，引用归零后 rename 到 trash 再删除。
+- 磁盘剩余低于阈值 → 停止写入，读取不受影响；容量账本必须覆盖临时文件和 trash 占用。
 
 ## 9. MISS singleflight
 

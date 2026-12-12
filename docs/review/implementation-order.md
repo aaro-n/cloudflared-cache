@@ -4,6 +4,7 @@
 - 基线：HEAD `4f6a1c9`；上游 `2026.3.0` / `d2a87e9`；缓存运行时仍是透传骨架
 - 依据：`docs/review/findings.md` + `docs/review/adjudication.md` + `docs/review/pending-decisions.md`
 - 性质：**建议顺序，不是实施授权。** 每个任务开始前必须确认关联决策已批准（见任务卡的“门”列）
+- **2026-12-12 说明：** 本文件是 2026-12-08 的任务卡快照；基线已由 D51 切到 `2026.12.0` / Go `1.27.4`。T4 的当前计划以 `docs/review/t4-implementation-plan.md` 和 D52 为准；PD-01 已 Accepted B。
 
 ## 0. 总原则
 

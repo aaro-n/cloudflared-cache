@@ -4,7 +4,7 @@
 - 规范：`docs/review/decision-management.md`
 - 说明：本文件是 PD 状态的**唯一事实来源**。`pending-decisions.md` 是派生视图；不要在两处分别维护状态。
 - 约束：本文件只登记，不批准任何事项。`recommendation` 不等于 `Accepted`。
-- 基线：`main` / HEAD `4f6a1c996c1e867353a22720604fc56baa918c22`；上游 `2026.3.0` / `d2a87e9b93456ad7f82417400f4209d513668487`
+- 基线：`main` / HEAD `cf55a72`；上游 `2026.12.0` / `735442ba3f83806cb7e9c350d94b1b3904de1638`（D51）
 
 ## 1. 使用规则
 
@@ -20,7 +20,7 @@
 
 | ID | 主题 | types | decision_status | evidence_status | impl_status | gate | accepted_conflict |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| PD-01 | v1 Vary 范围 | decision | proposed | needed | n/a | gate-0（decision, evidence） | none |
+| PD-01 | v1 Vary 范围 | decision | accepted | not-required | not-started | none | none |
 | PD-02 | CE 固定支持集合 | decision | proposed | needed | n/a | none | none |
 | PD-03 | AE 语法子集/q 规范 | work-item | n/a | sufficient | verified | none | none |
 | PD-04 | 304 Set-Cookie 客户端策略 | decision | proposed | needed | n/a | none | none |
@@ -38,11 +38,11 @@
 | PD-15 | X-Forwarded-Proto 信任 | decision, assumption | accepted | not-required | n/a | gate-0（potential-supersede） | potential-supersede |
 | PD-16 | CONC-001 验收 | requirement-change, test-change | n/a | sufficient | n/a | gate-0（correction） | none |
 | PD-17 | 非法 Date | decision | proposed | sufficient | n/a | none | none |
-| PD-18 | Windows/平台范围 | decision | proposed | needed | n/a | none | none |
+| PD-18 | Windows/平台范围 | decision | accepted | not-required | not-started | none | none |
 | PD-19 | 404/410 负缓存承诺 | decision, requirement-change | proposed | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
 | PD-20 | YAML Anchor/Alias/merge key | decision | proposed | needed | n/a | none | none |
 
-> 统计：decision 类型 18（16 开放 + 1 accepted + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
+> 统计：decision 类型 18（14 开放 + 3 accepted + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
 
 ## 3. 逐项登记
 
@@ -52,28 +52,30 @@
 id: PD-01
 title: v1 的 Vary 范围
 types: [decision]
-decision_status: proposed
-evidence_status: needed
-implementation_status: n/a
-gate: { level: gate-0, reasons: [decision, evidence] }
+decision_status: accepted
+evidence_status: not-required
+implementation_status: not-started
+gate: { level: none, reasons: [] }
 accepted_conflict: none
-recommendation: A  # 完整 Vary；无法安全处理则 BYPASS（详见 gate-0-recommendations.md）
+recommendation: B  # AE-only + 非 AE Vary 旁路；RCP-01 已批准
 options:
   - A 完整 Vary（baseKey 到候选索引、逐头规范化、304 重建、候选上限）
   - B AE-only + 非 AE Vary 整体旁路
-relations: { depends_on: [E-002, E-003] }
+relations: { changes: [RCP-01] }
+approver: maintainer
+approval_date: 2026-12-11
 links:
   findings: [F-010, F-011, F-014]
   requirements: [CACHE-003]
   architecture: ["§5.1"]
-  adr: [D42, D42b, D35]
-  evidence: [E-002, E-003]
+  adr: [D42, D42b]
+  evidence: [E-003]
   assumptions: [A-02]
   source: [MD-01]
-next: 维护者已选定 A（完整 Vary）；保持 CACHE-003 原需求，无需 RCP。2026-12-10 scoped authorization 已实现 T2b 运行时变体身份计算（无候选索引/查找/存储）；PD-01 仍 proposed，未开放 HIT，正式 Accepted 前不得进入 lookup/store/HIT
+next: 已 Accepted（B：AE-only）；CACHE-003 与 architecture.md §5.1 已更新。当前代码仍为完整 Vary，B 缩减实现待独立里程碑；HIT 保持关闭。D35 不变（仍为 Proposed/v2），不属于本决策范围。
 ```
 
-**事实**：D42/D42b 没有批准完整 Vary，只批准 AE 变体 Key 与表示契约。完整 Vary 来自 `CACHE-003` / `architecture.md` §5.1。选 B 是需求范围收窄，不是 D42 修订。
+**事实**：D42/D42b 没有批准完整 Vary，只批准 AE 变体 Key 与表示契约。选 B 是需求范围收窄，不是 D42 修订。RCP-01 已批准；CACHE-003 与 `architecture.md` §5.1 已按 B 更新；当前代码仍为完整 Vary，后续实现需按 B 缩减。D35 保持不变。
 
 ### PD-02 CE 固定支持集合
 
@@ -301,7 +303,7 @@ links:
   requirements: [STORE-004, LIFE-001]
   rcp: [RCP-03]
   source: [dp A6]
-next: 由 RCP-03 修订 STORE-004 为“关闭后清理恢复对象”；清理后 MISS 回源，状态不确定则 BYPASS
+next: D52 已冻结 T4 最小恢复规则（Recover 完成前不 Ready；不注册半成品；失败禁用缓存并 passthrough）。RCP-03 的“关闭窗口后清理恢复对象”完整策略仍待生命周期阶段，不阻断 T4a–T4e。
 ```
 
 **方案 a 语义**：关闭期间不读写缓存；再次启用时不复用关闭前对象；清理完成后正常 MISS 回源；清理状态不确定时 BYPASS。
@@ -442,16 +444,20 @@ next: 分别测试非法 Date、缺失 Date 补齐、Age 一致性；缓存元�
 id: PD-18
 title: Windows/平台支持范围
 types: [decision]
-decision_status: proposed
-evidence_status: needed
-implementation_status: n/a
+decision_status: accepted
+evidence_status: not-required
+implementation_status: not-started
 gate: { level: none, reasons: [] }
 accepted_conflict: none
-recommendation: 只承诺实际测试通过的平台（当前仅 Linux）；不笼统写类 Unix 或 Windows
+recommendation: v1 只承诺 Linux（含 WSL2 ext4）；Windows 禁用缓存
+approver: maintainer
+approval_date: 2026-12-12
+relations: { changes: [] }
 links:
   findings: [F-075, F-082]
+  adr: [D52]
   source: [kimi 未决]
-next: 以实际测试记录为准；macOS/BSD/Windows 需各自验收后才承诺
+next: D52 已冻结 Linux-only 平台范围；Windows 上禁用缓存并 passthrough。macOS/BSD/Windows 需各自验收后才可扩大承诺。
 ```
 
 ### PD-19 404/410 负缓存承诺
@@ -500,3 +506,4 @@ next: 以项目固定 yaml.v3 版本实测；明确 merge key 为 YAML 1.1 扩�
 | 日期 | 变更 |
 | --- | --- |
 | 2026-12-08 | 初版：迁移 PD-01～PD-20，PD-06 拆为 06A/06B，PD-16 转 RCP-04 |
+| 2026-12-11 | PD-01 正式接受 B（AE-only + 非 AE Vary 旁路）；RCP-01 批准；CACHE-003 与 architecture.md §5.1 更新；D35 不变 |

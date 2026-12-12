@@ -12,10 +12,10 @@
 
 ### 当前状态
 
-- 本地基线：分支 `main`，初始提交 `955f077`；没有 remote，尚无 GitHub Actions / Release workflow。
-- 锁定上游：cloudflared `2026.3.0` / commit `d2a87e9b93456ad7f82417400f4209d513668487` / Go 指令 `1.24.0`；本机 Go `1.24.4`。
-- 配置解析和 `Engine` 透传骨架已存在；缓存 key、运行时规则匹配、freshness、持久化、MISS/HIT 和再验证尚未实现。
-- `./scripts/verify.sh 2026.3.0` 曾在本地通过，但运行时尚未绑定 `955f077`，详见 `verification.md`。正式开始代码前在当前 `main` 重跑，建立可追溯基线。
+- 本地基线：分支 `main`，当前 HEAD `cf55a72`；没有 remote。GitHub Actions 已有 test-image/release-image 工作流，但上游同步 PR、漏洞扫描和完整发布流程尚未落地。
+- 锁定上游（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go `1.24.4`，通过 `GOTOOLCHAIN=go1.27.4` 实际构建和测试。
+- 配置解析、引擎骨架、T2、T2b、T3a–T3d、D50、T4a–T4f、T5（单请求 MISS 写入）、T5b（Store 生产生命周期集成，待验收）已实现；HIT/MISS 未开放。
+- `GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0` 已于 2026-12-12 在当前工作区通过，详见 `verification.md`；合并前须在目标提交上重跑。
 - **D42 已 Accepted（2026-12-06，含 D42b 缓存表示契约）**：缺失/空 AE 旁路；变体 Key 为保留 q 值与 wildcard 的规范化完整协商指令（集合归并方案已否决）；响应 CE 整链可接受性检查；存储原样字节并记录 representation；HIT 二次校验失败回源。实施顺序：AE 解析/规范化/ceAcceptable 纯函数与表驱动测试先行，暂不接入磁盘缓存，纯函数与真实 Transport 回归通过后才进 MISS/HIT 路径。
 - **D43 已 Accepted（2026-12-06）**：字段级覆盖 + rules 整体替换；泛型 `Optional[T]` + `ConfigLayer` + 前置严格校验（JSON 重复键、严格小写键名、null、嵌套/数组/别名边界），严格校验限定在缓存配置子树；空缓存配置文件视为 `{}`；CLI 仅显式 flag；合并后统一 Validate；反射同步测试防漂移。实施顺序：解析器测试 → 来源合并 → 真实启动接线，分阶段独立提交。
 - **D44 已确认 Accepted（2026-12-06）**：v1 规则匹配仅限请求阶段属性，响应头规则匹配条件延期至 v2；JSON 与 YAML 均支持 `request_headers`（JSON 解析已落地）。T2 据此实现；响应头安全准入由 T3 响应准入负责，不受影响。
@@ -26,7 +26,7 @@
 
 ### M0 必须包含
 
-- 缓存总开关默认关闭；只在本地显式规则打开的 host/path 生效。M0 部署使用环境变量/独立规则文件；T1 完成真实启动接线、CFG-006/007 文件与 CLI/主配置来源测试。D43 确认前可做来源单独解析和门控测试，但不得写合并实现；请求未匹配默认旁路。
+- 缓存总开关默认关闭；只在本地显式规则打开的 host/path 生效。M0 部署使用环境变量/独立规则文件；T1 完成真实启动接线、CFG-006/007 文件与 CLI/主配置来源测试。D43 已 Accepted，按 ConfigLayer 实现来源合并；未接线前，请求未匹配默认旁路。
 - 只处理 GET/HEAD。带 Cookie、Authorization、Signature、Range/If-Range、Upgrade 的请求旁路；未匹配、API、`/fileserver` 默认关闭。
 - 响应安全准入：只存允许的 200/203/204；Set-Cookie、private/no-store、`Vary: *`、未知/超限 Body、SSE、Trailer 等不存；遵守已确认的 D42 表示协商策略。
 - 正确解析 Cache-Control、Vary、Age 和响应头；Cache-Control 不能用逗号简单切分；固定/动态 hop-by-hop 字段剥离后不存储、不回放。
@@ -51,21 +51,21 @@
 | P0：基线 | 0.5–1 天 | 在 `main` 对当前源码重跑 `verify.sh`，记录目标 commit 和现有差异；复核组装与补丁边界。 | 锁定 commit、组装、patch boundary、基线 build/test/race/vet 可复现。 |
 | T1a：配置来源测试 | 0.5–1 天 | 补真实 `prepareTunnelConfig` 启动集成和各来源独立解析/加载测试；暂不写多来源合并。 | 默认关闭、YAML/JSON file-only 加载、已 Accepted 的显式 false、非法字段、文件重启生效、CFG-008 边界；不对未决部分 merge 写最终值断言。 |
 | D43：配置合并语义门 | 已完成（2026-12-06 裁决 Accepted） | 字段级覆盖 + rules 整体替换 + Optional 层已定；实现工作并入下方 T1b。 | 决策记录见 `decisions.md` D43；测试规格见 `testing.md` D43-LAYER-001..006。 |
-| T1b：配置来源接线 | 1–2 天 | 按已确认 D43 接 CLI > env > standalone file > main config > default，并保留 CFG-004 冲突检查；若 D43 未确认，此阶段停止在 merge 实现前。 | 来源逐对覆盖、部分来源只给一字段、规则列表语义、显式 false/零/空值、10+ 规则和 CFG-008、最终 Engine Config、配置错误 fail-fast、存储错误按 LIFE-002 降级。 |
+| T1b：配置来源接线 | 1–2 天 | 按已 Accepted 的 D43 接 CLI > env > standalone file > main config > default，并保留 CFG-004 冲突检查。 | 来源逐对覆盖、部分来源只给一字段、规则列表语义、显式 false/零/空值、10+ 规则和 CFG-008、最终 Engine Config、配置错误 fail-fast、存储错误按 LIFE-002 降级。 |
 | D42：AE 语义决策与实现 | 决策已完成（2026-12-06 Accepted，含 D42b 契约）；实现 1–2 天 | D42a 证据已采集（`phase0-recon.md` §4.4.1）；按 D42b 契约实现 AE 解析、规范化变体 Key（保留 q 值/wildcard）与 ceAcceptable 纯函数，表驱动测试先行，暂不接入磁盘缓存。 | 覆盖 testing.md CACHE-003 契约矩阵全部行；纯函数与真实 Transport 回归通过后才进 MISS/HIT 路径。 |
 | T2：键、匹配、请求准入 | 1–2 天 | 建议 `key.go`、`matcher.go`、`policy.go`；保留 `rules.go` 做配置解析。匹配仅限请求阶段属性（D44 Accepted）；响应头规则条件不在 v1。 | HTTP/2/QUIC 形态、Host/端口/IPv6、escaped path/raw query、路径边界、首条匹配；请求头条件各组合及 YAML/JSON 解析一致；身份头/Range/Upgrade/未匹配旁路。相关纯函数测试通过。 |
 | T3：HTTP 表示和响应准入 | 2–3 天 | `cachecontrol.go`、`response_headers.go`、`vary.go`、`freshness.go`；`engine.go` 只负责流程编排。 | Cache-Control 表驱动语法与保守策略；hop-by-hop 固定字段及 Connection 动态字段剥离；Vary/AE、RFC Age/freshness、状态码/长度准入；`go test ./cache/...`。 |
-| T4：存储、恢复、索引 | 2–4 天 | `store_fs.go`、`metadata.go`、`store.go`、`recover.go`、`index.go`、`evict.go`、`lease.go`，按职责拆分。 | `t.TempDir` + `StoreFS` failpoints：写/rename/fsync/磁盘满/损坏/中断/重开/符号链接/权限；旧 generation 不损坏；恢复不命中半成品；初始化失败按 LIFE-002 禁用缓存且 Tunnel 继续。新状态逻辑用 `Clock`。 |
+| T4：存储、恢复、索引 | 2–4 天 | 设计已冻结（D52）；按 `t4-implementation-plan.md` 实现 T4a–T4f；T4a–T4f 已实现。 | 见 `t4-test-matrix.md`；D52 布局/metadata、原子提交、none/sync、崩溃注入、租约与恢复。 |
 | T5：单请求 MISS 写入 | 1–2 天 | `tee.go` + 最小 `engine.go` 接线。 | 首次请求仍流式回源；读至 EOF 才提交；中断、Body 错误、长度不符、超限不提交；内存有界；HEAD/204 语义固定。 |
 | T6：HIT + 并发合并 | 1–2 天 | `flight.go`、`engine.go`、必要的 index read API。 | MISS 后第二次 HIT 且 origin 不再调用；100 并发同 Key 只回源一次；等待者取消/上限；leader 失败或不可缓存响应不共享；`go test -race ./cache/...`。 |
 | T7：条件再验证 + `/assets` 试点 | 1–2 天 | `revalidate.go`，以及组装二进制的本地 GoToSocial smoke。 | ETag/Last-Modified、304 保留 Body/过滤头、200 替换、5xx 保留、validator 不跨 variant；确认 `/assets` no-cache 行为与 D24 一致。 |
-| M0 总验收与 review | 1–2 天 | 更新测试状态；独立只读 review；修复 High 并登记/解决 Medium。 | 目标测试、`go test ./cache/...`、race、vet、覆盖率关键路径、`./scripts/verify.sh 2026.3.0`、GoToSocial `/assets` smoke、门禁通过。结果写入 `verification.md` 并关联当前提交。 |
+| M0 总验收与 review | 1–2 天 | 更新测试状态；独立只读 review；修复 High 并登记/解决 Medium。 | 目标测试、`go test ./cache/...`、race、vet、覆盖率关键路径、`GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0`、GoToSocial `/assets` smoke、门禁通过。结果写入 `verification.md` 并关联当前提交。 |
 
 **M0 估算：约 12.5–24 person-days，即单人约 3–5 周。** T1a/T1b 和 D43 设计工作已计入；D42/D43 维护者决策等待、文件系统平台差异或 GoToSocial 环境准备不计入 person-day，可能延长日历周期。每周末按实际完成和失败原因重新估算，不以截止日期跳过安全/测试门槛。
 
 ### 周级安排建议
 
-- **第 1 周：** P0 基线；T1a 各配置来源解析/启动门控测试；维护者确认 D43 合并语义后开始 T1b；并行做 D42 Transport 试验。D43 未确认时不写多源合并，D42 未确认时只做不依赖 AE 的纯函数/旁路测试，不启用相关缓存写入或 HIT。
+- **第 1 周：** P0 基线；T1a 各配置来源解析/启动门控测试；按已 Accepted 的 D43 开始 T1b；并行在新基线上复验 D42 Transport 行为。
 - **第 2 周：** T2 key/规则/请求准入；T3 Cache-Control、hop-by-hop、Vary、freshness 测试先行。
 - **第 3 周：** T4 store/recovery 故障注入；通过后做 T5 MISS tee。
 - **第 4 周（必要时第 5 周）：** T6 HIT/singleflight、T7 conditional revalidation、GoToSocial `/assets` smoke、独立 review 和 M0 门禁。
@@ -82,7 +82,7 @@ M0 通过只允许进入受控试点；**不是发布许可**。下表 R1–R5 �
 | R4：T14 与应用验收 | D21 `Cloudflare-CDN-Cache-Control`（默认关闭）；GoToSocial 真实 `/assets`，确认 `/fileserver` 零读写；上游 HTTP/WebSocket/TCP 回归。 | CF-001/002、GTS-001/002/004/005、上游回归；不把未确认的 `/fileserver` 风险纳入默认规则。 |
 | R5：发布基础设施 | 配置 remote 后落地 Actions、上游同步、漏洞扫描、Release、产物校验和回滚流程。 | UPSTREAM-001..012；所有发布门槛通过；人工批准后发布。 |
 
-R1–R5（M1）粗估另需 **10–18 person-days**，需要在 M0 结束后依据实际 Store、Transport、平台和 E2E 工作量重估。T9 PROBE、D34–D36 不在本次 v1 计划内；D35/D36 实现前须各自单独安全评审（缓存欺骗 / 管理面暴露），D34 随 T15 评估。D42 或 D43 未确认、或任一适用 v1 发布门槛未过时不得发布。
+R1–R5（M1）粗估另需 **10–18 person-days**，需要在 M0 结束后依据实际 Store、Transport、平台和 E2E 工作量重估。T9 PROBE、D34–D36 不在本次 v1 计划内；D35/D36 实现前须各自单独安全评审（缓存欺骗 / 管理面暴露），D34 随 T15 评估。D42/D43 已 Accepted；若未来修订或任一适用 v1 发布门槛未过，不得发布。
 
 ## 5. 库选择、测试命令与文件规模
 
@@ -93,8 +93,8 @@ v1 **不增加直接依赖**。沿用 `docs/architecture.md §2.1` 与 `implemen
 ### 每个阶段的测试门禁
 
 1. 先加可在缺失/错误实现下失败的测试；用表驱动、`fakeClock`、`StoreFS`、`fakeOrigin` 和 `httptest.Server`。禁止用 `time.Sleep` 测时间边界。
-2. 每次修改仓库根 `cache/` 后重组装，再在 `.build/2026.3.0/` 跑目标测试和 `go test ./cache/...`；并发阶段加 `go test -race ./cache/...`，相关包跑 `go vet ./cache/...`。
-3. M0/M1 每个里程碑从仓库根运行 `./scripts/verify.sh 2026.3.0`；其后运行 GoToSocial/上游集成验收。已知 ICMPv6 用例只按 `AGENTS.md` 指定 skip，不扩大 skip、不改上游测试。
+2. 每次修改仓库根 `cache/` 后重组装，再在 `.build/2026.12.0/` 跑目标测试和 `go test ./cache/...`；并发阶段加 `go test -race ./cache/...`，相关包跑 `go vet ./cache/...`。
+3. M0/M1 每个里程碑从仓库根运行 `GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0`；其后运行 GoToSocial/上游集成验收。已知 ICMPv6 用例只按 `AGENTS.md` 指定 skip，不扩大 skip、不改上游测试。
 4. 失败时按 `implementation-plan.md §23.5` 保存复现命令、需求号、期望/实际、脱敏证据和根因；独立 review 未处理 High 时不进入下一阶段。
 5. 覆盖率门槛按当前真实实现范围核对：核心包 >70%，关键路径（配置/准入/Store commit）>80%；不能用 skeleton 的总体覆盖率宣称缓存完成。
 
@@ -112,7 +112,7 @@ v1 **不增加直接依赖**。沿用 `docs/architecture.md §2.1` 与 `implemen
 ## 6. 开工条件与当前下一步
 
 - 现在可进行本地排期、测试设计和 P0 基线复跑；本地 `main` 无 remote 不阻止本地实现，但 PR、Actions 和 Release 无法落地，需维护者配置 remote。
-- 第一项工作：在 `main` 对当前源码重跑 `./scripts/verify.sh 2026.3.0`，记录目标 commit；随后做 P0 配置启动链路测试。
-- 第二项工作：D42 `httptest` 设计测试；测试只采集证据，不自行决定 Option 1/2/3。维护者确认后，才进入 T2/T3 cache runtime。
+- 第一项工作：T5b（Store 生产生命周期集成）已实现（待验收）；通过后进入 T6（HIT + singleflight，需单独授权）。
+- 第二项工作：T5 前在新基线上复验 D42a 的 Transport/Accept-Encoding 行为；测试只采集证据，不自行改 D42 契约。
 - 若 D42 未决，允许继续不依赖 AE 的配置、测试替身和存储设计评估；不得把未经确认的 AE variant 用于可缓存响应 HIT。
 - 本排期与本文件、测试矩阵均为工作区文档改动，尚未提交；没有改动运行时代码。

@@ -438,6 +438,7 @@ implementation_status:
 ## 13. 迁移映射（20 项）
 
 > 以下是**分类**，不是批准。`recommendation` 只表示建议，不等于 Accepted。
+> 本表是 2026-12-08 的迁移快照；当前状态只看 `decision-register.md`。PD-01 已 Accepted B（AE-only）；PD-18 已 Accepted（D52：Linux-only）。
 
 | PD | types | decision_status | evidence_status | impl_status | gate（reasons） | accepted_conflict | 去向 |
 | --- | --- | --- | --- | --- | --- | --- | --- |

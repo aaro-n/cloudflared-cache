@@ -144,10 +144,11 @@
 本仓库根目录没有 `go.mod`，Go 命令必须在组装目录执行；不能在仓库根目录直接运行 `go test ./cache/...`。标准本地验证：
 
 ```sh
-./scripts/assemble.sh 2026.3.0
-cd .build/2026.3.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+cd .build/2026.12.0
+export GOTOOLCHAIN=go1.27.4
+export GOSUMDB=sum.golang.org
 export GOPROXY=https://goproxy.cn,direct
-export GOSUMDB=off
 
 go test -coverprofile=coverage.out ./cache/...
 go tool cover -func=coverage.out
@@ -159,7 +160,7 @@ go test -skip TestConcurrentRequestsToSameDst \
 
 cd ../..
 go run ./scripts/filesize/main.go
-./scripts/check-patch-boundary.sh 2026.3.0
+./scripts/check-patch-boundary.sh 2026.12.0
 ```
 
 已知环境限制：未修改的上游 `ingress/TestConcurrentRequestsToSameDst` 在本机可能因 ICMPv6 不可用失败；按 `docs/testing.md`/`AGENTS.md` 仅跳过该测试，并在验证记录中注明。GoToSocial 端到端验收需要真实部署环境，不能用单元测试替代。

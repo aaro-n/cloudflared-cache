@@ -6,6 +6,7 @@
 - 规范：`docs/review/decision-management.md`
 - 状态源：`docs/review/decision-register.md`
 - 范围：17 项开放决策（12 项技术推荐 + 4 项基线裁决 + 1 项证据优先）。`PD-10` 已 `deferred`；`PD-03`、`PD-06A` 是 work-item；`PD-16` 是需求/测试修正，均不在本报告。
+- **2026-12-12 更新：** `PD-01` 已 `accepted`（B：AE-only）；`PD-18` 已 `accepted`（D52：Linux-only）。本报告保留当时的推荐记录，当前状态只看 `decision-register.md`。
 - 引用：RFC 9110、RFC 9111 条款按当前记忆标注；落地前应重新核对本地标准副本。成熟实现只作为参考，不能替代本项目测试。
 
 ## 1. 方法

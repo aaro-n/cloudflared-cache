@@ -2,7 +2,7 @@
 
 > 目标：仓库只保存本项目代码（cache/、patches/、scripts/、docs/），不保存上游源码；上游代码在 CI/发布时按 tag 拉取并组装。
 >
-> **当前状态：** 本地检测/组装/边界脚本已存在；GitHub Actions 工作流、自动同步 PR、依赖扫描和 Release workflow 尚未落地。本文中的 workflow 是草案，UPSTREAM-001～012 不应标记为全部完成。
+> **当前状态：** 当前基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。本地检测/组装/边界脚本已存在。两个镜像构建工作流已落地：`.github/workflows/test-image.yml`（代码变更时构建测试镜像 `:test`）与 `.github/workflows/release-image.yml`（发布 tag、定时、手动构建正式镜像，含上游版本比对跳过）。尚未落地：本文 §5 草案中的 `assemble.yml` 上游同步 PR 流程（自动检测 → 组装 → 开 PR 更新 `upstream.lock`）、依赖扫描；§5/§8 的相关 workflow 描述仍为草案。两个镜像工作流落地不等于整个上游同步自动化完成，UPSTREAM-001～012 不应标记为全部完成。
 > 相关需求：UPSTREAM-001～012；相关决策：D40、D41。
 
 ## 1. 架构前提
@@ -12,7 +12,7 @@
 - 仓库内容：`cache/`、`patches/`、`scripts/`、`.github/`、`docs/`、`README.md`、`upstream.lock`。
 - 本地上游检出与组装产物放 `.build/`（git 忽略），不提交。
 - `cache/` 是缓存引擎源码，**没有独立 `go.mod`**；组装时复制进上游模块，成为 `github.com/cloudflare/cloudflared/cache`。
-- 设计列出 5 个可能接入点；当前仓库有 4 个补丁文件（0001、0003、0004、0005），0002 预留；组装时用 `git apply` 应用到上游代码。
+- 设计列出 5 个可能接入点；当前仓库有 5 个补丁文件（0001、0003、0004、0005、0006），0002 预留；组装时用 `git apply` 应用到上游代码。
 - `cache/` 当前依赖白名单见 `docs/architecture.md` §2.1：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`；新增直接依赖须先更新依赖评估并确认。
 - `cache/` 不 import `proxy`、`ingress`、`connection`、`orchestration`、`config`（组装后同模块，仍遵守此规则）。
 - 不修改 Tunnel、QUIC、HTTP/2、TLS、TCP、WebSocket 核心。
@@ -36,12 +36,13 @@
 | `patches/0001-proxy.patch` | `proxy/proxy.go` | 仅缓存字段 + 一个 RoundTrip 调用点 |
 | `patches/0002-config.patch` | `config/configuration.go` | 仅增加/删除 `Cache` 字段 |
 | `patches/0003-orchestration-config.patch` | `orchestration/config.go` | 仅增加 `Cache` 字段 |
-| `patches/0004-orchestrator.patch` | `orchestration/orchestrator.go` | 仅 engine 传递 + `SetCache` |
+| `patches/0004-orchestrator.patch` | `orchestration/orchestrator.go` | engine 传递、`SetCache`、关闭排空与 `WaitForShutdown` |
 | `patches/0005-tunnel-config.patch` | `cmd/cloudflared/tunnel/configuration.go` | 仅创建/启动/注入 engine |
+| `patches/0006-tunnel-cmd.patch` | `cmd/cloudflared/tunnel/cmd.go` | 将 `orchestrator.WaitForShutdown()` 加入进程 `wg` |
 | `cache/**` | — | 本项目维护，直接复制 |
 | `scripts/**`、`.github/**`、`docs/**`、`patches/**` | — | 本项目维护 |
 
-v1 实际应用 4 个补丁（0001、0003、0004、0005）；`config/configuration.go`（0002）预留给 CLI/主配置接线。
+v1 实际应用 5 个补丁（0001、0003、0004、0005、0006）；`config/configuration.go`（0002）预留给 CLI/主配置接线。
 
 约束：
 
@@ -118,14 +119,16 @@ v1 实际应用 4 个补丁（0001、0003、0004、0005）；`config/configurati
 
 ```yaml
 upstream_repo: https://github.com/cloudflare/cloudflared
-upstream_tag: 2026.3.0
-upstream_commit: d2a87e9
-go_version: 1.24.0
+upstream_tag: 2026.12.0
+upstream_commit: 735442ba3f83806cb7e9c350d94b1b3904de1638
+go_version: 1.27.4
 cache_version: 0.1.0
-patched_at: 2026-12-05T00:00:00Z
+patched_at: 2026-12-09T00:00:00Z
 ```
 
 注意：tag 理论上可移动，**必须同时固定 commit SHA**；组装时校验 `rev-parse HEAD` 与 lock 一致。
+
+2026-12-12 核实：`2026.12.0` 是 annotated tag，tag 对象为 `cf9568565b199c1b9ad1d37422778837fed28886`，其解引用 commit 为 `735442ba3f83806cb7e9c350d94b1b3904de1638`；`upstream.lock` 记录的是解引用后的 commit。
 
 ## 5. GitHub Actions 草案
 
@@ -150,7 +153,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.27"
           check-latest: false
         env:
           # 若上游 go directive 更高，用 GOTOOLCHAIN=auto 自动切换
@@ -248,7 +251,7 @@ AI 不可以：删除失败测试、降低安全规则、自动合并未通过�
 4. 编译测试：`go build ./...`、`go test ./cache/...`、`-race`、`go vet`、门禁、白名单 diff。
 5. 构建多平台二进制和 Docker 镜像（`linux/amd64`、`linux/arm64`）。
 6. 扫描依赖漏洞（`govulncheck`，镜像另做扫描）。
-7. 打 tag：`v<上游tag>-cache.<n>`，例如 `v2026.3.0-cache.1`。
+7. 打 tag：`v<上游tag>-cache.<n>`，例如 `v2026.12.0-cache.1`。
 8. 发布说明包含：
    - 上游版本与 commit；
    - 缓存 schema 版本；
