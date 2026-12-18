@@ -9,20 +9,20 @@
 | 补丁 | 目标上游文件 | 允许的修改 | v1 状态 |
 | :-- | :-- | :-- | :-- |
 | `0001-proxy.patch` | `proxy/proxy.go` | 缓存字段 + 一个 RoundTrip 调用点 | 已应用 |
-| `0002-config.patch` | `config/configuration.go` | 增加 `Cache *cache.Config` 字段 | 预留（CLI/主配置接线时启用） |
+| `0002-config.patch` | `config/configuration.go` | 增加 `Cache yaml.Node` 字段（捕获主配置 `cache:` 子树） | 已应用 |
 | `0003-orchestration-config.patch` | `orchestration/config.go` | 增加 `Cache *cache.Engine` 字段 | 已应用 |
 | `0004-orchestrator.patch` | `orchestration/orchestrator.go` | engine 传递、`SetCache`、关闭时 `Engine.Close` 有界排空、`WaitForShutdown` | 已应用 |
-| `0005-tunnel-config.patch` | `cmd/cloudflared/tunnel/configuration.go` | 加载配置、创建 engine、`Engine.Open` 初始化/Recover；非法配置启动失败，存储类初始化错误按 LIFE-002 降级 | 本轮已组装并验证 |
-| `0006-tunnel-cmd.patch` | `cmd/cloudflared/tunnel/cmd.go` | 用一个 goroutine 将 `orchestrator.WaitForShutdown()` 加入进程 `wg`，保证关闭排空在退出前完成 | 本轮已组装并验证 |
+| `0005-tunnel-config.patch` | `cmd/cloudflared/tunnel/configuration.go` | 加载配置、日志脱敏、创建 engine、`SetupWithSources`/`Engine.Open`；Cache 专属配置错误按 D55/D56 禁用 Cache + Warn，Cloudflared 自身配置错误仍 fail-fast；存储类初始化错误按 LIFE-002 降级 | 已应用 |
+| `0006-tunnel-cmd.patch` | `cmd/cloudflared/tunnel/cmd.go` | 注册 `--cache-config`；用一个 goroutine 将 `orchestrator.WaitForShutdown()` 加入进程 `wg`，保证关闭排空在退出前完成 | 已应用 |
 
-仓库当前有 5 个补丁文件（0001、0003、0004、0005、0006）；当前补丁已对锁定的 `2026.12.0` 完成组装和补丁边界验证。`0002-config.patch` 在接入 CLI `--cache-config` 或主配置 `cache:` 段时再生成。
+仓库当前有 6 个补丁文件（0001–0006，按 `patches/series` 顺序应用）；当前补丁已对锁定的 `2026.12.0` 完成组装、构建、测试和补丁边界验证。
 
 ## 约束
 
 - 补丁只做“字段 + 调用点”，缓存逻辑一律在 `cache/`。
 - 不得触碰 `connection/**`、`ingress/**`、`cfio/**`、`stream/**`、`websocket/**` 或 Tunnel/QUIC/TLS 核心。
 - 补丁应用失败即停止；更新补丁后必须重新跑组装、构建、测试、白名单检查。
-- 非法缓存配置应启动失败（CFG-005）；只有存储类故障才降级（LIFE-002）。`Engine.Open` 在启动时初始化并 Recover；存储类失败仅禁用缓存，Engine 保持 passthrough。
+- Cache 专属配置/规则/Engine/Store 初始化错误按 D55/D56 处理：禁用 Cache + WARN，Tunnel 继续；Cloudflared 自身配置错误仍按原契约 fail-fast。`Engine.Open` 在启动时初始化并 Recover；存储类失败仅禁用缓存，Engine 保持 passthrough（LIFE-002）。
 - 存储的补丁文件（`patches/*.patch`）在 `.gitattributes` 中排除 whitespace 检查：统一 diff 的上下文行天然是 `space + tab`，不是源码缩进。
 
 ## 生成/更新

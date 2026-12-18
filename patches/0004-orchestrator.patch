@@ -1,5 +1,5 @@
 diff --git a/orchestration/orchestrator.go b/orchestration/orchestrator.go
-index ca63061..cf4e3cf 100644
+index ca63061..741874c 100644
 --- a/orchestration/orchestrator.go
 +++ b/orchestration/orchestrator.go
 @@ -7,10 +7,12 @@ import (
@@ -52,7 +52,7 @@ index ca63061..cf4e3cf 100644
  	o.proxy.Store(proxy)
  	o.config.Ingress = &ingressRules
  	o.config.WarpRouting = warpRouting
-@@ -303,11 +311,26 @@ func (o *Orchestrator) GetFlowLimiter() cfdflow.Limiter {
+@@ -303,11 +311,24 @@ func (o *Orchestrator) GetFlowLimiter() cfdflow.Limiter {
  
  func (o *Orchestrator) waitToCloseLastProxy() {
  	<-o.shutdownC
@@ -67,11 +67,9 @@ index ca63061..cf4e3cf 100644
 +	o.lock.Unlock()
 +
 +	if o.cacheEngine != nil {
-+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-+		if err := o.cacheEngine.Close(ctx); err != nil {
-+			o.log.Warn().Err(err).Msg("cache store shutdown incomplete")
++		if cache.CloseBounded(context.Background(), o.cacheEngine, 10*time.Second) != nil {
++			o.log.Warn().Msg("cache store shutdown incomplete")
 +		}
-+		cancel()
 +	}
 +}
 +

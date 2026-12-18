@@ -1,11 +1,42 @@
 diff --git a/cmd/cloudflared/tunnel/cmd.go b/cmd/cloudflared/tunnel/cmd.go
-index 8896c8d..d7bd1e1 100644
+index 8896c8d..602474f 100644
 --- a/cmd/cloudflared/tunnel/cmd.go
 +++ b/cmd/cloudflared/tunnel/cmd.go
-@@ -472,6 +472,14 @@ func StartServer(
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/urfave/cli/v2"
+ 	"github.com/urfave/cli/v2/altsrc"
+ 
++	"github.com/cloudflare/cloudflared/cache"
+ 	"github.com/cloudflare/cloudflared/cfapi"
+ 	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
+ 	cfdflags "github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
+@@ -417,6 +418,18 @@ func StartServer(
+ 		log.Err(err).Msg("Couldn't start tunnel")
  		return err
  	}
++
++	// The cache is owned here until the orchestrator takes over its shutdown
++	// sequence. If startup fails before that handoff, close it (bounded) so an
++	// opened store is not leaked. The close error is discarded: it must not
++	// replace the startup error and may contain local filesystem paths.
++	cacheOwned := orchestratorConfig.Cache != nil
++	defer func() {
++		if cacheOwned {
++			_ = cache.CloseBounded(context.Background(), orchestratorConfig.Cache, 10*time.Second)
++		}
++	}()
++
+ 	connectorID := tunnelConfig.ClientConfig.ConnectorID
+ 	precheckReports := diagnostic.NewPrecheckReportStore()
  
+@@ -471,6 +484,26 @@ func StartServer(
+ 	if err != nil {
+ 		return err
+ 	}
++	// Ownership of the cache shutdown moves to the orchestrator, which closes it
++	// after the proxy shutdown sequence completes.
++	cacheOwned = false
++
 +	// Join the cache/proxy shutdown sequence so a bounded cache drain is not cut
 +	// short by process exit. The orchestrator closes shutdownDone after Close.
 +	wg.Add(1)
@@ -14,6 +45,25 @@ index 8896c8d..d7bd1e1 100644
 +		orchestrator.WaitForShutdown()
 +	}()
 +
++	// If we return before the normal shutdown path runs (e.g. the metrics
++	// listener or grace period fails), cancel the server context and wait for the
++	// orchestrator's bounded cache drain instead of letting process exit cut it
++	// short.
++	defer func() {
++		cancel()
++		orchestrator.WaitForShutdown()
++	}()
+ 
  	metricsListener, err := metrics.CreateMetricsListener(&listeners, c.String("metrics"))
  	if err != nil {
- 		log.Err(err).Msg("Error opening metrics server listener")
+@@ -659,6 +692,10 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
+ 	flags = append(flags, proxydns.ConfigureProxyDNSFlags(shouldHide)...) // removed feature, only kept to not break any script that might be setting these flags
+ 	flags = append(flags, []cli.Flag{
+ 		credentialsFileFlag,
++		&cli.StringFlag{
++			Name:  cacheConfigFlagName,
++			Usage: "Path to a standalone cache configuration file (YAML).",
++		},
+ 		altsrc.NewBoolFlag(&cli.BoolFlag{
+ 			Name:   cfdflags.IsAutoUpdated,
+ 			Usage:  "Signal the new process that Cloudflare Tunnel connector has been autoupdated",

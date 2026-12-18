@@ -1,0 +1,16 @@
+diff --git a/config/configuration.go b/config/configuration.go
+index 95419c6..b869096 100644
+--- a/config/configuration.go
++++ b/config/configuration.go
+@@ -261,7 +261,10 @@ type Configuration struct {
+ 	Ingress       []UnvalidatedIngressRule
+ 	WarpRouting   WarpRoutingConfig   `yaml:"warp-routing"`
+ 	OriginRequest OriginRequestConfig `yaml:"originRequest"`
+-	sourceFile    string
++	// Cache holds the raw cache subtree so the cache package can validate
++	// the original YAML structure before decoding (CFG-006 / D56).
++	Cache      yaml.Node `yaml:"cache" json:"-"`
++	sourceFile string
+ }
+ 
+ type WarpRoutingConfig struct {
