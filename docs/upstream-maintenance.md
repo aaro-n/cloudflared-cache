@@ -132,6 +132,8 @@ patched_at: 2026-12-09T00:00:00Z
 
 2026-12-12 核实：`2026.12.0` 是 annotated tag，tag 对象为 `cf9568565b199c1b9ad1d37422778837fed28886`，其解引用 commit 为 `735442ba3f83806cb7e9c350d94b1b3904de1638`；`upstream.lock` 记录的是解引用后的 commit。
 
+测试镜像的 Go 工具链版本同样随本次候选固定：workflow 在组装上游后读取 `.build/<tag>/go.mod` 的 `go` 指令（例如 `2026.12.2` 要求 `1.27.5`），将该精确版本传给 `actions/setup-go`，并以 `-expect-go-version` 传给 `scripts/buildmanifest`；实际 `GOVERSION` 记录在 build manifest 与镜像身份中。`upstream.lock` 的 `go_version` 是维护基线，不阻止测试镜像跟随最新 stable。
+
 ## 5. GitHub Actions 草案
 
 ### 5.1 assemble.yml（定时检测 + 组装 + 测试）

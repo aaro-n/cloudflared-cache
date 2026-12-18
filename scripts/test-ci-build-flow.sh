@@ -62,6 +62,38 @@ else
 	bad "test workflow: publish gating/concurrency/drift checks incomplete"
 fi
 awk '/^      - name: Detect latest stable upstream/{d=NR} /^      - name: Assemble, verify, and gate/{a=NR} /^      - name: Resolve official base image by digest/{b=NR} /^      - name: Write build input manifest \(pending\)/{m=NR} /^      - name: Re-check upstream for drift before push/{r=NR} END{exit !(d&&a&&b&&m&&r&&d<a&&a<b&&b<m&&m<r)}' "$TW" || bad "test workflow: version/base/manifest/push step order not fail-closed"
+if grep -Fq 'Resolve required Go version' "$TW" && grep -Fq 'GOMOD=".build/$UPSTREAM_TAG/go.mod"' "$TW" && grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$TW" && grep -Fq 'go-version: ${{ needs.verify.outputs.go_version }}' "$TW" && ! grep -Fq 'go-version: "1.27.4"' "$TW" && [ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$TW")" = 3 ]; then
+	ok "test workflow: Go version comes from assembled go.mod and reaches setup-go/buildmanifest"
+else
+	bad "test workflow: Go version resolution/buildmanifest contract incomplete"
+fi
+
+# --- resolve-required-go-version step (fake assembled go.mod) ---
+GO_STEP="$TMP/go-version-step.sh"
+extract_run "Resolve required Go version" "$TW" > "$GO_STEP"
+GO_TMP="$TMP/gover"
+mkdir -p "$GO_TMP/.build/2026.12.2"
+printf 'module x\n\ngo 1.27.5\n' > "$GO_TMP/.build/2026.12.2/go.mod"
+: > "$GO_TMP/out"
+: > "$GO_TMP/env"
+if (cd "$GO_TMP" && UPSTREAM_TAG=2026.12.2 GITHUB_OUTPUT="$GO_TMP/out" GITHUB_ENV="$GO_TMP/env" sh "$GO_STEP") >/dev/null 2>"$GO_TMP/err" && grep -q '^version=1\.27\.5$' "$GO_TMP/out" && grep -q '^EXPECTED_GO_VERSION=go1\.27\.5$' "$GO_TMP/env"; then
+	ok "test workflow: Go version is read from assembled go.mod"
+else
+	bad "test workflow: Go version resolution failed: $(cat "$GO_TMP/err")"
+fi
+rm -rf "$GO_TMP/.build/2026.12.2"
+if (cd "$GO_TMP" && UPSTREAM_TAG=2026.12.2 GITHUB_OUTPUT="$GO_TMP/out" GITHUB_ENV="$GO_TMP/env" sh "$GO_STEP") >/dev/null 2>"$GO_TMP/err"; then
+	bad "test workflow: missing assembled go.mod should fail"
+else
+	ok "test workflow: missing assembled go.mod fails closed"
+fi
+mkdir -p "$GO_TMP/.build/2026.12.2"
+printf 'module x\n\ngo 1.27\n' > "$GO_TMP/.build/2026.12.2/go.mod"
+if (cd "$GO_TMP" && UPSTREAM_TAG=2026.12.2 GITHUB_OUTPUT="$GO_TMP/out" GITHUB_ENV="$GO_TMP/env" sh "$GO_STEP") >/dev/null 2>"$GO_TMP/err"; then
+	bad "test workflow: malformed go directive should fail"
+else
+	ok "test workflow: malformed go directive fails closed"
+fi
 
 # --- resolve-base-image helper (fake docker) ---
 BASEBIN="$TMP/basebin"

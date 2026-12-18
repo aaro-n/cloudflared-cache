@@ -45,6 +45,7 @@ jobs:
       manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}
       binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}
       base_image: ${{ steps.identity.outputs.base_image }}
+      go_version: ${{ steps.go.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,10 +61,31 @@ jobs:
           echo "EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
           echo "REQUIRE_EXPECTED_UPSTREAM_COMMIT=1" >> "$GITHUB_ENV"
 
+      - name: Assemble upstream snapshot
+        run: ./scripts/assemble.sh "$UPSTREAM_TAG"
+
+      - name: Resolve required Go version
+        id: go
+        run: |
+          set -eu
+          GOMOD=".build/$UPSTREAM_TAG/go.mod"
+          if [ ! -f "$GOMOD" ]; then
+            echo "assembled go.mod not found: $GOMOD" >&2
+            exit 1
+          fi
+          VERSION="$(awk '$1 == "go" { print $2; exit }' "$GOMOD")"
+          if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "unsupported go directive in $GOMOD: expected x.y.z, got '$VERSION'" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "EXPECTED_GO_VERSION=go$VERSION" >> "$GITHUB_ENV"
+          echo "required Go version from $GOMOD: go$VERSION"
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.4"
+          go-version: ${{ steps.go.outputs.version }}
 
       - name: Test CI helper scripts
         run: |
@@ -74,6 +96,8 @@ jobs:
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
 
       - name: Assemble, verify, and gate
+        env:
+          VERIFY_SKIP_ASSEMBLE: "1"
         run: ./scripts/verify.sh "$UPSTREAM_TAG"
 
       - name: Confirm assembled commit matches detected commit
@@ -137,6 +161,7 @@ jobs:
             -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -upstream-tag "$UPSTREAM_TAG" \
             -upstream-commit "$UPSTREAM_COMMIT" \
+            -expect-go-version "$EXPECTED_GO_VERSION" \
             -base-image "$CLOUDFLARED_IMAGE" \
             -base-platform "linux/amd64" \
             -ldflags "$LDFLAGS"
@@ -170,6 +195,7 @@ jobs:
             -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -upstream-tag "$UPSTREAM_TAG" \
             -upstream-commit "$UPSTREAM_COMMIT" \
+            -expect-go-version "$EXPECTED_GO_VERSION" \
             -base-image "$CLOUDFLARED_IMAGE" \
             -base-platform "linux/amd64" \
             -ldflags "$LDFLAGS"
@@ -192,6 +218,7 @@ jobs:
             -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -upstream-tag "$UPSTREAM_TAG" \
             -upstream-commit "$UPSTREAM_COMMIT" \
+            -expect-go-version "$EXPECTED_GO_VERSION" \
             -base-image "$CLOUDFLARED_IMAGE" \
             -base-platform "linux/amd64" \
             -ldflags "$LDFLAGS"
@@ -271,7 +298,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.4"
+          go-version: ${{ needs.verify.outputs.go_version }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

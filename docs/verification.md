@@ -2,6 +2,22 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-18：2026.12.2 测试镜像 CI 失败修复（补丁上下文 + Go 1.27.5 工具链）
+
+- 触发事实：GitHub Actions `test-image.yml` run `50225025269`（push `41bc84ef70a2b3f31382c6c71ce314afdd2ffba8`）在 `Assemble, verify, and gate` 失败；`upstream.lock` 与 `patches/0005`（`configuration.go:33`）不匹配 2026.12.2 上游上下文。`verify` 失败后 `publish` 跳过，未推送 GHCR `:test`。
+- 修复范围：`patches/0005-tunnel-config.patch`、`patches/0006-tunnel-cmd.patch`、`.github/workflows/test-image.yml`、`scripts/verify.sh`、`scripts/test-ci-build-flow.sh`、`patches/README.md`、`scripts/README.md`、`docs/upstream-maintenance.md`、`docs/review/image-test-memo.md`；`upstream.lock`、`release-image.yml`、`cache/` 未修改。
+- 补丁修复：按 2026.12.2 上游上下文重排 `0005` 的 `cacheConfigFlagName` 声明位置与 `0006` 的 `cmd.go` import/tunnelFlags hunk，保持原语义；移除这两个补丁的 `index` 行以让 `git apply --3way` 在缺少基线 blob 时回退直接应用（兼容 2026.12.0 直接应用）。
+- 工具链修复：2026.12.2 的 `go.mod` 要求 Go >= `1.27.5`；`test-image.yml` 改为先按固定 tag/commit 组装快照，再从 `.build/$UPSTREAM_TAG/go.mod` 解析精确 `go` 指令（要求 `x.y.z`，2026.12.2 为 `1.27.5`），传给 `actions/setup-go`（verify 与 publish 共用）并以 `-expect-go-version "$EXPECTED_GO_VERSION"` 传给 `buildmanifest` 的 write/finalize/verify；`verify.sh` 支持 `VERIFY_SKIP_ASSEMBLE=1` 复用已按预期 commit 校验的预组装目录。
+- 执行的检查与结果：
+  - `EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 ./scripts/assemble.sh 2026.12.2`：六补丁全部应用成功；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`。
+  - `GOTOOLCHAIN=go1.27.4 ... ./scripts/verify.sh 2026.12.2`：在 build 阶段失败并输出 `go.mod requires go >= 1.27.5 (running go 1.27.4)`（本次修复前发现）。
+  - `GOTOOLCHAIN=go1.27.5 ... ./scripts/verify.sh 2026.12.2`：`verify OK (2026.12.2)`；`cache/proxy/ingress/orchestration/config/cmd tunnel` 测试、`cache -race`、`vet`、二进制构建均通过。
+  - `EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df VERIFY_SKIP_ASSEMBLE=1 GOTOOLCHAIN=go1.27.5 ... ./scripts/verify.sh 2026.12.2`：`verify OK (2026.12.2)`。
+  - `sh ./scripts/test-ci-build-flow.sh`（Go 1.27.5）：**PASS**；新增 Go 版本解析（正确读取、缺失 go.mod 失败、非法 go 指令失败）及 workflow 静态契约测试。`sh ./scripts/test-ci-scripts.sh`：**PASS**。
+  - `go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/main_test.go`（Go 1.27.5 + `GOTOOLCHAIN=local`）：**PASS**；`scripts/imageidentity` 测试：**PASS**。
+  - `sh ./scripts/check-decisions.sh`：PASS；`go run ./scripts/filesize/main.go`：file-size OK（20 warnings，无 FAIL）；`git diff --check`、`sh -n`、`gofmt -l`（改动无关 Go 文件无输出）、`node`+`js-yaml` 解析 `test-image.yml`（`jobs=verify,publish`）均通过；2026.12.0 临时 worktree 直接应用六补丁成功。
+- 边界：本轮未创建 Git 提交/推送，未重新触发 GitHub Actions，未访问 GHCR/VPS，未修改正式发布流程；`release-image.yml` 仍固定 Go `1.27.4`，其正式发布验证保持 `Pending`。
+
 ## 2026-12-18：测试镜像构建流程修订验证（最新 stable 快照 + 基础镜像解析）
 
 - 修订范围：`.github/workflows/test-image.yml`、`Dockerfile`、`scripts/image-identity.sh`、`scripts/buildmanifest/main.go`、`scripts/test-ci-scripts.sh`、`scripts/README.md`、`docs/review/image-test-memo.md`、`docs/upstream-maintenance.md`；`release-image.yml` 与 `upstream.lock` 未修改；未 push、未访问 GHCR、未创建 Release。

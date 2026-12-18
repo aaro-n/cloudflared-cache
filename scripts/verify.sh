@@ -11,8 +11,23 @@ export GOSUMDB="${GOSUMDB:-off}"
 echo "== file size =="
 go run ./scripts/filesize/main.go
 
-echo "== assemble $TAG =="
-./scripts/assemble.sh "$TAG"
+if [ "${VERIFY_SKIP_ASSEMBLE:-0}" = "1" ]; then
+	echo "== assemble $TAG (using preassembled .build/$TAG) =="
+	if [ ! -d ".build/$TAG" ]; then
+		echo "error: VERIFY_SKIP_ASSEMBLE=1 but .build/$TAG is missing" >&2
+		exit 2
+	fi
+	if [ -n "${EXPECTED_UPSTREAM_COMMIT:-}" ]; then
+		GOT="$(git -C ".build/$TAG" rev-parse HEAD 2>/dev/null || true)"
+		if [ "$GOT" != "$EXPECTED_UPSTREAM_COMMIT" ]; then
+			echo "error: preassembled commit $GOT does not match expected $EXPECTED_UPSTREAM_COMMIT" >&2
+			exit 1
+		fi
+	fi
+else
+	echo "== assemble $TAG =="
+	./scripts/assemble.sh "$TAG"
+fi
 
 echo "== patch boundary =="
 ./scripts/check-patch-boundary.sh "$TAG"

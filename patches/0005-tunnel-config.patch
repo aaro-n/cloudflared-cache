@@ -1,5 +1,4 @@
 diff --git a/cmd/cloudflared/tunnel/configuration.go b/cmd/cloudflared/tunnel/configuration.go
-index e9c5a25..74277f8 100644
 --- a/cmd/cloudflared/tunnel/configuration.go
 +++ b/cmd/cloudflared/tunnel/configuration.go
 @@ -17,6 +17,7 @@ import (
@@ -10,19 +9,14 @@ index e9c5a25..74277f8 100644
  	"github.com/cloudflare/cloudflared/client"
  	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
  	"github.com/cloudflare/cloudflared/cmd/cloudflared/flags"
-@@ -33,8 +34,9 @@ import (
+@@ -44,4 +45,6 @@
  )
  
- const (
--	secretValue       = "*****"
--	icmpFunnelTimeout = time.Second * 10
-+	secretValue         = "*****"
-+	icmpFunnelTimeout   = time.Second * 10
-+	cacheConfigFlagName = "cache-config"
- )
- 
++const cacheConfigFlagName = "cache-config"
++
  var (
-@@ -42,6 +44,7 @@ var (
+ 	secretFlags = [...]string{
+@@ -48,6 +51,7 @@ var (
  		credentialsContentsFlag.Name,
  		tunnelTokenFlag.Name,
  		flags.AllowedMail,
@@ -30,7 +24,7 @@ index e9c5a25..74277f8 100644
  	}
  	secretEnvFlags = [...](*altsrc.StringFlag){credentialsContentsFlag, tunnelTokenFlag}
  
-@@ -83,6 +86,8 @@ func logClientOptions(c *cli.Context, log *zerolog.Logger) {
+@@ -89,6 +93,8 @@ func logClientOptions(c *cli.Context, log *zerolog.Logger) {
  			if len(vars) == 2 {
  				if isSecretEnvVar(vars[0]) {
  					envs[vars[0]] = secretValue
@@ -39,7 +33,7 @@ index e9c5a25..74277f8 100644
  				} else {
  					envs[vars[0]] = vars[1]
  				}
-@@ -263,10 +268,18 @@ func prepareTunnelConfig(
+@@ -281,10 +287,18 @@ func prepareTunnelConfig(
  	} else {
  		tunnelConfig.ICMPRouterServer = icmpRouter
  	}

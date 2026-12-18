@@ -1,11 +1,7 @@
 diff --git a/cmd/cloudflared/tunnel/cmd.go b/cmd/cloudflared/tunnel/cmd.go
-index 8896c8d..602474f 100644
 --- a/cmd/cloudflared/tunnel/cmd.go
 +++ b/cmd/cloudflared/tunnel/cmd.go
-@@ -20,6 +20,7 @@ import (
- 	"github.com/urfave/cli/v2"
- 	"github.com/urfave/cli/v2/altsrc"
- 
+@@ -23,3 +23,4 @@ import (
 +	"github.com/cloudflare/cloudflared/cache"
  	"github.com/cloudflare/cloudflared/cfapi"
  	"github.com/cloudflare/cloudflared/cmd/cloudflared/cliutil"
@@ -29,7 +25,7 @@ index 8896c8d..602474f 100644
  	connectorID := tunnelConfig.ClientConfig.ConnectorID
  	precheckReports := diagnostic.NewPrecheckReportStore()
  
-@@ -471,6 +484,26 @@ func StartServer(
+@@ -461,6 +474,26 @@ func StartServer(
  	if err != nil {
  		return err
  	}
@@ -56,14 +52,11 @@ index 8896c8d..602474f 100644
  
  	metricsListener, err := metrics.CreateMetricsListener(&listeners, c.String("metrics"))
  	if err != nil {
-@@ -659,6 +692,10 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
+@@ -612,3 +645,7 @@ func tunnelFlags(shouldHide bool) []cli.Flag {
  	flags = append(flags, proxydns.ConfigureProxyDNSFlags(shouldHide)...) // removed feature, only kept to not break any script that might be setting these flags
  	flags = append(flags, []cli.Flag{
- 		credentialsFileFlag,
 +		&cli.StringFlag{
 +			Name:  cacheConfigFlagName,
 +			Usage: "Path to a standalone cache configuration file (YAML).",
 +		},
- 		altsrc.NewBoolFlag(&cli.BoolFlag{
- 			Name:   cfdflags.IsAutoUpdated,
- 			Usage:  "Signal the new process that Cloudflare Tunnel connector has been autoupdated",
+ 		credentialsFileFlag,

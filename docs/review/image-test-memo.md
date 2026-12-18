@@ -44,11 +44,12 @@ ls -ld /var/cache/cloudflared /var/cache/cloudflared/v1 2>/dev/null || true
 
 - 先运行 `./scripts/detect-upstream.sh` 确定本次最新 stable 的 `tag`/`commit`，并在整次构建中固定这两个值；不要手工改成其他版本。
 - 测试镜像必须来自干净、可追溯的 Git 候选提交；用 `EXPECTED_UPSTREAM_COMMIT=<检测到的 commit> REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 ./scripts/assemble.sh <检测到的 tag>` 组装到 `.build/<tag>`，再执行 `verify.sh <tag>` 等校验。
+- 工具链版本以组装后的 `.build/<tag>/go.mod` 的 `go` 指令为准，不在文档或 workflow 中写死。例如 `2026.12.2` 要求 Go `1.27.5`（`2026.12.0` 为 `1.27.4`）；`test-image.yml` 在组装后解析该版本，传给 `actions/setup-go`，并以 `-expect-go-version go<版本>` 传给 `buildmanifest`。
 - `Dockerfile` 已移除 `CLOUDFLARED_IMAGE` 默认值，必须显式提供符合契约的 `repo@sha256:<64 位 hex>`。使用共享命令解析并校验官方基础镜像（仅接受 `linux/amd64`、官方仓库唯一 RepoDigest、digest 引用与 tag 拉取结果一致）：
   `./scripts/image-identity.sh resolve-base-image --tag <检测到的 tag>`
   将其输出的 `CLOUDFLARED_IMAGE=...` 作为 build-arg；manifest 的 `base_image`、Dockerfile build-arg 与镜像 labels 必须使用同一 digest。
-- `scripts/buildmanifest` 要求 `GOVERSION=go1.27.4` 且 `GOTOOLCHAIN=local`。因此必须**实际安装 Go 1.27.4 并通过 `PATH` 调用该版本**；不能用 `GOTOOLCHAIN=go1.27.4` 代替 `GOTOOLCHAIN=local`（两者语义不同）。
-- 本地普通测试可沿用仓库既有 `GOTOOLCHAIN=go1.27.4` 记录，但生成/校验 build manifest 与镜像身份时须满足上述 `GOTOOLCHAIN=local` 要求。
+- `scripts/buildmanifest` 要求实际 `GOVERSION` 与 `-expect-go-version` 一致（CI 传入由组装 `go.mod` 解析的版本）且 `GOTOOLCHAIN=local`。因此必须**实际安装并使用该精确 Go 版本（`2026.12.2` 为 Go 1.27.5）并通过 `PATH` 调用它**；不能用 `GOTOOLCHAIN=go1.27.5` 代替 `GOTOOLCHAIN=local`（两者语义不同）。
+- 本地普通测试可使用 `GOTOOLCHAIN=go1.27.5`（按目标上游版本选择）等记录，但生成/校验 build manifest 与镜像身份时须满足上述 `GOTOOLCHAIN=local` 要求。
 - 构建身份、镜像身份记录、bundle 与发布脚本的输入输出契约见 `scripts/README.md`、`docs/acceptance/ACC-2B-acceptance.md`、`docs/acceptance/ACC-2B-3-acceptance.md`；不得另造第二套身份校验流程。
 - 推送与镜像身份记录需维护者单独授权；本说明不授权推送或创建 Release。
 
@@ -70,6 +71,7 @@ changed=<true 或 false; 仅信息>
 
 - **版本固定**：workflow 在一次运行中只解析一次 `tag`/`commit`，以 `EXPECTED_UPSTREAM_COMMIT` + `REQUIRE_EXPECTED_UPSTREAM_COMMIT=1` 传给 assemble，并在组装后核对实际 HEAD 与检测 commit 一致；不得中途改换上游版本。
 - **基础镜像固定**：workflow 调用 `scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"`，要求官方 `cloudflare/cloudflared` 镜像为 `linux/amd64`、存在唯一 `cloudflare/cloudflared@sha256:<64 hex>` RepoDigest，且该 digest 引用与拉取的 tag 镜像一致；缺失/格式错误/平台不符/摘要不一致均使构建失败。
+- **工具链固定**：workflow 先按本次 tag/commit 组装快照，再从 `.build/<tag>/go.mod` 解析精确 `go` 指令（`2026.12.2` 为 `1.27.5`），传给 `actions/setup-go` 与 `buildmanifest -expect-go-version`；解析失败、缺失或版本不符均使构建失败。
 - **失败不覆盖 `:test`**：补丁无法应用、测试失败、基础镜像身份不匹配、manifest/镜像校验失败都在 publish 前失败，不会覆盖上一次成功的 `:test`。
 - **并发与旧版本保护**：publish job 使用 `ghcr-test-push` 并发组串行执行；推送前再次运行 `detect-upstream.sh` 核对最新 stable 的 tag/commit 是否仍等于本次构建值，并核对 `origin/main` 是否仍等于项目 commit；任一不符即跳过推送，因此旧版本/旧 commit 不会在新版本之后覆盖 `:test`。
 - **部署前再次核对**：无论 `:test` 由哪条路径产生，部署前都必须从镜像身份记录/digest 中核对 upstream tag/commit 与本次预期候选一致；不要假定固定为 `2026.12.0`。
