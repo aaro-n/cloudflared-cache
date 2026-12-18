@@ -75,8 +75,16 @@ type sampler struct {
 	maxObjectSize int64
 	build         buildInfo
 
-	startOnce sync.Once
-	stopCh    chan struct{}
+	startOnce     sync.Once
+	stopOnce      sync.Once
+	lifeMu        sync.Mutex
+	stopRequested bool
+	stopCh        chan struct{}
+	doneCh        chan struct{}
+
+	// beforeSnapshotWrite is a test seam invoked before the snapshot file is
+	// written; production leaves it nil.
+	beforeSnapshotWrite func()
 }
 
 type fieldObservation struct {
@@ -109,14 +117,14 @@ func newSamplerFromEnv(log zerolog.Logger) *sampler {
 		return nil
 	}
 	if mode != sampleModeE002 && mode != sampleModeE003 && mode != sampleModeBoth {
-		log.Warn().Str("mode", mode).Msg("cache sample: invalid TUNNEL_CACHE_SAMPLE, disabled")
+		log.Warn().Msg("cache sample: invalid TUNNEL_CACHE_SAMPLE, disabled")
 		return nil
 	}
 	interval := sampleDefaultInterval
 	if raw := strings.TrimSpace(os.Getenv("TUNNEL_CACHE_SAMPLE_INTERVAL")); raw != "" {
 		d, err := time.ParseDuration(raw)
 		if err != nil || d < sampleMinInterval || d > sampleMaxInterval {
-			log.Warn().Str("interval", raw).Msg("cache sample: invalid TUNNEL_CACHE_SAMPLE_INTERVAL, disabled")
+			log.Warn().Msg("cache sample: invalid TUNNEL_CACHE_SAMPLE_INTERVAL, disabled")
 			return nil
 		}
 		interval = d
@@ -160,32 +168,6 @@ func newRunID() string {
 
 func (s *sampler) wantsE002() bool { return s.mode == sampleModeE002 || s.mode == sampleModeBoth }
 func (s *sampler) wantsE003() bool { return s.mode == sampleModeE003 || s.mode == sampleModeBoth }
-
-func (s *sampler) start() {
-	s.startOnce.Do(func() {
-		s.stopCh = make(chan struct{})
-		go s.loop()
-	})
-}
-
-func (s *sampler) stop() {
-	if s.stopCh != nil {
-		close(s.stopCh)
-	}
-}
-
-func (s *sampler) loop() {
-	t := time.NewTicker(s.interval)
-	defer t.Stop()
-	for {
-		select {
-		case now := <-t.C:
-			s.tick(now)
-		case <-s.stopCh:
-			return
-		}
-	}
-}
 
 func (s *sampler) safeObserveRequest(req *http.Request) (view *requestView) {
 	defer func() { _ = recover() }()
@@ -633,6 +615,9 @@ func (s *sampler) recordBudget(v *requestView, resp *http.Response) {
 	s.mu.Unlock()
 }
 func (s *sampler) tick(now time.Time) {
+	if s.stopping() {
+		return
+	}
 	if now.Sub(s.lastSnapshot) > 2*s.interval {
 		s.mu.Lock()
 		s.gaps++
@@ -646,9 +631,24 @@ func (s *sampler) tick(now time.Time) {
 		return
 	}
 	if s.out != "" {
-		if err := writeSnapshotAtomic(s.out, data); err != nil {
+		if s.stopping() {
+			return
+		}
+		if s.beforeSnapshotWrite != nil {
+			s.beforeSnapshotWrite()
+		}
+		if s.stopping() {
+			return
+		}
+		if err := writeSnapshotAtomic(s.out, data, s.stopping); err != nil {
+			if errors.Is(err, errSamplerStopping) {
+				return
+			}
 			s.log.Warn().Err(err).Msg("cache sample: snapshot write failed")
 		}
+	}
+	if s.stopping() {
+		return
 	}
 	s.log.Info().
 		Str("run_id", snap.RunID).Int64("snapshot_seq", snap.SnapshotSeq).
@@ -668,7 +668,10 @@ func snapshotInt(m map[string]any, key string) int64 {
 
 // sampleSnapshot and its construction live in sample_stats.go.
 
-func writeSnapshotAtomic(path string, data []byte) error {
+func writeSnapshotAtomic(path string, data []byte, stop func() bool) error {
+	if stop != nil && stop() {
+		return errSamplerStopping
+	}
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".cache-sample-*")
 	if err != nil {
@@ -688,8 +691,15 @@ func writeSnapshotAtomic(path string, data []byte) error {
 		f.Close()
 		return err
 	}
+	if stop != nil && stop() {
+		f.Close()
+		return errSamplerStopping
+	}
 	if err := f.Close(); err != nil {
 		return err
+	}
+	if stop != nil && stop() {
+		return errSamplerStopping
 	}
 	return os.Rename(name, path)
 }

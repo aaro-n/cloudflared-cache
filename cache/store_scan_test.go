@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -444,7 +443,7 @@ func TestT4CRecoverFailsOnBodyReadError(t *testing.T) {
 
 	fs := newStoreFS()
 	origOpen := fs.open
-	fs.open = func(path string) (io.ReadCloser, error) {
+	fs.open = func(path string) (storeReadFile, error) {
 		if path == paths.Body {
 			return nil, errT4CInjected
 		}

@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -35,14 +36,25 @@ func (e *Engine) Close(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	st := e.currentStore()
-	if st == nil {
-		return nil
+	if st != nil {
+		e.setStore(nil)
 	}
-	e.setStore(nil)
-	return st.shutdown(ctx)
+	var samplerErr error
+	if e.sampler != nil {
+		e.sampler.stop()
+		samplerErr = e.sampler.wait(ctx)
+	}
+	var storeErr error
+	if st != nil {
+		storeErr = st.shutdown(ctx)
+	}
+	return errors.Join(samplerErr, storeErr)
 }
 
 // StoreReady reports whether an enabled engine currently has a recovered store.

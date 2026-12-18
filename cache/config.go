@@ -45,6 +45,12 @@ type StaleConfig struct {
 	ServeOnOriginError bool
 	MaxStale           time.Duration
 	Allow500           bool
+
+	// *Set records explicit user settings (D55/PD-07). Defaults never set them,
+	// so an explicit value equal to the default still counts as a request.
+	ServeOnOriginErrorSet bool
+	MaxStaleSet           bool
+	Allow500Set           bool
 }
 
 // ProbeConfig controls the optional background probe scheduler.
@@ -72,6 +78,9 @@ type AdminConfig struct {
 	Enabled   bool
 	Listen    string
 	TokenFile string
+
+	// EnabledSet records an explicit admin.enabled (D55/PD-07).
+	EnabledSet bool
 }
 
 // Rule is one cache rule. The first matching rule wins.
@@ -95,6 +104,12 @@ type Rule struct {
 	AssumePublicMedia   bool
 	CloudflareTTL       string
 	Probe               *ProbeConfig
+
+	// *Set records explicit user settings (D55/PD-07) so a value equal to the
+	// default still counts as a request for a not-yet-implemented behavior.
+	AllowCookiePublicSet bool
+	AnonymousOnlySet     bool
+	AssumePublicMediaSet bool
 }
 
 // Config is the fully resolved cache configuration.
@@ -105,16 +120,24 @@ type Config struct {
 	MaxObjectSize     int64
 	MinFreeBytes      int64
 	MemoryIndexBudget int64
-	Durability        Durability
+	// MemoryIndexBudgetSet records an explicit memory_index_budget (D55/PD-07).
+	MemoryIndexBudgetSet bool
+	Durability           Durability
 
 	Defaults Freshness
 	Stale    StaleConfig
 	Probe    ProbeConfig
 	Admin    AdminConfig
 
-	Metrics      bool
+	Metrics bool
+	// MetricsSet records whether the user explicitly set metrics (env/YAML/
+	// layer). D55: only an explicit metrics=true is config_unsupported; the
+	// default true value must not disable the cache.
+	MetricsSet   bool
 	XCacheHeader bool
-	RedactHost   bool
+	// XCacheHeaderSet records an explicit x_cache_header (D55/PD-07).
+	XCacheHeaderSet bool
+	RedactHost      bool
 
 	Rules    []Rule
 	Source   string   // env | json | file | yaml

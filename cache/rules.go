@@ -107,18 +107,20 @@ type jsonProbe struct {
 
 func (jr jsonRule) toRule() (Rule, error) {
 	r := Rule{
-		Name:                strings.TrimSpace(jr.Name),
-		Hosts:               normalizeHosts(appendString(jr.Hosts, jr.Host)),
-		PathPrefixes:        normalizePaths(appendString(jr.PathPrefixes, jr.PathPrefix)),
-		Paths:               normalizePaths(appendString(jr.Paths, jr.Path)),
-		Extensions:          normalizeExtensions(jr.Extensions),
-		Methods:             normalizeMethods(jr.Methods),
-		RequestHeaders:      jr.RequestHeaders,
-		Enabled:             boolValue(jr.Enabled, true),
-		IgnoreOriginNoCache: boolValue(jr.IgnoreOriginNoCache, false),
-		AnonymousOnly:       boolValue(jr.AnonymousOnly, true),
-		AssumePublicMedia:   boolValue(jr.AssumePublicMedia, false),
-		CloudflareTTL:       strings.TrimSpace(jr.CloudflareTTL),
+		Name:                 strings.TrimSpace(jr.Name),
+		Hosts:                normalizeHosts(appendString(jr.Hosts, jr.Host)),
+		PathPrefixes:         normalizePaths(appendString(jr.PathPrefixes, jr.PathPrefix)),
+		Paths:                normalizePaths(appendString(jr.Paths, jr.Path)),
+		Extensions:           normalizeExtensions(jr.Extensions),
+		Methods:              normalizeMethods(jr.Methods),
+		RequestHeaders:       jr.RequestHeaders,
+		Enabled:              boolValue(jr.Enabled, true),
+		IgnoreOriginNoCache:  boolValue(jr.IgnoreOriginNoCache, false),
+		AnonymousOnly:        boolValue(jr.AnonymousOnly, true),
+		AssumePublicMedia:    boolValue(jr.AssumePublicMedia, false),
+		CloudflareTTL:        strings.TrimSpace(jr.CloudflareTTL),
+		AnonymousOnlySet:     jr.AnonymousOnly != nil,
+		AssumePublicMediaSet: jr.AssumePublicMedia != nil,
 	}
 	if len(r.Hosts) == 0 {
 		r.Hosts = []string{"*"}

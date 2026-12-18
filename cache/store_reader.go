@@ -2,9 +2,32 @@ package cache
 
 import (
 	"context"
-	"io"
+	"errors"
+	"io/fs"
+	"os"
 	"sync"
 )
+
+var (
+	errObjectSizeMismatch = errors.New("cache object size mismatch")
+	errObjectStatFailed   = errors.New("cache object stat failed")
+	errObjectBodyMissing  = errors.New("cache object body missing")
+)
+
+// objectOpenError carries the pinned generation so callers can invalidate the
+// exact object without re-querying (which could target a newer generation).
+type objectOpenError struct {
+	sentinel   error
+	generation uint64
+	invalidate bool
+	cause      error
+}
+
+func (e *objectOpenError) Error() string      { return e.sentinel.Error() }
+func (e *objectOpenError) Unwrap() error      { return e.sentinel }
+func (e *objectOpenError) Generation() uint64 { return e.generation }
+func (e *objectOpenError) Invalidate() bool   { return e.invalidate }
+func (e *objectOpenError) Cause() error       { return e.cause }
 
 // openObject increments a per-generation read reference before opening the
 // body, so Invalidate/Evict cannot delete the file between lookup and open.
@@ -62,7 +85,35 @@ func (s *store) openObjectEntry(ctx context.Context, id objectIdentity) (*object
 	file, err := s.fs.open(paths.Body)
 	if err != nil {
 		_ = s.releaseRead(key, entry.Generation)
-		return nil, indexEntry{}, err
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, entry, &objectOpenError{
+				sentinel:   errObjectBodyMissing,
+				generation: entry.Generation,
+				invalidate: true,
+				cause:      err,
+			}
+		}
+		return nil, entry, err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		_ = s.releaseRead(key, entry.Generation)
+		return nil, entry, &objectOpenError{
+			sentinel:   errObjectStatFailed,
+			generation: entry.Generation,
+			invalidate: errors.Is(statErr, fs.ErrNotExist),
+			cause:      statErr,
+		}
+	}
+	if info.Size() != entry.BodyLength {
+		_ = file.Close()
+		_ = s.releaseRead(key, entry.Generation)
+		return nil, entry, &objectOpenError{
+			sentinel:   errObjectSizeMismatch,
+			generation: entry.Generation,
+			invalidate: true,
+		}
 	}
 	return &objectReader{
 		file:       file,
@@ -100,7 +151,7 @@ func (s *store) peekEntry(id objectIdentity) (indexEntry, bool) {
 // objectReader holds one read reference until EOF, a read error, or Close.
 // Close is idempotent and releases the reference exactly once.
 type objectReader struct {
-	file       io.ReadCloser
+	file       storeReadFile
 	store      *store
 	key        indexKey
 	generation uint64
@@ -169,19 +220,85 @@ func (s *store) releaseRead(key indexKey, generation uint64) error {
 	}
 	s.mu.Unlock()
 
-	if bodyPath == "" {
-		return nil
+	var pendingErr error
+	if bodyPath != "" {
+		if deletion.UseTrash {
+			pendingErr = s.trashBody(key, generation, bodyPath, deletion.BodyLength)
+		} else if err := s.deleteBodyDirect(bodyPath, deletion.BodyLength); err != nil {
+			s.mu.Lock()
+			s.addPendingBodyLocked(key, generation, deletion)
+			s.mu.Unlock()
+			pendingErr = err
+		}
 	}
-	if deletion.UseTrash {
-		return s.trashBody(key, generation, bodyPath, deletion.BodyLength)
-	}
-	if err := s.deleteBodyDirect(bodyPath, deletion.BodyLength); err != nil {
-		s.mu.Lock()
-		s.addPendingBodyLocked(key, generation, deletion)
+	s.retryPendingRetirements(context.Background())
+	s.tryCleanupRetiredBody(key, generation)
+	return pendingErr
+}
+
+// tryCleanupRetiredBody claims and deletes a retired body once its last reader
+// has released its pin. File deletion happens outside s.mu and is registered in
+// activeRemovals so shutdown waits for an in-flight cleanup but not for queued
+// retries. A close in progress rejects new claims and leaves the ledger intact
+// for restart recovery.
+func (s *store) tryCleanupRetiredBody(key indexKey, generation uint64) {
+	id := ledgerID{key: key, generation: generation}
+	s.mu.Lock()
+	if s.closedLocked() || !s.readyState {
 		s.mu.Unlock()
-		return err
+		return
 	}
-	return nil
+	if s.readRefs[key][generation] != 0 {
+		s.mu.Unlock()
+		return
+	}
+	rec, ok := s.retiredLedger[id]
+	if !ok || rec.Phase != ledgerPhaseRetired || rec.ClaimKind != claimNone || rec.CleanupInRetry {
+		s.mu.Unlock()
+		return
+	}
+	claim, err := s.claimLedgerLocked(id, claimBodyCleanup)
+	if err != nil {
+		s.mu.Unlock()
+		return
+	}
+	bodyPath := rec.BodyPath
+	bodyLength := rec.BodyLength
+	s.activeRemovals++
+	active := true
+	s.mu.Unlock()
+	defer func() {
+		if active {
+			s.mu.Lock()
+			s.activeRemovals--
+			s.mu.Unlock()
+		}
+	}()
+
+	removeErr := s.fs.remove(bodyPath)
+	if removeErr == nil || os.IsNotExist(removeErr) {
+		s.mu.Lock()
+		s.completeBodyCleanupClaimLocked(claim)
+		s.activeRemovals--
+		active = false
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	if s.failBodyCleanupClaimLocked(claim) {
+		s.addBodyRetryLocked(bodyDeletion{
+			path:  bodyPath,
+			bytes: bodyLength,
+			retired: &retiredRetry{
+				id:        id,
+				claimKind: claimBodyCleanup,
+				token:     claim.Token,
+			},
+		})
+	}
+	s.activeRemovals--
+	active = false
+	s.mu.Unlock()
 }
 
 func identityForKey(key indexKey) objectIdentity {

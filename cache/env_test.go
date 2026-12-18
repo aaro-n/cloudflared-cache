@@ -55,8 +55,10 @@ func TestRequestedExplicitFalseOverridesConfigSource(t *testing.T) {
 		"TUNNEL_CACHE_ENABLED":     "false",
 		"CLOUDFLARED_CACHE_CONFIG": "/unused/cache.yaml",
 	})
-	if Requested(getenv) {
-		t.Fatal("explicit TUNNEL_CACHE_ENABLED=false should keep cache disabled")
+	// The selected standalone file is a payload source. Explicit false only
+	// makes the merged config disabled; it no longer suppresses loading.
+	if !Requested(getenv) {
+		t.Fatal("payload source must request loading even when enabled=false")
 	}
 }
 

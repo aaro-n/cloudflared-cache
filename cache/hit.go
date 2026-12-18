@@ -1,18 +1,30 @@
 package cache
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// cacheCorruptInvalidateTimeout bounds entry to corruption invalidation. It is
+// not a hard timeout: os.Remove cannot be interrupted, so a blocked filesystem
+// call may exceed it while holding store.mu (F8-D10).
+const cacheCorruptInvalidateTimeout = time.Second
+
 // hasClientConditional reports whether the request carries a conditional header
 // whose 304 evaluation belongs to T7. T6 never serves such a request from cache.
 func hasClientConditional(h http.Header) bool {
-	for _, name := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since"} {
-		if headerHasKey(h, name) {
+	for name := range h {
+		switch {
+		case strings.EqualFold(name, "If-None-Match"),
+			strings.EqualFold(name, "If-Modified-Since"),
+			strings.EqualFold(name, "If-Match"),
+			strings.EqualFold(name, "If-Unmodified-Since"):
 			return true
 		}
 	}
@@ -57,8 +69,12 @@ func (e *Engine) serveHit(req *http.Request, decision requestDecision, id object
 	if entry, ok := st.peekEntry(id); !ok || !entry.serviceable(now) {
 		return nil, false
 	}
+	if e.hitPeekHook != nil {
+		e.hitPeekHook(id)
+	}
 	reader, entry, err := st.openObjectEntry(req.Context(), id)
 	if err != nil {
+		e.handleHitOpenError(id, err)
 		return nil, false
 	}
 	ok := false
@@ -70,11 +86,23 @@ func (e *Engine) serveHit(req *http.Request, decision requestDecision, id object
 
 	meta, err := st.readMetadata(id)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || isInvalidStoredMetadata(err) {
+			e.logObjectCorrupt()
+			e.invalidateCorruptObject(id, entry.Generation)
+		}
 		return nil, false
 	}
 	// The metadata and body must describe the exact generation the read
 	// reference pins; otherwise a concurrent replace would mix versions.
+	// Generation/BodyLength drift with a newer metadata generation is a normal
+	// concurrent replacement and must never invalidate the newer generation.
+	// A same-generation mismatch or identity mismatch is corruption of the
+	// pinned generation.
 	if meta.Identity != id || meta.Generation != entry.Generation || meta.BodyLength != entry.BodyLength {
+		if meta.Identity != id || meta.Generation == entry.Generation {
+			e.logObjectCorrupt()
+			e.invalidateCorruptObject(id, entry.Generation)
+		}
 		return nil, false
 	}
 	if !meta.serviceable(now) {
@@ -101,11 +129,53 @@ func (e *Engine) serveHit(req *http.Request, decision requestDecision, id object
 		ProtoMinor:    req.ProtoMinor,
 		Header:        header,
 		ContentLength: meta.BodyLength,
-		Body:          reader,
-		Request:       req,
+		Body: newBoundedBodyReader(reader, meta.BodyLength, func() {
+			e.logObjectCorrupt()
+			e.invalidateCorruptObject(id, entry.Generation)
+		}),
+		Request: req,
 	}
 	ok = true
 	return resp, true
+}
+
+// handleHitOpenError logs and, when the open error pins a corrupt generation,
+// invalidates exactly that generation. It never changes the response path: the
+// caller still falls back to the origin.
+func (e *Engine) handleHitOpenError(id objectIdentity, err error) {
+	var openErr *objectOpenError
+	if !errors.As(err, &openErr) || !openErr.Invalidate() {
+		return
+	}
+	e.logObjectCorrupt()
+	e.invalidateCorruptObject(id, openErr.Generation())
+}
+
+// invalidateCorruptObject removes the pinned generation with an independent
+// context: a body Close runs after the request context is cancelled, and a
+// failed invalidation must not affect the request or shutdown (F8-D3/D4).
+func (e *Engine) invalidateCorruptObject(id objectIdentity, generation uint64) {
+	st := e.currentStore()
+	if st == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cacheCorruptInvalidateTimeout)
+	defer cancel()
+	if err := st.removeObjectIfGeneration(ctx, id, generation); err != nil {
+		// Never log the error value: it can contain a local path. Store closed
+		// during shutdown is an expected no-op for this best-effort cleanup.
+		e.log.Debug().
+			Str("event", "cache_object_corrupt").
+			Str("reason", "cache_object_invalidate_failed").
+			Msg("cache object corruption invalidation failed")
+	}
+}
+
+func (e *Engine) logObjectCorrupt() {
+	e.log.Debug().
+		Str("event", "cache_object_corrupt").
+		Str("reason", "cache_object_corrupt").
+		Msg("cache object corrupt; bypassing")
 }
 
 func hitStatus(code int) string {

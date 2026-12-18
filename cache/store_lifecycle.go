@@ -25,12 +25,11 @@ func (s *store) shutdown(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	// Serialize with recover/maintain so neither can republish a ready index or
-	// start new removals while we drain.
+	// start new removals while we drain. Mark closing before waiting on
+	// maintainMu: a lifecycle maintenance pass may hold maintainMu while an
+	// active removal drains, and shutdown is that removal's waiter.
 	s.recoverMu.Lock()
 	defer s.recoverMu.Unlock()
-	s.maintainMu.Lock()
-	defer s.maintainMu.Unlock()
-
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -38,6 +37,8 @@ func (s *store) shutdown(ctx context.Context) error {
 	}
 	s.closing = true
 	s.mu.Unlock()
+	s.maintainMu.Lock()
+	defer s.maintainMu.Unlock()
 
 	err := s.waitDrained(ctx)
 	if err == nil {

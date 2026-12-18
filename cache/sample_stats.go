@@ -12,6 +12,11 @@ const (
 	classifierVersion = "e003-candidate-v1"
 )
 
+var (
+	buildVersion  = "unknown"
+	buildRevision = "unknown"
+)
+
 type varyStats struct {
 	invalid  int64
 	overflow int64
@@ -217,9 +222,91 @@ func reasonsMap(r candidateReasons) map[string]int64 {
 }
 
 func buildInfoNow() buildInfo {
-	bi, ok := debug.ReadBuildInfo()
-	if !ok {
-		return buildInfo{Version: "unknown", Revision: "unknown"}
+	return resolveBuildInfo(buildVersion, buildRevision, debug.ReadBuildInfo)
+}
+
+func resolveBuildInfo(
+	injectedVersion, injectedRevision string,
+	readBuildInfo func() (*debug.BuildInfo, bool),
+) buildInfo {
+	versionUnset := isUninjectedBuildValue(injectedVersion)
+	revisionUnset := isUninjectedBuildValue(injectedRevision)
+	if versionUnset && revisionUnset {
+		return fallbackBuildInfo(readBuildInfo)
+	}
+	if !isValidBuildVersion(injectedVersion) || !isValidBuildRevision(injectedRevision) {
+		return unknownBuildInfo()
+	}
+	return buildInfo{Version: injectedVersion, Revision: injectedRevision}
+}
+
+func isUninjectedBuildValue(s string) bool {
+	if s == "" || s == "unknown" {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if !isASCIIWhitespace(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIWhitespace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidBuildVersion(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	switch strings.ToLower(s) {
+	case "unknown", "dev", "(devel)":
+		return false
+	}
+	if !isBuildAlnum(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if isBuildAlnum(c) || c == '.' || c == '_' || c == '+' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isBuildAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isValidBuildRevision(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func fallbackBuildInfo(readBuildInfo func() (*debug.BuildInfo, bool)) buildInfo {
+	if readBuildInfo == nil {
+		return unknownBuildInfo()
+	}
+	bi, ok := readBuildInfo()
+	if !ok || bi == nil {
+		return unknownBuildInfo()
 	}
 	out := buildInfo{Version: unknownIfEmpty(bi.Main.Version)}
 	for _, s := range bi.Settings {
@@ -231,6 +318,10 @@ func buildInfoNow() buildInfo {
 		out.Revision = "unknown"
 	}
 	return out
+}
+
+func unknownBuildInfo() buildInfo {
+	return buildInfo{Version: "unknown", Revision: "unknown"}
 }
 
 func unknownIfEmpty(s string) string {

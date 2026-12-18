@@ -21,6 +21,13 @@ type storeFile interface {
 	Sync() error
 }
 
+// storeReadFile is the read-side file surface. Stat is taken from the opened
+// handle (fstat) so the length check describes the same inode the reader uses.
+type storeReadFile interface {
+	io.ReadCloser
+	Stat() (os.FileInfo, error)
+}
+
 // storeFS is the filesystem seam for T4b. All paths must be on the same
 // filesystem; the layout guarantees temp and final paths share one root.
 type storeFS struct {
@@ -33,7 +40,7 @@ type storeFS struct {
 	readDir    func(string) ([]os.DirEntry, error)
 	stat       func(string) (os.FileInfo, error)
 	lstat      func(string) (os.FileInfo, error)
-	open       func(string) (io.ReadCloser, error)
+	open       func(string) (storeReadFile, error)
 	freeBytes  func(string) (uint64, error)
 }
 
@@ -51,7 +58,7 @@ func newStoreFS() storeFS {
 		stat:      os.Stat,
 		lstat:     os.Lstat,
 		freeBytes: statfsFreeBytes,
-		open: func(path string) (io.ReadCloser, error) {
+		open: func(path string) (storeReadFile, error) {
 			return os.Open(path)
 		},
 	}

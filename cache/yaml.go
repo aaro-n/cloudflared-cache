@@ -9,11 +9,30 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// isEmptyCacheYAML reports whether data carries no YAML document content:
+// every byte is ASCII space (0x20), LF (0x0A) or CR (0x0D), including an
+// empty input (CFG6-13 / D43 §4). It is the single authoritative empty-content
+// test; TAB is deliberately excluded and strings.TrimSpace must not be used.
+func isEmptyCacheYAML(data []byte) bool {
+	for _, b := range data {
+		if b != ' ' && b != '\n' && b != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseYAMLConfig parses the standalone cache YAML file
-// (CLOUDFLARED_CACHE_CONFIG). Unknown fields are rejected.
+// (CLOUDFLARED_CACHE_CONFIG). Unknown fields are rejected. Empty content
+// (space/LF/CR only) is treated as `{}` per D43 §4.
 func ParseYAMLConfig(data []byte) (Config, error) {
 	if len(data) > maxRulesBytes {
 		return Config{}, fmt.Errorf("CFG-008: YAML config is %d bytes, limit is %d", len(data), maxRulesBytes)
+	}
+	if isEmptyCacheYAML(data) {
+		cfg := DefaultConfig()
+		cfg.Source = "yaml"
+		return cfg, nil
 	}
 	var root yamlRoot
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -49,6 +68,7 @@ func ParseYAMLConfig(data []byte) (Config, error) {
 		return Config{}, fmt.Errorf("CFG-005: memory_index_budget: %w", err)
 	} else if v != nil {
 		cfg.MemoryIndexBudget = *v
+		cfg.MemoryIndexBudgetSet = true
 	}
 	if v := strings.TrimSpace(yc.Durability); v != "" {
 		cfg.Durability = Durability(strings.ToLower(v))
@@ -97,18 +117,22 @@ func ParseYAMLConfig(data []byte) (Config, error) {
 	}
 	if yc.Stale.ServeOnOriginError != nil {
 		cfg.Stale.ServeOnOriginError = *yc.Stale.ServeOnOriginError
+		cfg.Stale.ServeOnOriginErrorSet = true
 	}
 	if v, err := parseOptionalDuration(yc.Stale.MaxStale); err != nil {
 		return Config{}, fmt.Errorf("CFG-005: stale.max_stale: %w", err)
 	} else if v != nil {
 		cfg.Stale.MaxStale = *v
+		cfg.Stale.MaxStaleSet = true
 	}
 	if yc.Stale.Allow500 != nil {
 		cfg.Stale.Allow500 = *yc.Stale.Allow500
+		cfg.Stale.Allow500Set = true
 	}
 
 	if yc.Admin.Enabled != nil {
 		cfg.Admin.Enabled = *yc.Admin.Enabled
+		cfg.Admin.EnabledSet = true
 	}
 	if v := strings.TrimSpace(yc.Admin.Listen); v != "" {
 		cfg.Admin.Listen = v
@@ -119,9 +143,11 @@ func ParseYAMLConfig(data []byte) (Config, error) {
 
 	if yc.Observability.Metrics != nil {
 		cfg.Metrics = *yc.Observability.Metrics
+		cfg.MetricsSet = true
 	}
 	if yc.Observability.XCacheHeader != nil {
 		cfg.XCacheHeader = *yc.Observability.XCacheHeader
+		cfg.XCacheHeaderSet = true
 	}
 	if yc.Observability.RedactHost != nil {
 		cfg.RedactHost = *yc.Observability.RedactHost
@@ -134,6 +160,7 @@ func ParseYAMLConfig(data []byte) (Config, error) {
 func applyYAMLProbe(p *ProbeConfig, y yamlProbe) error {
 	if y.Enabled != nil {
 		p.Enabled = *y.Enabled
+		p.EnabledSet = true
 	}
 	if v := strings.TrimSpace(y.Scheduler); v != "" {
 		p.Scheduler = strings.ToLower(v)
@@ -293,19 +320,22 @@ type yamlRuleProbe struct {
 
 func (yr yamlRule) toRule() (Rule, error) {
 	r := Rule{
-		Name:                strings.TrimSpace(yr.Name),
-		Hosts:               normalizeHosts(yr.Match.Hosts),
-		PathPrefixes:        normalizePaths(yr.Match.PathPrefixes),
-		Paths:               normalizePaths(yr.Match.Paths),
-		Extensions:          normalizeExtensions(yr.Match.Extensions),
-		Methods:             normalizeMethods(yr.Match.Methods),
-		RequestHeaders:      yr.Match.RequestHeaders,
-		Enabled:             boolValue(yr.Cache.Enabled, true),
-		IgnoreOriginNoCache: boolValue(yr.Cache.IgnoreOriginNoCache, false),
-		AllowCookiePublic:   boolValue(yr.Cache.AllowCookiePublic, false),
-		AnonymousOnly:       boolValue(yr.Cache.AnonymousOnly, true),
-		AssumePublicMedia:   boolValue(yr.Cache.AssumePublicMedia, false),
-		CloudflareTTL:       strings.TrimSpace(yr.Cache.CloudflareTTL),
+		Name:                 strings.TrimSpace(yr.Name),
+		Hosts:                normalizeHosts(yr.Match.Hosts),
+		PathPrefixes:         normalizePaths(yr.Match.PathPrefixes),
+		Paths:                normalizePaths(yr.Match.Paths),
+		Extensions:           normalizeExtensions(yr.Match.Extensions),
+		Methods:              normalizeMethods(yr.Match.Methods),
+		RequestHeaders:       yr.Match.RequestHeaders,
+		Enabled:              boolValue(yr.Cache.Enabled, true),
+		IgnoreOriginNoCache:  boolValue(yr.Cache.IgnoreOriginNoCache, false),
+		AllowCookiePublic:    boolValue(yr.Cache.AllowCookiePublic, false),
+		AnonymousOnly:        boolValue(yr.Cache.AnonymousOnly, true),
+		AssumePublicMedia:    boolValue(yr.Cache.AssumePublicMedia, false),
+		CloudflareTTL:        strings.TrimSpace(yr.Cache.CloudflareTTL),
+		AllowCookiePublicSet: yr.Cache.AllowCookiePublic != nil,
+		AnonymousOnlySet:     yr.Cache.AnonymousOnly != nil,
+		AssumePublicMediaSet: yr.Cache.AssumePublicMedia != nil,
 	}
 	if len(r.Hosts) == 0 {
 		r.Hosts = []string{"*"}

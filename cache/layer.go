@@ -152,7 +152,38 @@ func (r *Rule) UnmarshalYAML(node *yaml.Node) error {
 // drift fails loudly instead of silently dropping a setting.
 func applyLayer(cfg *Config, layer ConfigLayer) error {
 	cv, lv := reflect.ValueOf(cfg).Elem(), reflect.ValueOf(layer)
-	return applyValue(cv, lv, "cache")
+	if err := applyValue(cv, lv, "cache"); err != nil {
+		return err
+	}
+	// Derived *Set markers are not ConfigLayer fields: record every explicit
+	// setting here so D55/PD-07 sees the source fact even when the value equals
+	// the default. Markers are only ever set to true; a later layer that leaves
+	// the field unset must not clear an earlier explicit setting.
+	if layer.MemoryIndexBudget.Set {
+		cfg.MemoryIndexBudgetSet = true
+	}
+	if layer.Probe.Enabled.Set {
+		cfg.Probe.EnabledSet = true
+	}
+	if layer.Stale.ServeOnOriginError.Set {
+		cfg.Stale.ServeOnOriginErrorSet = true
+	}
+	if layer.Stale.MaxStale.Set {
+		cfg.Stale.MaxStaleSet = true
+	}
+	if layer.Stale.Allow500.Set {
+		cfg.Stale.Allow500Set = true
+	}
+	if layer.Admin.Enabled.Set {
+		cfg.Admin.EnabledSet = true
+	}
+	if layer.Observability.Metrics.Set {
+		cfg.MetricsSet = true
+	}
+	if layer.Observability.XCacheHeader.Set {
+		cfg.XCacheHeaderSet = true
+	}
+	return nil
 }
 
 func applyValue(cv, lv reflect.Value, path string) error {
@@ -224,7 +255,7 @@ func isOptionalType(t reflect.Type) bool {
 // the surrounding config and are ignored. An empty file is an empty layer.
 func ParseYAMLLayer(data []byte) (ConfigLayer, error) {
 	var layer ConfigLayer
-	if len(bytes.TrimSpace(data)) == 0 {
+	if isEmptyCacheYAML(data) {
 		return layer, nil
 	}
 	var root yaml.Node
@@ -255,6 +286,72 @@ func ParseYAMLLayer(data []byte) (ConfigLayer, error) {
 	if cacheNode == nil {
 		return layer, nil
 	}
+	return parseCacheNodeLayer(cacheNode)
+}
+
+// ParseStandaloneFileLayer is the strict entry for a standalone cache YAML
+// file (CLOUDFLARED_CACHE_CONFIG / --cache-config). It enforces the size
+// limit, empty-content semantics, document classification, the top-level key
+// whitelist and duplicate-cache check, then decodes the cache subtree through
+// the shared node-to-layer path (CFG6-13, CFG-006 §5.2.1).
+func ParseStandaloneFileLayer(data []byte) (ConfigLayer, error) {
+	var empty ConfigLayer
+	if len(data) > maxRulesBytes {
+		return empty, fmt.Errorf("CFG-008: YAML config is %d bytes, limit is %d", len(data), maxRulesBytes)
+	}
+	if isEmptyCacheYAML(data) {
+		return empty, nil
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return empty, fmt.Errorf("CFG-007: invalid YAML config: %w", err)
+	}
+	node := &root
+	if node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return empty, nil
+		}
+		node = node.Content[0]
+	}
+	if node.Kind == 0 {
+		return empty, fmt.Errorf("CFG-007: invalid YAML config: no document")
+	}
+	// A null document root (`---`, `# c` + `---`, `---` + `...`) is an empty
+	// document and short-circuits before any node decoding.
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return empty, nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return empty, fmt.Errorf("CFG-007: cache config document must be a mapping")
+	}
+	var cacheNode *yaml.Node
+	caches := 0
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key := node.Content[i]
+		if key.Tag != "!!str" {
+			return empty, fmt.Errorf("CFG-007: top-level keys must be strings")
+		}
+		if key.Value != "cache" {
+			return empty, fmt.Errorf("CFG-007: unknown top-level key %q; only `cache` is allowed", key.Value)
+		}
+		caches++
+		cacheNode = node.Content[i+1]
+	}
+	if caches > 1 {
+		return empty, fmt.Errorf("CFG-007: duplicate top-level `cache` key")
+	}
+	if cacheNode == nil {
+		return empty, nil
+	}
+	return parseCacheNodeLayer(cacheNode)
+}
+
+// parseCacheNodeLayer validates, marshals and strictly decodes a cache config
+// subtree node into a layer. Shared by ParseYAMLLayer and
+// ParseStandaloneFileLayer: the node walk rejects aliases/null/duplicates
+// before marshalling, and only validated nodes may be marshalled.
+func parseCacheNodeLayer(cacheNode *yaml.Node) (ConfigLayer, error) {
+	var layer ConfigLayer
 	if err := validateCacheNode(cacheNode, "cache"); err != nil {
 		return layer, fmt.Errorf("CFG-005: %w", err)
 	}

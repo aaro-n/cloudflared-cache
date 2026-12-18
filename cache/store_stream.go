@@ -15,25 +15,31 @@ var (
 	errStreamTooLarge       = errors.New("cache stream object too large")
 	errStreamLengthMismatch = errors.New("cache stream length mismatch")
 	errStreamTrailer        = errors.New("cache stream trailer present")
+	errRefreshBodyMismatch  = errors.New("cache refresh body mismatch")
 )
 
 // streamWriter writes one object's Body to a temporary file while the client
 // consumes the same bytes. Cache-side failures are swallowed by Write so the
 // origin response is never truncated; only finish decides whether to commit.
 type streamWriter struct {
-	store      *store
-	lease      *writeLease
-	id         objectIdentity
-	key        indexKey
-	fence      uint64
-	meta       storedMetadata
-	file       storeFile
-	tmp        string
-	hasher     hash.Hash
-	n          int64
-	max        int64
-	reserved   int64
-	durability durabilityMode
+	store        *store
+	lease        *writeLease
+	id           objectIdentity
+	key          indexKey
+	fence        uint64
+	meta         storedMetadata
+	file         storeFile
+	tmp          string
+	hasher       hash.Hash
+	n            int64
+	max          int64
+	reserved     int64
+	durability   durabilityMode
+	excludeKey   indexKey
+	excludeSelf  bool
+	verifyLength int64
+	verifySHA256 string
+	verified     bool
 
 	mu       sync.Mutex
 	failed   bool
@@ -62,7 +68,80 @@ func (s *store) beginStream(ctx context.Context, id objectIdentity, meta storedM
 	if err != nil {
 		return nil, err
 	}
+	return s.newStreamWriterWith(ctx, lease, id, meta, maxObjectSize, durability, nil, 0, "")
+}
 
+// beginRefreshStream pins the old generation, acquires the expected-generation
+// lease, and prepares a stream writer that verifies the copied body against
+// oldMeta before publishing. EOF on the returned reader releases its pin.
+func (s *store) beginRefreshStream(ctx context.Context, id objectIdentity, oldMeta storedMetadata, newMeta storedMetadata, maxObjectSize int64, durability durabilityMode) (*streamWriter, *objectReader, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if err := id.validate(); err != nil {
+		return nil, nil, err
+	}
+	if !durability.valid() {
+		return nil, nil, errPublishInvalid
+	}
+	if oldMeta.Identity != id || oldMeta.Generation == 0 || !validHashHex(oldMeta.BodySHA256) || oldMeta.BodyLength < 0 {
+		return nil, nil, errMetadataInvalid
+	}
+	expected := oldMeta.Generation
+	reader, entry, err := s.openObjectEntry(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if entry.Generation != expected || entry.BodyLength != oldMeta.BodyLength {
+		_ = reader.Close()
+		return nil, nil, errGenerationStale
+	}
+	lease, err := s.acquireWriteIfGeneration(ctx, id, expected)
+	if err != nil {
+		_ = reader.Close()
+		return nil, nil, err
+	}
+	key := indexKeyFor(id)
+	sw, err := s.newStreamWriterWith(ctx, lease, id, newMeta, maxObjectSize, durability, &key, oldMeta.BodyLength, oldMeta.BodySHA256)
+	if err != nil {
+		_ = reader.Close()
+		return nil, nil, err
+	}
+	return sw, reader, nil
+}
+
+// beginRevalidate200Stream acquires an expected-generation lease for a 200/203
+// revalidation replacement and prepares the stream writer. Capacity enforcement
+// excludes the current key so the object being replaced cannot be evicted to
+// make room for its own replacement.
+func (s *store) beginRevalidate200Stream(ctx context.Context, id objectIdentity, expected uint64, meta storedMetadata, maxObjectSize int64, durability durabilityMode) (*streamWriter, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := id.validate(); err != nil {
+		return nil, err
+	}
+	if !durability.valid() {
+		return nil, errPublishInvalid
+	}
+	lease, err := s.acquireWriteIfGeneration(ctx, id, expected)
+	if err != nil {
+		return nil, err
+	}
+	key := indexKeyFor(id)
+	return s.newStreamWriterWith(ctx, lease, id, meta, maxObjectSize, durability, &key, 0, "")
+}
+
+func (s *store) newStreamWriterWith(ctx context.Context, lease *writeLease, id objectIdentity, meta storedMetadata, maxObjectSize int64, durability durabilityMode, exclude *indexKey, verifyLength int64, verifySHA256 string) (*streamWriter, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.mu.RLock()
 	ready := s.readyState
 	maxObjectLimit := s.limits.MaxObjectSize
@@ -86,7 +165,7 @@ func (s *store) beginStream(ctx context.Context, id objectIdentity, meta storedM
 		meta.LastAccess = s.now()
 	}
 	needed := effective + estimateMetadataLength(meta, effective)
-	reserved, err := s.reserveCommitCapacity(ctx, needed)
+	reserved, err := s.reserveCommitCapacityExcluding(ctx, needed, exclude)
 	if err != nil {
 		lease.release()
 		return nil, err
@@ -103,20 +182,27 @@ func (s *store) beginStream(ctx context.Context, id objectIdentity, meta storedM
 		lease.release()
 		return nil, err
 	}
-	return &streamWriter{
-		store:      s,
-		lease:      lease,
-		id:         id,
-		key:        indexKeyFor(id),
-		fence:      lease.fence,
-		meta:       meta,
-		file:       file,
-		tmp:        file.Name(),
-		hasher:     sha256.New(),
-		max:        effective,
-		reserved:   reserved,
-		durability: durability,
-	}, nil
+	w := &streamWriter{
+		store:        s,
+		lease:        lease,
+		id:           id,
+		key:          indexKeyFor(id),
+		fence:        lease.fence,
+		meta:         meta,
+		file:         file,
+		tmp:          file.Name(),
+		hasher:       sha256.New(),
+		max:          effective,
+		reserved:     reserved,
+		durability:   durability,
+		verifyLength: verifyLength,
+		verifySHA256: verifySHA256,
+	}
+	if exclude != nil {
+		w.excludeKey = *exclude
+		w.excludeSelf = true
+	}
+	return w, nil
 }
 
 // Write always reports success to the reader chain. A cache-side failure stops
@@ -172,9 +258,20 @@ func (w *streamWriter) finish(ctx context.Context, expectedLength int64, trailer
 	}
 	w.meta.BodyLength = w.n
 	w.meta.BodySHA256 = hex.EncodeToString(w.hasher.Sum(nil))
+	if w.verifySHA256 != "" && (w.meta.BodyLength != w.verifyLength || w.meta.BodySHA256 != w.verifySHA256) {
+		w.abortLocked(errRefreshBodyMismatch)
+		return errRefreshBodyMismatch
+	}
+	w.verified = true
 	if err := w.meta.validate(w.max); err != nil {
 		w.abortLocked(err)
 		return err
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			w.abortLocked(err)
+			return err
+		}
 	}
 	return w.store.commitStream(ctx, w)
 }
@@ -296,7 +393,11 @@ func (s *store) commitStream(ctx context.Context, w *streamWriter) error {
 		w.lease = nil
 	}
 	if needEnforce {
-		_ = s.enforceCapacity(ctx)
+		if w.excludeSelf {
+			_ = s.enforceCapacityExcluding(ctx, &w.excludeKey)
+		} else {
+			_ = s.enforceCapacity(ctx)
+		}
 	}
 	return nil
 }

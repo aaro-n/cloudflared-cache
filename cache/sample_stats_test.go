@@ -1,7 +1,9 @@
 package cache
 
 import (
+	"encoding/json"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -188,5 +190,237 @@ func TestCandidateReasonsCountedIndependently(t *testing.T) {
 	}
 	if got := snapshotInt(cand, "undecidable"); got != 0 {
 		t.Fatalf("undecidable = %d, want 0 (definite exclusion wins)", got)
+	}
+}
+
+const testBuildRevision40 = "0123456789abcdef0123456789abcdef01234567"
+const testBuildRevision64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func resolveBuildInfoWith(t *testing.T, injectedVersion, injectedRevision string, bi *debug.BuildInfo, ok bool) buildInfo {
+	t.Helper()
+	return resolveBuildInfo(injectedVersion, injectedRevision, func() (*debug.BuildInfo, bool) {
+		return bi, ok
+	})
+}
+
+func TestResolveBuildInfoValidInjection(t *testing.T) {
+	cases := []struct {
+		name string
+		ver  string
+		rev  string
+	}{
+		{"tag-and-40", "2026.12.0", testBuildRevision40},
+		{"semver-plus-and-64", "2026.12.0-cache.1+cf.735442ba3f83", testBuildRevision64},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveBuildInfoWith(t, tc.ver, tc.rev, nil, false)
+			want := buildInfo{Version: tc.ver, Revision: tc.rev}
+			if got != want {
+				t.Fatalf("resolveBuildInfo = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveBuildInfoUninjectedFallback(t *testing.T) {
+	bi := &debug.BuildInfo{
+		Main: debug.Module{Version: "(devel)"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "abcdef0123456789abcdef0123456789abcdef01"},
+		},
+	}
+	cases := []struct {
+		name string
+		ver  string
+		rev  string
+	}{
+		{"default-unknown", "unknown", "unknown"},
+		{"empty", "", ""},
+		{"whitespace", " \t\r\n\v\f", "\t "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveBuildInfoWith(t, tc.ver, tc.rev, bi, true)
+			want := buildInfo{
+				Version:  "(devel)",
+				Revision: "abcdef0123456789abcdef0123456789abcdef01",
+			}
+			if got != want {
+				t.Fatalf("resolveBuildInfo = %+v, want fallback %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveBuildInfoFallbackUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bi   *debug.BuildInfo
+		ok   bool
+	}{
+		{"not-ok", &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, false},
+		{"nil", nil, true},
+		{"empty-main-and-no-vcs", &debug.BuildInfo{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveBuildInfoWith(t, "unknown", "unknown", tc.bi, tc.ok)
+			want := buildInfo{Version: "unknown", Revision: "unknown"}
+			if got != want {
+				t.Fatalf("resolveBuildInfo = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveBuildInfoPartialInjectionFailsClosed(t *testing.T) {
+	cases := []struct {
+		name string
+		ver  string
+		rev  string
+	}{
+		{"only-version", "2026.12.0", "unknown"},
+		{"only-revision", "unknown", testBuildRevision40},
+		{"version-empty", "", testBuildRevision40},
+		{"revision-empty", "2026.12.0", ""},
+		{"version-whitespace", "   ", testBuildRevision40},
+		{"revision-whitespace", "2026.12.0", " \t"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveBuildInfoWith(t, tc.ver, tc.rev, nil, false)
+			want := buildInfo{Version: "unknown", Revision: "unknown"}
+			if got != want {
+				t.Fatalf("resolveBuildInfo = %+v, want fail-closed %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveBuildInfoInvalidInjectionFailsClosed(t *testing.T) {
+	invalidVersions := []string{
+		" unknown",
+		"unknown",
+		"UNKNOWN",
+		"DEV",
+		"dev",
+		"(devel)",
+		"2026.12.0 ",
+		"2026.12.0\t",
+		"2026/12/0",
+		"2026.12.0\x00",
+		"a" + strings.Repeat("b", 64),
+		"-2026.12.0",
+		"2026.12.0\n",
+		"2026.12.0,1",
+	}
+	for _, ver := range invalidVersions {
+		t.Run("version-"+ver, func(t *testing.T) {
+			got := resolveBuildInfoWith(t, ver, testBuildRevision40, nil, false)
+			want := buildInfo{Version: "unknown", Revision: "unknown"}
+			if got != want {
+				t.Fatalf("resolveBuildInfo(ver=%q) = %+v, want %+v", ver, got, want)
+			}
+		})
+	}
+
+	invalidRevisions := []string{
+		"",
+		"unknown",
+		"UNKNOWN",
+		" ",
+		strings.ToUpper(testBuildRevision40),
+		testBuildRevision40[:39],
+		testBuildRevision40 + "0",
+		strings.Repeat("g", 40),
+		" " + testBuildRevision40,
+		testBuildRevision40 + " ",
+		strings.Repeat("a", 39),
+		strings.Repeat("a", 41),
+		strings.Repeat("a", 63),
+		strings.Repeat("a", 65),
+	}
+	for _, rev := range invalidRevisions {
+		t.Run("revision-"+rev, func(t *testing.T) {
+			got := resolveBuildInfoWith(t, "2026.12.0", rev, nil, false)
+			want := buildInfo{Version: "unknown", Revision: "unknown"}
+			if got != want {
+				t.Fatalf("resolveBuildInfo(rev=%q) = %+v, want %+v", rev, got, want)
+			}
+		})
+	}
+}
+
+func TestResolveBuildInfoFallbackVersionRules(t *testing.T) {
+	t.Run("missing-version-with-vcs", func(t *testing.T) {
+		bi := &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "abc"}}}
+		got := resolveBuildInfoWith(t, "unknown", "unknown", bi, true)
+		want := buildInfo{Version: "unknown", Revision: "abc"}
+		if got != want {
+			t.Fatalf("resolveBuildInfo = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("version-without-vcs", func(t *testing.T) {
+		bi := &debug.BuildInfo{Main: debug.Module{Version: "v1.0.0"}}
+		got := resolveBuildInfoWith(t, "unknown", "unknown", bi, true)
+		want := buildInfo{Version: "v1.0.0", Revision: "unknown"}
+		if got != want {
+			t.Fatalf("resolveBuildInfo = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestBuildInfoNowUsesInjectedPackageVars(t *testing.T) {
+	oldVersion, oldRevision := buildVersion, buildRevision
+	t.Cleanup(func() {
+		buildVersion, buildRevision = oldVersion, oldRevision
+	})
+	buildVersion = "2026.12.0"
+	buildRevision = testBuildRevision40
+
+	got := buildInfoNow()
+	want := buildInfo{Version: "2026.12.0", Revision: testBuildRevision40}
+	if got != want {
+		t.Fatalf("buildInfoNow = %+v, want %+v", got, want)
+	}
+}
+
+func TestBuildInfoSnapshotSerialization(t *testing.T) {
+	snap := sampleSnapshot{
+		RunID:         "run-1",
+		SchemaVersion: schemaVersion,
+		Build:         buildInfo{Version: "2026.12.0", Revision: testBuildRevision40},
+		Requests:      map[string]int64{},
+		E002:          map[string]any{},
+		E003:          map[string]any{},
+		Gaps:          map[string]int64{},
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	wantBuild := `"build":{"version":"2026.12.0","revision":"` + testBuildRevision40 + `"}`
+	if !strings.Contains(string(raw), wantBuild) {
+		t.Fatalf("snapshot json = %s, want build fragment %s", raw, wantBuild)
+	}
+
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	var buildMap map[string]string
+	if err := json.Unmarshal(decoded["build"], &buildMap); err != nil {
+		t.Fatalf("unmarshal build: %v", err)
+	}
+	if len(buildMap) != 2 || buildMap["version"] != "2026.12.0" || buildMap["revision"] != testBuildRevision40 {
+		t.Fatalf("build json = %v, want only version/revision", buildMap)
+	}
+
+	var roundTrip sampleSnapshot
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if roundTrip.Build != snap.Build {
+		t.Fatalf("round-trip build = %+v, want %+v", roundTrip.Build, snap.Build)
 	}
 }

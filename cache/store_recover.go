@@ -41,6 +41,8 @@ type store struct {
 	writers       map[indexKey]*writeLease
 	readRefs      map[indexKey]map[uint64]int
 	pendingBodies map[indexKey]map[uint64]pendingDeletion
+	retiredLedger map[ledgerID]*ledgerRecord
+	storeFault    ledgerFault
 
 	// T4e capacity state. All fields are guarded by mu.
 	limits       storeLimits
@@ -96,7 +98,7 @@ func (s *store) recover(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	s.mu.Lock()
-	if len(s.writers) > 0 || len(s.readRefs) > 0 || s.activeRemovals > 0 {
+	if len(s.writers) > 0 || len(s.readRefs) > 0 || s.activeRemovals > 0 || len(s.retiredLedger) > 0 {
 		s.mu.Unlock()
 		return errStoreBusy
 	}
@@ -162,7 +164,7 @@ func (s *store) ready() bool {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.readyState
+	return s.readyState && s.storeFault == ledgerFaultNone
 }
 
 func (s *store) recoveryError() error {
@@ -171,7 +173,13 @@ func (s *store) recoveryError() error {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.lastErr
+	if s.lastErr != nil {
+		return s.lastErr
+	}
+	if s.storeFault != ledgerFaultNone {
+		return errStoreLedgerFault
+	}
+	return nil
 }
 
 func (s *store) recoveryStats() recoveryReport {

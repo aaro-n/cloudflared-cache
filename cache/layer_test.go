@@ -29,7 +29,7 @@ func isOptionalLayerType(t reflect.Type) bool {
 func leafPaths(ty reflect.Type, prefix string, out map[string]bool, skip map[string]bool) {
 	for i := 0; i < ty.NumField(); i++ {
 		f := ty.Field(i)
-		if skip[f.Name] {
+		if skip[f.Name] || (f.Type.Kind() == reflect.Bool && strings.HasSuffix(f.Name, "Set")) {
 			continue
 		}
 		p := f.Name
@@ -56,7 +56,7 @@ func leafPaths(ty reflect.Type, prefix string, out map[string]bool, skip map[str
 
 func TestLayerConfigFieldSync(t *testing.T) {
 	cfgPaths := map[string]bool{}
-	leafPaths(reflect.TypeOf(Config{}), "", cfgPaths, map[string]bool{"EnabledSet": true, "Source": true, "Warnings": true})
+	leafPaths(reflect.TypeOf(Config{}), "", cfgPaths, map[string]bool{"EnabledSet": true, "MetricsSet": true, "Source": true, "Warnings": true})
 	layerPaths := map[string]bool{}
 	leafPaths(reflect.TypeOf(ConfigLayer{}), "", layerPaths, nil)
 

@@ -82,9 +82,9 @@ func TestT4DReadErrorReleasesLease(t *testing.T) {
 	fs := newStoreFS()
 	origOpen := fs.open
 	fake := &t4dFakeReader{err: errT4DInjected}
-	fs.open = func(path string) (io.ReadCloser, error) {
+	fs.open = func(path string) (storeReadFile, error) {
 		if published.BodyPath != "" && path == published.BodyPath {
-			return fake, nil
+			return &t4dFakeReaderWithStat{reader: fake, path: path}, nil
 		}
 		return origOpen(path)
 	}
@@ -163,3 +163,14 @@ func (r *t4dFakeReader) Close() error {
 	r.closed = true
 	return nil
 }
+
+// t4dFakeReaderWithStat keeps the injected read error while providing a real
+// fstat from the opened path, which the F8 length check requires.
+type t4dFakeReaderWithStat struct {
+	reader *t4dFakeReader
+	path   string
+}
+
+func (r *t4dFakeReaderWithStat) Read(p []byte) (int, error) { return r.reader.Read(p) }
+func (r *t4dFakeReaderWithStat) Close() error               { return r.reader.Close() }
+func (r *t4dFakeReaderWithStat) Stat() (os.FileInfo, error) { return os.Stat(r.path) }

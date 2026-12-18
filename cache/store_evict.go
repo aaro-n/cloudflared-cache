@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 )
@@ -13,11 +14,18 @@ type pendingDeletion struct {
 	UseTrash   bool
 }
 
+type retiredRetry struct {
+	id        ledgerID
+	claimKind ledgerClaimKind
+	token     uint64
+}
+
 type bodyDeletion struct {
 	path      string
 	trashPath string
 	bytes     int64
 	useTrash  bool
+	retired   *retiredRetry
 }
 
 type evictionCandidate struct {
@@ -28,6 +36,13 @@ type evictionCandidate struct {
 // keep-expired objects first, then LRU. Objects with active readers are removed
 // from the index and queued, but their bytes stay counted until deletion.
 func (s *store) enforceCapacity(ctx context.Context) error {
+	return s.enforceCapacityExcluding(ctx, nil)
+}
+
+// enforceCapacityExcluding runs one eviction pass while skipping exclude. An
+// excluded key is never chosen as a candidate, so a refresh cannot evict the
+// object it is replacing to make room for itself.
+func (s *store) enforceCapacityExcluding(ctx context.Context, exclude *indexKey) error {
 	if s == nil {
 		return nil
 	}
@@ -53,7 +68,7 @@ func (s *store) enforceCapacity(ctx context.Context) error {
 		if !over {
 			return nil
 		}
-		candidate, ok := chooseEvictionCandidate(entries, attempted, now)
+		candidate, ok := chooseEvictionCandidate(entries, attempted, now, exclude)
 		if !ok {
 			return nil
 		}
@@ -64,11 +79,15 @@ func (s *store) enforceCapacity(ctx context.Context) error {
 	}
 }
 
-func chooseEvictionCandidate(entries []indexEntry, attempted map[indexKey]struct{}, now time.Time) (indexEntry, bool) {
+func chooseEvictionCandidate(entries []indexEntry, attempted map[indexKey]struct{}, now time.Time, exclude *indexKey) (indexEntry, bool) {
 	var best indexEntry
 	found := false
 	for _, entry := range entries {
-		if _, skip := attempted[indexKeyFor(entry.Identity)]; skip {
+		key := indexKeyFor(entry.Identity)
+		if exclude != nil && key == *exclude {
+			continue
+		}
+		if _, skip := attempted[key]; skip {
 			continue
 		}
 		if !found || evictsBefore(entry, best, now) {
@@ -143,14 +162,32 @@ func (s *store) deleteBodyDirect(bodyPath string, bodyLength int64) error {
 
 func (s *store) queueBodyRetry(deletion bodyDeletion) {
 	s.mu.Lock()
+	s.addBodyRetryLocked(deletion)
+	s.mu.Unlock()
+}
+
+func (s *store) addBodyRetryLocked(deletion bodyDeletion) {
 	if s.bodyRetry == nil {
 		s.bodyRetry = make(map[string]bodyDeletion)
 	}
 	s.bodyRetry[deletion.path] = deletion
-	s.mu.Unlock()
+}
+
+// dropBodyRetryLocked discards a stale retired retry item only when the map
+// entry still carries the same token, so a newer execution is never dropped.
+func (s *store) dropBodyRetryLocked(path string, token uint64) {
+	existing, ok := s.bodyRetry[path]
+	if !ok || existing.retired == nil || existing.retired.token != token {
+		return
+	}
+	delete(s.bodyRetry, path)
 }
 
 func (s *store) retryBodyDeletion(deletion bodyDeletion) {
+	if deletion.retired != nil {
+		s.retryRetiredBodyDeletion(deletion)
+		return
+	}
 	if deletion.useTrash {
 		if err := s.fs.mkdirAll(s.layout.trashDir(), 0o700); err != nil {
 			return
@@ -187,6 +224,74 @@ func (s *store) finishBodyRetry(deletion bodyDeletion) {
 		delete(s.bodyRetry, deletion.path)
 		s.subUsageLocked(deletion.bytes)
 	}
+	s.mu.Unlock()
+}
+
+// retryRetiredBodyDeletion re-claims the ledger record with a new token before
+// each physical delete. Waiting items validate against the retained historical
+// token; active deletion uses the new token. Success deducts usage once through
+// the ledger completion; failure keeps the ledger and accounting intact.
+func (s *store) retryRetiredBodyDeletion(deletion bodyDeletion) {
+	r := deletion.retired
+	if r == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closedLocked() || !s.readyState {
+		s.mu.Unlock()
+		return
+	}
+	if !s.ledgerCleanupRetryValidLocked(r.id, r.token) {
+		s.dropBodyRetryLocked(deletion.path, r.token)
+		s.mu.Unlock()
+		return
+	}
+	claim, err := s.claimLedgerLocked(r.id, claimBodyCleanup)
+	if err != nil {
+		if errors.Is(err, errLedgerEntryMissing) {
+			s.dropBodyRetryLocked(deletion.path, r.token)
+		}
+		s.mu.Unlock()
+		return
+	}
+	if existing, ok := s.bodyRetry[deletion.path]; ok && existing.retired != nil && existing.retired.id == r.id {
+		existing.retired = &retiredRetry{id: r.id, claimKind: claim.Kind, token: claim.Token}
+		s.bodyRetry[deletion.path] = existing
+	}
+	rec := s.retiredLedger[r.id]
+	bodyPath := rec.BodyPath
+	bodyLength := rec.BodyLength
+	s.activeRemovals++
+	active := true
+	s.mu.Unlock()
+	defer func() {
+		if active {
+			s.mu.Lock()
+			s.activeRemovals--
+			s.mu.Unlock()
+		}
+	}()
+
+	removeErr := s.fs.remove(bodyPath)
+	if removeErr == nil || os.IsNotExist(removeErr) {
+		s.mu.Lock()
+		s.completeBodyCleanupClaimLocked(claim)
+		delete(s.bodyRetry, deletion.path)
+		s.activeRemovals--
+		active = false
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	if s.failBodyCleanupClaimLocked(claim) {
+		updated := deletion
+		updated.path = bodyPath
+		updated.bytes = bodyLength
+		updated.retired = &retiredRetry{id: r.id, claimKind: claimBodyCleanup, token: claim.Token}
+		s.addBodyRetryLocked(updated)
+	}
+	s.activeRemovals--
+	active = false
 	s.mu.Unlock()
 }
 
