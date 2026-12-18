@@ -24,7 +24,9 @@ permissions:
   contents: read
 
 env:
-  GOTOOLCHAIN: "auto"
+  GOTOOLCHAIN: "local"
+  GOWORK: "off"
+  GOFLAGS: ""
   GOPROXY: "https://proxy.golang.org,direct"
 
 jobs:
@@ -34,6 +36,10 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: false
+    outputs:
+      manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}
+      binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}
+      base_image: ${{ steps.identity.outputs.base_image }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,14 +55,13 @@ jobs:
           echo "EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}" >> "$GITHUB_ENV"
           echo "REQUIRE_EXPECTED_UPSTREAM_COMMIT=1" >> "$GITHUB_ENV"
 
-      - name: Test CI helper scripts
-        run: sh ./scripts/test-ci-scripts.sh
-
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
-          check-latest: true
+          go-version: "1.27.4"
+
+      - name: Test CI helper scripts
+        run: sh ./scripts/test-ci-scripts.sh
 
       - name: Enable unprivileged ICMP ping sockets (ingress ICMP tests)
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
@@ -76,36 +81,162 @@ jobs:
             exit 1
           fi
 
-      - name: Build linux/amd64 binary and metadata
+      - name: Resolve official base image by digest
         run: |
+          set -eu
+          docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
+          BASE="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
+          case "$BASE" in
+            *@sha256:*) ;;
+            *)
+              echo "failed to resolve immutable official image digest for $UPSTREAM_TAG: '$BASE'" >&2
+              exit 1
+              ;;
+          esac
+          echo "CLOUDFLARED_IMAGE=$BASE" >> "$GITHUB_ENV"
+
+      - name: Compute build metadata and flags
+        run: |
+          set -eu
           PROJECT_SHA="$(git rev-parse HEAD)"
           SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
           SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
           BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC') cf.${SHORT_UP} cache.test.${SHORT_PROJ}"
-          (
-            cd ".build/$UPSTREAM_TAG"
-            CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-              -ldflags "-s -w -X main.Version=$UPSTREAM_TAG -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
-              -o "$GITHUB_WORKSPACE/cloudflared-linux-amd64" ./cmd/cloudflared
-          )
-          "$GITHUB_WORKSPACE/cloudflared-linux-amd64" version
-          sha256sum "$GITHUB_WORKSPACE/cloudflared-linux-amd64" > "$GITHUB_WORKSPACE/SHA256SUMS"
+          LDFLAGS="-s -w -X main.Version=$UPSTREAM_TAG -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual -X github.com/cloudflare/cloudflared/cache.buildVersion=$UPSTREAM_TAG -X github.com/cloudflare/cloudflared/cache.buildRevision=$PROJECT_SHA"
           {
-            echo "UPSTREAM_TAG=$UPSTREAM_TAG"
-            echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT"
             echo "PROJECT_SHA=$PROJECT_SHA"
             echo "VERSION=$UPSTREAM_TAG"
             echo "BUILDTIME=$BUILDTIME"
-          } > "$GITHUB_WORKSPACE/build-meta.env"
+            echo "LDFLAGS=$LDFLAGS"
+          } >> "$GITHUB_ENV"
 
-      - name: Upload binary and metadata
+      - name: Write build input manifest (pending)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+          GOAMD64: "v1"
+        run: |
+          set -eu
+          # verify.sh builds dist/cloudflared; remove that output so the
+          # assembled tree snapshot only permits the expected cache/ untracked tree.
+          rm -rf ".build/$UPSTREAM_TAG/dist"
+          go run ./scripts/buildmanifest/main.go write \
+            -root "$GITHUB_WORKSPACE" \
+            -build-dir ".build/$UPSTREAM_TAG" \
+            -pending "$RUNNER_TEMP/build-input.pending.json" \
+            -out "$GITHUB_WORKSPACE/build-manifest.json" \
+            -repository "$GITHUB_REPOSITORY" \
+            -run-id "$GITHUB_RUN_ID" \
+            -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -upstream-tag "$UPSTREAM_TAG" \
+            -upstream-commit "$UPSTREAM_COMMIT" \
+            -base-image "$CLOUDFLARED_IMAGE" \
+            -base-platform "linux/amd64" \
+            -ldflags "$LDFLAGS"
+
+      - name: Build linux/amd64 binary
+        run: |
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          (
+            cd ".build/$UPSTREAM_TAG"
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -buildvcs=false \
+              -ldflags "$LDFLAGS" \
+              -o "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" ./cmd/cloudflared
+          )
+
+      - name: Finalize build input manifest
+        env:
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+          GOAMD64: "v1"
+        run: |
+          go run ./scripts/buildmanifest/main.go finalize \
+            -root "$GITHUB_WORKSPACE" \
+            -build-dir ".build/$UPSTREAM_TAG" \
+            -pending "$RUNNER_TEMP/build-input.pending.json" \
+            -out "$GITHUB_WORKSPACE/build-manifest.json" \
+            -binary "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" \
+            -repository "$GITHUB_REPOSITORY" \
+            -run-id "$GITHUB_RUN_ID" \
+            -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -upstream-tag "$UPSTREAM_TAG" \
+            -upstream-commit "$UPSTREAM_COMMIT" \
+            -base-image "$CLOUDFLARED_IMAGE" \
+            -base-platform "linux/amd64" \
+            -ldflags "$LDFLAGS"
+
+      - name: Verify build input manifest
+        env:
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+          GOAMD64: "v1"
+        run: |
+          go run ./scripts/buildmanifest/main.go verify \
+            -root "$GITHUB_WORKSPACE" \
+            -build-dir ".build/$UPSTREAM_TAG" \
+            -pending "$RUNNER_TEMP/build-input.pending.json" \
+            -out "$GITHUB_WORKSPACE/build-manifest.json" \
+            -binary "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" \
+            -repository "$GITHUB_REPOSITORY" \
+            -run-id "$GITHUB_RUN_ID" \
+            -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -upstream-tag "$UPSTREAM_TAG" \
+            -upstream-commit "$UPSTREAM_COMMIT" \
+            -base-image "$CLOUDFLARED_IMAGE" \
+            -base-platform "linux/amd64" \
+            -ldflags "$LDFLAGS"
+
+      - name: Validate identity and export verified manifest metadata
+        id: identity
+        env:
+          PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -eu
+          MANIFEST_SHA="$(sha256sum "$GITHUB_WORKSPACE/build-manifest.json" | awk '{print $1}')"
+          BINARY_PATH="$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64"
+          go run ./scripts/imageidentity/main.go verify-binary \
+            -manifest "$GITHUB_WORKSPACE/build-manifest.json" \
+            -manifest-sha256 "$MANIFEST_SHA" \
+            -binary "$BINARY_PATH" \
+            -expected-name "cloudflared-linux-amd64"
+          ENV_FILE="$RUNNER_TEMP/verified-identity.env"
+          go run ./scripts/imageidentity/main.go build-env \
+            -manifest "$GITHUB_WORKSPACE/build-manifest.json" \
+            -manifest-sha256 "$MANIFEST_SHA" \
+            -source "$PROJECT_SOURCE" > "$ENV_FILE"
+          BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
+          if [ "$BASE_FROM_MANIFEST" != "$CLOUDFLARED_IMAGE" ]; then
+            echo "manifest base image does not match resolved base image" >&2
+            exit 1
+          fi
+          ACTUAL_BINARY_SHA="$(sha256sum "$BINARY_PATH" | awk '{print $1}')"
+          BINARY_FROM_MANIFEST="$(sed -n 's/^BINARY_SHA256=//p' "$ENV_FILE")"
+          if [ "$BINARY_FROM_MANIFEST" != "$ACTUAL_BINARY_SHA" ]; then
+            echo "manifest binary SHA-256 does not match built binary" >&2
+            exit 1
+          fi
+          cat "$ENV_FILE" >> "$GITHUB_ENV"
+          echo "manifest_sha256=$MANIFEST_SHA" >> "$GITHUB_OUTPUT"
+          echo "binary_sha256=$ACTUAL_BINARY_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_image=$BASE_FROM_MANIFEST" >> "$GITHUB_OUTPUT"
+
+      - name: Collect binary
+        run: |
+          set -eu
+          cp "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" "$GITHUB_WORKSPACE/cloudflared-linux-amd64"
+          "$GITHUB_WORKSPACE/cloudflared-linux-amd64" version
+
+      - name: Upload binary and manifest
         uses: actions/upload-artifact@v4
         with:
           name: test-build
           path: |
             cloudflared-linux-amd64
-            SHA256SUMS
-            build-meta.env
+            build-manifest.json
           if-no-files-found: error
 
   publish:
@@ -131,7 +262,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download binary and metadata
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Download binary and manifest
         uses: actions/download-artifact@v4
         with:
           name: test-build
@@ -142,53 +281,60 @@ jobs:
         # the COPY into the image yields an executable cloudflared.
         run: chmod +x cloudflared-linux-amd64
 
-      - name: Load build metadata
+      - name: Verify downloaded build identity
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+          EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
+          EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
+          PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          while IFS='=' read -r k v; do
-            [ -n "$k" ] && echo "$k=$v" >> "$GITHUB_ENV"
-          done < build-meta.env
-          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-
-      - name: Resolve official base image by digest
-        run: |
-          docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
-          BASE="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
-          if [ -z "$BASE" ]; then
-            echo "failed to resolve official image digest for $UPSTREAM_TAG" >&2
+          set -eu
+          MANIFEST_SHA="$(sha256sum build-manifest.json | awk '{print $1}')"
+          if [ "$MANIFEST_SHA" != "$EXPECTED_MANIFEST_SHA256" ]; then
+            echo "downloaded manifest SHA-256 mismatch" >&2
             exit 1
           fi
-          echo "CLOUDFLARED_IMAGE=$BASE" >> "$GITHUB_ENV"
+          BINARY_SHA="$(sha256sum cloudflared-linux-amd64 | awk '{print $1}')"
+          if [ "$BINARY_SHA" != "$EXPECTED_BINARY_SHA256" ]; then
+            echo "downloaded binary SHA-256 mismatch" >&2
+            exit 1
+          fi
+          go run ./scripts/imageidentity/main.go verify-binary \
+            -manifest build-manifest.json \
+            -manifest-sha256 "$MANIFEST_SHA" \
+            -binary cloudflared-linux-amd64 \
+            -expected-name "cloudflared-linux-amd64"
+          ENV_FILE="$RUNNER_TEMP/identity.env"
+          go run ./scripts/imageidentity/main.go build-env \
+            -manifest build-manifest.json \
+            -manifest-sha256 "$MANIFEST_SHA" \
+            -source "$PROJECT_SOURCE" > "$ENV_FILE"
+          BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
+          if [ "$BASE_FROM_MANIFEST" != "$EXPECTED_BASE_IMAGE" ]; then
+            echo "manifest base image does not match verify job output" >&2
+            exit 1
+          fi
+          cat "$ENV_FILE" >> "$GITHUB_ENV"
+          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
-      - name: Build test image (no push)
+      - name: Build local test image
         run: |
-          IMG="$IMAGE_NAME:test"
-          docker build --platform linux/amd64 \
+          set -eu
+          docker buildx build --platform linux/amd64 --load \
             --build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE" \
             --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
-            --build-arg UPSTREAM_SHA="$UPSTREAM_COMMIT" \
+            --build-arg UPSTREAM_SHA="$UPSTREAM_SHA" \
             --build-arg PROJECT_SHA="$PROJECT_SHA" \
-            --build-arg PROJECT_SOURCE="${{ github.server_url }}/${{ github.repository }}" \
+            --build-arg PROJECT_SOURCE="$PROJECT_SOURCE" \
             --build-arg VERSION="$VERSION" \
-            -t "$IMG" .
-
-      - name: Verify image labels
-        run: |
-          IMG="$IMAGE_NAME:test"
-          check() {
-            actual="$(docker image inspect --format "{{index .Config.Labels \"$1\"}}" "$IMG")"
-            if [ "$actual" != "$2" ]; then
-              echo "label $1 = '$actual', want '$2'" >&2
-              exit 1
-            fi
-          }
-          check org.opencontainers.image.version "$VERSION"
-          check io.cloudflared-cache.upstream.revision "$UPSTREAM_COMMIT"
-          check io.cloudflared-cache.project.revision "$PROJECT_SHA"
-          check org.opencontainers.image.revision "$PROJECT_SHA"
+            --build-arg BUILD_MANIFEST_SHA256="$BUILD_MANIFEST_SHA256" \
+            --build-arg BINARY_SHA256="$BINARY_SHA256" \
+            -t "${IMAGE_NAME}:test" .
 
       - name: Re-check upstream for drift before push
         id: drift
         run: |
+          set -eu
           OUT="$(./scripts/detect-upstream.sh)"
           NOW_TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
           NOW_COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
@@ -205,6 +351,7 @@ jobs:
       - name: Re-check project branch tip before push
         id: tip
         run: |
+          set -eu
           git fetch --depth=1 origin main
           TIP="$(git rev-parse FETCH_HEAD)"
           echo "built commit=$PROJECT_SHA"
@@ -217,23 +364,66 @@ jobs:
             echo "skip push: main advanced (built $PROJECT_SHA, tip $TIP)"
           fi
 
-      - name: Push :test and record digest
+      - name: Log in to GHCR
         if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Publish test image and record identity
+        id: publish
+        if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'
         run: |
-          IMG="$IMAGE_NAME:test"
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMG"
-          DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMG" || true)"
-          echo "pushed $IMG digest=$DIGEST"
+          set -eu
+          OUT="$(./scripts/image-identity.sh publish \
+            --local-image "${IMAGE_NAME}:test" \
+            --manifest build-manifest.json \
+            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --source "$PROJECT_SOURCE" \
+            --binary cloudflared-linux-amd64 \
+            --tag "${IMAGE_NAME}:test" \
+            --out-record image-identity.json)"
+          DIGEST="${OUT#image_digest=}"
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "unexpected publish output: $OUT" >&2; exit 1 ;;
+          esac
+          echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Verify test image identity bundle
+        if: steps.publish.outputs.image_digest != ''
+        run: |
+          set -eu
+          sha256sum cloudflared-linux-amd64 build-manifest.json image-identity.json > SHA256SUMS
+          ./scripts/image-identity.sh verify-bundle \
+            --manifest build-manifest.json \
+            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --record image-identity.json \
+            --binary cloudflared-linux-amd64 \
+            --sums SHA256SUMS
+
+      - name: Upload test image identity bundle
+        if: steps.publish.outputs.image_digest != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-image-identity
+          path: |
+            cloudflared-linux-amd64
+            build-manifest.json
+            image-identity.json
+            SHA256SUMS
+          if-no-files-found: error
+
+      - name: Record published test image digest
+        if: steps.publish.outputs.image_digest != ''
+        run: |
           {
             echo "### test image published"
             echo ""
             echo "- upstream tag: \`$UPSTREAM_TAG\`"
             echo "- upstream commit: \`$UPSTREAM_COMMIT\`"
             echo "- project commit: \`$PROJECT_SHA\`"
-            echo "- digest: \`$DIGEST\`"
+            echo "- digest: \`${{ steps.publish.outputs.image_digest }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Note skipped push

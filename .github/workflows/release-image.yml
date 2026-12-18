@@ -39,7 +39,9 @@ permissions:
   packages: write
 
 env:
-  GOTOOLCHAIN: "auto"
+  GOTOOLCHAIN: "local"
+  GOWORK: "off"
+  GOFLAGS: ""
 
 jobs:
   check:
@@ -48,23 +50,44 @@ jobs:
       skip: ${{ steps.decide.outputs.skip }}
       upstream_tag: ${{ steps.upstream.outputs.tag }}
       upstream_commit: ${{ steps.upstream.outputs.commit }}
-      release_tag: ${{ steps.decide.outputs.release_tag }}
+      release_tag: ${{ steps.upstream.outputs.release_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate trigger revision inputs before upstream query
+        id: preflight
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REV: ${{ inputs.cache_rev }}
+        run: |
+          set -eu
+          if [ "$EVENT_NAME" = "push" ]; then
+            exit 0
+          fi
+          REV="$INPUT_REV"
+          if [ -z "$REV" ]; then
+            REV="$GITHUB_RUN_NUMBER"
+          fi
+          # Synthetic tag validates only the revision component with the shared
+          # parser; it is never emitted as a release tag or used downstream.
+          ./scripts/image-identity.sh parse-release-tag --tag "v0.0.0-cache.${REV}" >/dev/null
+          echo "cache_rev=$REV" >> "$GITHUB_OUTPUT"
 
       - name: Resolve upstream tag and commit
         id: upstream
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_REV: ${{ steps.preflight.outputs.cache_rev }}
         run: |
           set -eu
           REPO="https://github.com/cloudflare/cloudflared"
           if [ "$EVENT_NAME" = "push" ]; then
-            # Tag format: v<upstream>-cache.<rev>
-            TAG="${REF_NAME#v}"
-            TAG="${TAG%-cache.*}"
+            # Tag format: v<upstream>-cache.<rev>; validate before remote query.
+            PARSED="$(./scripts/image-identity.sh parse-release-tag --tag "$REF_NAME")"
+            TAG="$(printf '%s\n' "$PARSED" | awk -F= '/^upstream_tag=/{print $2}')"
+            RELEASE_TAG="$REF_NAME"
             COMMIT="$(git ls-remote --tags "$REPO" "refs/tags/${TAG}^{}" | awk '{print $1}')"
             if [ -z "$COMMIT" ]; then
               COMMIT="$(git ls-remote --tags --refs "$REPO" "refs/tags/${TAG}" | awk '{print $1}')"
@@ -74,34 +97,38 @@ jobs:
               exit 1
             fi
           else
-            OUT="$(./scripts/detect-upstream.sh)"
+            OUT="$(GITHUB_OUTPUT= ./scripts/detect-upstream.sh)"
             TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
             COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
+            if [ -z "$INPUT_REV" ]; then
+              echo "missing validated cache revision before upstream query" >&2
+              exit 1
+            fi
+            # Construct and fully validate the final tag immediately after the
+            # upstream query; failures stop before any downstream job or action.
+            RELEASE_TAG="v${TAG}-cache.${INPUT_REV}"
+            PARSED="$(./scripts/image-identity.sh parse-release-tag --tag "$RELEASE_TAG")"
+            PARSED_TAG="$(printf '%s\n' "$PARSED" | awk -F= '/^upstream_tag=/{print $2}')"
+            if [ "$PARSED_TAG" != "$TAG" ]; then
+              echo "release tag upstream '$PARSED_TAG' does not match resolved upstream '$TAG'" >&2
+              exit 1
+            fi
           fi
           echo "resolved upstream tag=$TAG commit=$COMMIT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Decide whether to build
         id: decide
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_REV: ${{ inputs.cache_rev }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+          RELEASE_TAG: ${{ steps.upstream.outputs.release_tag }}
         run: |
           set -eu
           SKIP=false
-          if [ "$EVENT_NAME" = "push" ]; then
-            RELEASE_TAG="$REF_NAME"
-          else
-            REV="$INPUT_REV"
-            if [ -z "$REV" ]; then
-              REV="$GITHUB_RUN_NUMBER"
-            fi
-            RELEASE_TAG="v${UPSTREAM_TAG}-cache.${REV}"
-          fi
           if [ "$EVENT_NAME" = "schedule" ]; then
             IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
@@ -114,7 +141,6 @@ jobs:
               SKIP=true
             fi
           fi
-          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
           echo "skip=$SKIP release_tag=$RELEASE_TAG"
 
@@ -122,6 +148,11 @@ jobs:
     needs: check
     if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    # Serialize release builds so concurrent runs cannot overwrite tags during
+    # push/pull verification and release publication.
+    concurrency:
+      group: ghcr-release-push
+      cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -135,15 +166,18 @@ jobs:
           echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
           echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+          echo "PROJECT_SOURCE=${{ github.server_url }}/${{ github.repository }}" >> "$GITHUB_ENV"
           echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
-          check-latest: true
+          go-version: "1.27.4"
 
       - name: Assemble released upstream tag + cache + patches
+        env:
+          EXPECTED_UPSTREAM_COMMIT: ${{ needs.check.outputs.upstream_commit }}
+          REQUIRE_EXPECTED_UPSTREAM_COMMIT: "1"
         run: ./scripts/assemble.sh "$UPSTREAM_TAG"
 
       - name: Verify upstream is the resolved released commit
@@ -167,50 +201,168 @@ jobs:
 
       - name: Resolve official base image by digest
         run: |
+          set -eu
           docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
           IMG="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
-          if [ -z "$IMG" ]; then
-            echo "failed to resolve official image digest for $UPSTREAM_TAG" >&2
-            exit 1
-          fi
+          case "$IMG" in
+            *@sha256:*) ;;
+            *)
+              echo "failed to resolve immutable official image digest for $UPSTREAM_TAG: '$IMG'" >&2
+              exit 1
+              ;;
+          esac
           echo "CLOUDFLARED_IMAGE=$IMG" >> "$GITHUB_ENV"
 
       - name: Compute build metadata
         run: |
+          set -eu
           SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
           PROJECT_SHA="$(git rev-parse HEAD)"
           SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
           REV="${RELEASE_TAG##*-cache.}"
           VERSION="${UPSTREAM_TAG}"
           BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC') cf.${SHORT_UP} cache.${REV}.${SHORT_PROJ}"
-          echo "UPSTREAM_SHA=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
-          echo "PROJECT_SHA=$PROJECT_SHA" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "BUILDTIME=$BUILDTIME" >> "$GITHUB_ENV"
+          LDFLAGS="-s -w -X main.Version=$VERSION -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual -X github.com/cloudflare/cloudflared/cache.buildVersion=$UPSTREAM_TAG -X github.com/cloudflare/cloudflared/cache.buildRevision=$PROJECT_SHA"
           {
-            echo "TAGS<<EOF"
-            echo "${IMAGE_NAME}:${RELEASE_TAG}"
-            echo "${IMAGE_NAME}:latest"
-            echo "EOF"
+            echo "UPSTREAM_SHA=$UPSTREAM_COMMIT"
+            echo "PROJECT_SHA=$PROJECT_SHA"
+            echo "VERSION=$VERSION"
+            echo "BUILDTIME=$BUILDTIME"
+            echo "LDFLAGS=$LDFLAGS"
           } >> "$GITHUB_ENV"
+
+      - name: Write build input manifest (pending)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+          GOAMD64: "v1"
+        run: |
+          set -eu
+          rm -rf ".build/$UPSTREAM_TAG/dist"
+          go run ./scripts/buildmanifest/main.go write \
+            -root "$GITHUB_WORKSPACE" \
+            -build-dir ".build/$UPSTREAM_TAG" \
+            -pending "$RUNNER_TEMP/build-input.pending.json" \
+            -out "$GITHUB_WORKSPACE/build-manifest.json" \
+            -repository "$GITHUB_REPOSITORY" \
+            -run-id "$GITHUB_RUN_ID" \
+            -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -upstream-tag "$UPSTREAM_TAG" \
+            -upstream-commit "$UPSTREAM_COMMIT" \
+            -base-image "$CLOUDFLARED_IMAGE" \
+            -base-platform "linux/amd64" \
+            -ldflags "$LDFLAGS"
 
       - name: Build linux/amd64 binary
         run: |
-          cd ".build/$UPSTREAM_TAG"
-          CGO_ENABLED=0 go build -trimpath -buildvcs=false \
-            -ldflags "-s -w -X main.Version=$VERSION -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
-            -o "$GITHUB_WORKSPACE/cloudflared-linux-amd64" ./cmd/cloudflared
+          set -eu
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          (
+            cd ".build/$UPSTREAM_TAG"
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -buildvcs=false \
+              -ldflags "$LDFLAGS" \
+              -o "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" ./cmd/cloudflared
+          )
+
+      - name: Finalize build input manifest
+        env:
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+          GOAMD64: "v1"
+        run: |
+          go run ./scripts/buildmanifest/main.go finalize \
+            -root "$GITHUB_WORKSPACE" \
+            -build-dir ".build/$UPSTREAM_TAG" \
+            -pending "$RUNNER_TEMP/build-input.pending.json" \
+            -out "$GITHUB_WORKSPACE/build-manifest.json" \
+            -binary "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" \
+            -repository "$GITHUB_REPOSITORY" \
+            -run-id "$GITHUB_RUN_ID" \
+            -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -upstream-tag "$UPSTREAM_TAG" \
+            -upstream-commit "$UPSTREAM_COMMIT" \
+            -base-image "$CLOUDFLARED_IMAGE" \
+            -base-platform "linux/amd64" \
+            -ldflags "$LDFLAGS"
+
+      - name: Verify build input manifest
+        env:
+          CGO_ENABLED: "0"
+          GOOS: "linux"
+          GOARCH: "amd64"
+          GOAMD64: "v1"
+        run: |
+          go run ./scripts/buildmanifest/main.go verify \
+            -root "$GITHUB_WORKSPACE" \
+            -build-dir ".build/$UPSTREAM_TAG" \
+            -pending "$RUNNER_TEMP/build-input.pending.json" \
+            -out "$GITHUB_WORKSPACE/build-manifest.json" \
+            -binary "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" \
+            -repository "$GITHUB_REPOSITORY" \
+            -run-id "$GITHUB_RUN_ID" \
+            -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            -upstream-tag "$UPSTREAM_TAG" \
+            -upstream-commit "$UPSTREAM_COMMIT" \
+            -base-image "$CLOUDFLARED_IMAGE" \
+            -base-platform "linux/amd64" \
+            -ldflags "$LDFLAGS"
+
+      - name: Collect binary
+        run: |
+          set -eu
+          cp "$GITHUB_WORKSPACE/dist/cloudflared-linux-amd64" "$GITHUB_WORKSPACE/cloudflared-linux-amd64"
+
+      - name: Verify collected binary and derive identity metadata
+        run: |
+          set -eu
+          MANIFEST_SHA="$(sha256sum "$GITHUB_WORKSPACE/build-manifest.json" | awk '{print $1}')"
+          go run ./scripts/imageidentity/main.go verify-binary \
+            -manifest "$GITHUB_WORKSPACE/build-manifest.json" \
+            -manifest-sha256 "$MANIFEST_SHA" \
+            -binary "$GITHUB_WORKSPACE/cloudflared-linux-amd64" \
+            -expected-name "cloudflared-linux-amd64"
+          ENV_FILE="$RUNNER_TEMP/verified-identity.env"
+          go run ./scripts/imageidentity/main.go build-env \
+            -manifest "$GITHUB_WORKSPACE/build-manifest.json" \
+            -manifest-sha256 "$MANIFEST_SHA" \
+            -source "$PROJECT_SOURCE" > "$ENV_FILE"
+          BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
+          if [ "$BASE_FROM_MANIFEST" != "$CLOUDFLARED_IMAGE" ]; then
+            echo "manifest base image does not match resolved base image" >&2
+            exit 1
+          fi
+          ACTUAL_BINARY_SHA="$(sha256sum "$GITHUB_WORKSPACE/cloudflared-linux-amd64" | awk '{print $1}')"
+          BINARY_FROM_MANIFEST="$(sed -n 's/^BINARY_SHA256=//p' "$ENV_FILE")"
+          if [ "$BINARY_FROM_MANIFEST" != "$ACTUAL_BINARY_SHA" ]; then
+            echo "manifest binary SHA-256 does not match collected binary" >&2
+            exit 1
+          fi
+          cat "$ENV_FILE" >> "$GITHUB_ENV"
 
       - name: Verify binary metadata
         run: |
           ./cloudflared-linux-amd64 version
           go version -m ./cloudflared-linux-amd64 | grep -E 'CGO_ENABLED|ldflags' || true
 
-      - name: Checksums
-        run: sha256sum cloudflared-linux-amd64 > SHA256SUMS
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      - name: Build local release image
+        run: |
+          set -eu
+          docker buildx build --platform linux/amd64 --load \
+            --build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE" \
+            --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
+            --build-arg UPSTREAM_SHA="$UPSTREAM_SHA" \
+            --build-arg PROJECT_SHA="$PROJECT_SHA" \
+            --build-arg PROJECT_SOURCE="$PROJECT_SOURCE" \
+            --build-arg VERSION="$VERSION" \
+            --build-arg BUILD_MANIFEST_SHA256="$BUILD_MANIFEST_SHA256" \
+            --build-arg BINARY_SHA256="$BINARY_SHA256" \
+            -t "${IMAGE_NAME}:${RELEASE_TAG}" \
+            -t "${IMAGE_NAME}:latest" .
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -219,28 +371,59 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push release image
-        uses: docker/build-push-action@v6
+      - name: Publish release image and record identity
+        id: publish
+        run: |
+          set -eu
+          OUT="$(./scripts/image-identity.sh publish \
+            --local-image "${IMAGE_NAME}:${RELEASE_TAG}" \
+            --manifest build-manifest.json \
+            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --source "$PROJECT_SOURCE" \
+            --binary cloudflared-linux-amd64 \
+            --tag "${IMAGE_NAME}:${RELEASE_TAG}" \
+            --tag "${IMAGE_NAME}:latest" \
+            --out-record image-identity.json)"
+          DIGEST="${OUT#image_digest=}"
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "unexpected publish output: $OUT" >&2; exit 1 ;;
+          esac
+          echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Checksums
+        run: sha256sum cloudflared-linux-amd64 build-manifest.json image-identity.json > SHA256SUMS
+
+      - name: Verify release identity bundle
+        run: |
+          set -eu
+          ./scripts/image-identity.sh verify-bundle \
+            --manifest build-manifest.json \
+            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --record image-identity.json \
+            --binary cloudflared-linux-amd64 \
+            --sums SHA256SUMS
+
+      - name: Upload build manifest and image identity
+        uses: actions/upload-artifact@v4
         with:
-          context: .
-          push: true
-          platforms: linux/amd64
-          build-args: |
-            CLOUDFLARED_IMAGE=${{ env.CLOUDFLARED_IMAGE }}
-            UPSTREAM_TAG=${{ env.UPSTREAM_TAG }}
-            UPSTREAM_SHA=${{ env.UPSTREAM_SHA }}
-            PROJECT_SHA=${{ env.PROJECT_SHA }}
-            PROJECT_SOURCE=${{ github.server_url }}/${{ github.repository }}
-            VERSION=${{ env.VERSION }}
-          tags: ${{ env.TAGS }}
+          name: release-build-manifest
+          path: |
+            build-manifest.json
+            image-identity.json
+            SHA256SUMS
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" cloudflared-linux-amd64 SHA256SUMS --clobber
-          else
-            gh release create "$RELEASE_TAG" cloudflared-linux-amd64 SHA256SUMS --generate-notes
-          fi
+          set -eu
+          ./scripts/image-identity.sh publish-release \
+            --tag "$RELEASE_TAG" \
+            --manifest build-manifest.json \
+            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --record image-identity.json \
+            --binary cloudflared-linux-amd64 \
+            --sums SHA256SUMS

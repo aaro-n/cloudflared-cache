@@ -12,6 +12,8 @@ ARG UPSTREAM_SHA=unknown
 ARG PROJECT_SHA=unknown
 ARG PROJECT_SOURCE=unknown
 ARG VERSION=unknown
+ARG BUILD_MANIFEST_SHA256=unknown
+ARG BINARY_SHA256=unknown
 
 LABEL org.opencontainers.image.title="cloudflared-cache" \
       org.opencontainers.image.version="${VERSION}" \
@@ -21,6 +23,8 @@ LABEL org.opencontainers.image.title="cloudflared-cache" \
       io.cloudflared-cache.upstream.source="https://github.com/cloudflare/cloudflared" \
       io.cloudflared-cache.upstream.tag="${UPSTREAM_TAG}" \
       io.cloudflared-cache.upstream.revision="${UPSTREAM_SHA}" \
-      io.cloudflared-cache.project.revision="${PROJECT_SHA}"
+      io.cloudflared-cache.project.revision="${PROJECT_SHA}" \
+      io.cloudflared-cache.binary.sha256="${BINARY_SHA256}" \
+      io.cloudflared-cache.build.manifest.sha256="${BUILD_MANIFEST_SHA256}"
 
 COPY cloudflared-linux-amd64 /usr/local/bin/cloudflared
