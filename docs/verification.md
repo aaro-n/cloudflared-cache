@@ -2,6 +2,54 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-18：D58 独立复审结论与验证边界
+
+- 独立复审结论：`PASS WITH FINDINGS`（无 P0/P1）。
+- 复审发现与处理：
+  - P2-1：304 刷新写入失败缺少具体分类；已在 `cache/engine_revalidate.go` 统一使用 `classifyWriteError` 并补充定向回归。
+  - P2-2：源站读取失败、304 本地复制失败被误记录为 `client_closed`；已通过 `abortWithOutcome`、`tee.go`、`revalidate.go` 区分 `origin_read_error`、`refresh_copy_failed` 与真实的 `client_closed`，并补充定向回归。
+  - 选定 P3 已处理：消除 Store 初始化重复 WARN；203 再验证日志使用 `result=203`；删除未使用日志辅助函数；补充对应回归测试。
+- 验证结果：定向回归与完整本地验证通过（详见下文两条 2026-12-18 执行记录：`go test -count=1 ./cache/...`、`go test -race -count=1 ./cache/...`、`go vet ./cache/...`、`go build ./...`、上游相关包测试、`./scripts/check-patch-boundary.sh 2026.12.2`、`sh ./scripts/check-decisions.sh`、`go run ./scripts/filesize/main.go`、`git diff --check`、`gofmt -l cache` 均通过）。
+- 状态与边界：D58 状态更新为 `Implemented / VPS Validation Pending`；上述为独立复审结论及之后定点修复，**修复后未再次进行独立复审**；VPS 真实环境验证尚未执行，不以本地测试冒充 VPS 实测；历史验证记录保留原样（其中当时的 `Pending Review` 状态是当次记录的事实，不回写覆盖）。
+
+## 2026-12-18：D58 收尾修复（P2 日志语义与定向回归）验证
+
+- 项目基线：分支 `t6-integration`，HEAD `31905bd` + 未提交工作区（保留既有 D58 未提交修改）；本轮在 `.build/2026.12.2`（upstream commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`）模块中同步 `cache/` 后执行，Go `go1.27.5 linux/amd64`（`GOTOOLCHAIN=local` + 工具链 `PATH`）。
+- 修复范围：`cache/engine_revalidate.go`（304 刷新写入失败统一 `cache_write` 分类；203 再验证日志使用 `result=203`）、`cache/store_stream.go`（`abortWithOutcome` 静态终止原因并复用既有清理）、`cache/tee.go` 与 `cache/revalidate.go`（源站读取失败 `origin_read_error`，客户端关闭保持 `client_closed`）、`cache/engine_store.go` 与 `cache/observability.go`（移除重复 Store 初始化 WARN 与未使用日志辅助函数）、`cache/observability_test.go` 与必要文档；未修改上游文件、补丁、脚本、workflow 或提交。
+- 新增定向测试：304 刷新容量拒绝（`capacity_rejected/free_space_low`）与存储失败（`write_failed/write_failed`）；客户端关闭、源站读取错误、304 本地复制失败三种中止原因区分；203 再验证日志准确性；Store 初始化失败仅一条 `store_init_failed` WARN 且不再出现 `cache_store_failed`；日志不泄漏原始错误和缓存路径。
+- 执行的检查与结果：
+  - `go test -count=1 ./cache/...`：PASS（退出码 0）
+  - `go test -race -count=1 ./cache/...`：PASS（退出码 0）
+  - `go vet ./cache/...`：PASS（无输出）
+  - `go build ./...`：PASS（退出码 0）
+  - `git diff --check`：通过；`gofmt -l cache`：无输出
+  - `./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK (2026.12.2)`
+  - `sh ./scripts/check-decisions.sh`：`Result: PASS`
+  - `go run ./scripts/filesize/main.go`：`file-size OK`（20 个既有 warning，无 FAIL）
+- 证据边界：本轮未执行 Git add/commit/push，未访问 GitHub Actions/GHCR/VPS，未创建 Release；D58 状态继续保持 `Implemented / Pending Review`。
+
+## 2026-12-18：D58 诊断可观测性增强（三态标头与关键日志）实现验证
+
+- 项目基线：分支 `t6-integration`，HEAD `31905bd` + 未提交工作区（本次实现 D58）；未修改上游文件、补丁、workflow 或脚本。
+- 上游/工具链：在已有 `.build/2026.12.2`（upstream commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`、`go 1.27.5`）模块中同步当前 `cache/` 后执行；实际 Go `go1.27.5 linux/amd64`（`GOTOOLCHAIN=local` + 工具链 `PATH`）。该工作区未提交，测试结果不是 CI artifact。
+- 修改范围：`cache/`（新增 `observability.go`、`engine_revalidate.go`、`observability_test.go`；调整配置层、请求/再验证、存储状态日志与现有定向测试）与 `docs/config-reference.md`、`docs/decisions.md`、`docs/requirements.md`、`docs/feature-status.md`、`docs/review/image-test-memo.md`、`docs/verification.md`。
+- 实现内容：
+  - 新增 `observability.status_header` / `TUNNEL_CACHE_STATUS_HEADER`（bool 默认 `true`），主配置/独立 YAML/env 字段级优先级；旧 `x_cache_header`/T10 行为不变。
+  - 默认输出 `X-Cloudflared-Cache: HIT|MISS|BYPASS`；内部 304 再验证使用本地 Body 为 `HIT`，源站 200 替换为 `MISS`；缓存未启用时严格原透传。
+  - 缓存启用路径清理源站伪造同名头（不区分大小写/多值），标头不进入 metadata；`status_header=false` 仍清理伪造头但不输出缓存值，缓存命中/写入行为不变。
+  - 新增静态结构化日志：DEBUG `cache_revalidate`/`cache_response_not_stored`/`cache_write`/`cache_origin_error`，INFO `cache_store_ready`/`cache_storage_state`（恢复可写）/`cache_close`，WARN `cache_storage_state`（`disk_space`/`disk_quota` 只读）、`cache_object_corrupt`、`cache_disabled`（`store_init_failed`）/关闭未完成；无路径、query、Body、身份头、token 或错误原文。
+- 执行的检查与结果：
+  - `go test -count=1 ./cache/...`：PASS（退出码 0）
+  - `go test -race -count=1 ./cache/...`：PASS（退出码 0）
+  - `go vet ./cache/...`：PASS（无输出）
+  - `go build ./...`：PASS（退出码 0）
+  - `go test -count=1 ./config/... ./proxy/... ./orchestration/... ./cmd/cloudflared/tunnel/...`：全部 PASS
+  - `sh ./scripts/check-decisions.sh`：PASS（退出码 0）
+  - `go run ./scripts/filesize/main.go`：file-size OK（20 个既有 warning，无 FAIL）
+  - `./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK (2026.12.2)`
+  - `git diff --check`：通过；`gofmt -l cache`：无输出
+- 证据边界：本轮未提交/推送、未触发 GitHub Actions、未访问 GHCR/VPS、未创建 Release；D58 状态在 `feature-status.md` 中保持 `Implemented / Pending Review`，待独立复审。
+
 ## 2026-12-18：2026.12.2 测试镜像 CI 失败修复（补丁上下文 + Go 1.27.5 工具链）
 
 - 触发事实：GitHub Actions `test-image.yml` run `50225025269`（push `41bc84ef70a2b3f31382c6c71ce314afdd2ffba8`）在 `Assemble, verify, and gate` 失败；`upstream.lock` 与 `patches/0005`（`configuration.go:33`）不匹配 2026.12.2 上游上下文。`verify` 失败后 `publish` 跳过，未推送 GHCR `:test`。

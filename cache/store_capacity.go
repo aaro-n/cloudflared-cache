@@ -210,13 +210,22 @@ func (s *store) subUsageLocked(bytes int64) {
 // recordPublishErrorLocked distinguishes quota/space exhaustion from transient
 // file-descriptor exhaustion. Only the former disables new writes.
 func (s *store) recordPublishErrorLocked(err error) {
+	wasWritable := s.writable
+	reason := ""
 	switch {
 	case isQuotaError(err):
 		s.writable = false
 		s.quotaBlocked = true
+		reason = "disk_quota"
 	case isNoSpaceError(err):
 		s.writable = false
 		s.quotaBlocked = false
+		reason = "disk_space"
+	default:
+		return
+	}
+	if wasWritable && s.stateLog != nil {
+		s.stateLog(false, reason)
 	}
 }
 
@@ -301,21 +310,31 @@ func (s *store) recoverWritable(ctx context.Context) {
 	s.mu.RUnlock()
 	if needProbe {
 		if s.probeWritable() {
+			var fn func(bool, string)
 			s.mu.Lock()
 			if !s.writable && s.quotaBlocked {
 				s.writable = true
 				s.quotaBlocked = false
+				fn = s.stateLog
 			}
 			s.mu.Unlock()
+			if fn != nil {
+				fn(true, "quota_probe_recovered")
+			}
 		}
 		return
 	}
 	if needStatfs {
+		var fn func(bool, string)
 		s.mu.Lock()
 		if !s.writable && !s.quotaBlocked && s.freeSpaceRecoveredLocked() {
 			s.writable = true
+			fn = s.stateLog
 		}
 		s.mu.Unlock()
+		if fn != nil {
+			fn(true, "space_recovered")
+		}
 	}
 }
 

@@ -118,6 +118,7 @@ type ConfigLayer struct {
 	Observability struct {
 		Metrics      Optional[bool] `yaml:"metrics"`
 		XCacheHeader Optional[bool] `yaml:"x_cache_header"`
+		StatusHeader Optional[bool] `yaml:"status_header"`
 		RedactHost   Optional[bool] `yaml:"redact_host"`
 	} `yaml:"observability"`
 

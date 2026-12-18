@@ -462,7 +462,7 @@ func (t *revalidateTeeBody) complete(eof bool) {
 		return
 	}
 	if !eof {
-		t.stream.abort()
+		t.stream.abortWithOutcome("aborted", "origin_read_error")
 		t.mu.Unlock()
 		t.fireDone(false)
 		return
@@ -511,4 +511,20 @@ func buildRevalidatedResponseHeader(meta storedMetadata, now time.Time, setCooki
 		header.Add("Set-Cookie", value)
 	}
 	return header, revalidateReasonNone
+}
+
+func selectRevalidateValidator(old storedMetadata) (useETag bool, validator string) {
+	if old.ETag != "" {
+		return true, old.ETag
+	}
+	if value := old.Header.Get("Etag"); value != "" {
+		return true, value
+	}
+	if old.LastModified != "" {
+		return false, old.LastModified
+	}
+	if value := old.Header.Get("Last-Modified"); value != "" {
+		return false, value
+	}
+	return false, ""
 }

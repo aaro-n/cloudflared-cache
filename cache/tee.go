@@ -72,7 +72,7 @@ func (t *teeBody) complete(eof bool) {
 		return
 	}
 	if !eof {
-		t.stream.abort()
+		t.stream.abortWithOutcome("aborted", "origin_read_error")
 		t.mu.Unlock()
 		t.fireDone()
 		return

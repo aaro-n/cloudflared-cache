@@ -55,6 +55,31 @@ func (e *Engine) lookupIdentity(req *http.Request, decision requestDecision) (ob
 	return newObjectIdentity(base.hash, variant.hash), true
 }
 
+// lookupBypassReason returns the static reason a request did not perform a
+// cache lookup. It is only used for BYPASS diagnostics and never carries a
+// header value, path or query.
+func lookupBypassReason(req *http.Request, decision requestDecision) decisionReason {
+	if !decision.eligible {
+		return decision.reason
+	}
+	if req == nil {
+		return reasonInvalidRequest
+	}
+	if req.Method != http.MethodGet {
+		return reasonMethodNotCacheable
+	}
+	if hasClientConditional(req.Header) {
+		return reasonClientConditional
+	}
+	if decision.aeCanonical == "" {
+		if !headerHasKey(req.Header, acceptEncodingHeaderName) {
+			return reasonAcceptEncodingMissing
+		}
+		return reasonAcceptEncodingInvalid
+	}
+	return reasonInvalidRequest
+}
+
 // serveHit opens a freshness-checked object and synthesizes a HIT response. Any
 // failure path closes the read reference and returns false so the caller can
 // fall back to the origin without changing the client response (D54).
@@ -135,6 +160,7 @@ func (e *Engine) serveHit(req *http.Request, decision requestDecision, id object
 		}),
 		Request: req,
 	}
+	e.setCacheStatusHeader(resp, cacheStatusHit)
 	ok = true
 	return resp, true
 }
@@ -164,7 +190,7 @@ func (e *Engine) invalidateCorruptObject(id objectIdentity, generation uint64) {
 	if err := st.removeObjectIfGeneration(ctx, id, generation); err != nil {
 		// Never log the error value: it can contain a local path. Store closed
 		// during shutdown is an expected no-op for this best-effort cleanup.
-		e.log.Debug().
+		e.log.Warn().
 			Str("event", "cache_object_corrupt").
 			Str("reason", "cache_object_invalidate_failed").
 			Msg("cache object corruption invalidation failed")
@@ -172,7 +198,7 @@ func (e *Engine) invalidateCorruptObject(id objectIdentity, generation uint64) {
 }
 
 func (e *Engine) logObjectCorrupt() {
-	e.log.Debug().
+	e.log.Warn().
 		Str("event", "cache_object_corrupt").
 		Str("reason", "cache_object_corrupt").
 		Msg("cache object corrupt; bypassing")

@@ -6,7 +6,7 @@
 - 测试镜像（已确认）：`ghcr.io/aaro-n/cloudflared-cache:test`（仅测试标签；不覆盖 `:latest` 或 `:v<upstream>-cache.<n>` 正式标签）。
 - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:latest` 与 `:v<upstream>-cache.<n>`（本说明不涉及，不创建 Release）。
 - 完整测试矩阵与验收基线以 `docs/testing.md`、`docs/requirements.md`、`docs/feature-status.md` 为准；本说明只做部署与实机操作编排，不维护第二份测试规范。
-- 响应头与日志字段以当前实现实际输出为准；**不要预设未核实的响应头或日志文案**（例如 `X-Cache` 未实现，T10 `Abandoned`，不得作为判定依据）。
+- 当前实现（D58）：缓存启用时默认输出诊断响应头 `X-Cloudflared-Cache: HIT|MISS|BYPASS`，可用 `TUNNEL_CACHE_STATUS_HEADER=false` 仅关闭该头而不关闭缓存；旧 `X-Cache`/`x_cache_header`（T10）仍 `Abandoned`，不得作为判定依据。日志事件名与字段以当前实现实际输出为准（见 §7.6/§8）；默认 `info` 会过滤请求级 `DEBUG`，排查使用 `--loglevel debug`。
 
 ## 1. 配置分类：先区分“候选”与“待核实”
 
@@ -157,22 +157,24 @@ docker compose -p gts-test -f docker-compose.test.yml logs -f tunnel-test
 
 ### 7.1 基本运行与关闭缓存
 
-- 先用 `TUNNEL_CACHE_ENABLED=false` 启动，确认连接建立、请求透传行为与原有 cloudflared 一致。
+- 先用 `TUNNEL_CACHE_ENABLED=false` 启动，确认连接建立、请求透传行为与原有 cloudflared 一致（不添加缓存诊断头，不改变源站头）。
+- 启用缓存时确认启动日志含 `event=cache_store_ready`（无路径），关闭时含 `event=cache_close` 及结果摘要。
 - 确认版本/架构上报与测试候选一致（以实际输出为准）。
 
 ### 7.2 MISS / HIT
 
-- 首次请求同一 URL：应 MISS 并回源；确认缓存写入日志与缓存目录出现对象文件。
-- 再次请求：应 HIT 且不产生源站请求（用源站访问日志或计数器确认）；响应内容与源站一致。
+- 首次请求同一 URL：响应头应为 `X-Cloudflared-Cache: MISS` 并回源；确认缓存写入日志与缓存目录出现对象文件。请求需带单一、非空、可解析的 `Accept-Encoding`（例如 `identity`），且源站响应不得带 `Content-Encoding`（PD-02 方案 A）；不满足时旁路/不写入属于预期。
+- 再次请求：响应头应为 `X-Cloudflared-Cache: HIT` 且不产生源站请求（用源站访问日志或计数器确认）；响应内容与源站一致。
+- 关闭诊断头验证：设置 `TUNNEL_CACHE_STATUS_HEADER=false` 重启后，响应不再输出 `X-Cloudflared-Cache`（源站同名伪造头也应被清理），但同一资源仍 HIT 且源站不增加；旧 `TUNNEL_CACHE_X_CACHE_HEADER=false` 不影响新头。
 - 清理方式：用测试容器重启/删除缓存目录前先确认不影响生产；不要手改生产缓存目录。
 
 ### 7.3 缓存变体（`Accept-Encoding`）
 
-- 对同一 URL 发送不同 `Accept-Encoding`（如 `gzip`、`br`、缺省），确认变体身份区分、互不串用；以日志与响应编码为准。
+- 对同一 URL 发送不同 `Accept-Encoding`（如 `gzip`、`br`、缺省），确认变体身份区分、互不串用；以日志与响应编码为准（缺省/空/非法 AE 应为 `BYPASS`；响应含 `Content-Encoding` 不存储）。
 
 ### 7.4 再验证与失效
 
-- 等待或配置较短 TTL 使对象过期，观察条件再验证（304/200）与结果更新。
+- 等待或配置较短 TTL 使对象过期，观察条件再验证（304/200）与结果更新：内部 304 使用本地旧 Body 返回应为 `HIT`，源站 200 替换响应为 `MISS`。
 - 验证源站返回 404/410 与 5xx 时的行为符合 `docs/requirements.md` 与 T7 契约（以实际日志和响应为准）。
 - 源站内容变化后，确认旧对象被替换或失效，不再返回陈旧内容。
 
@@ -183,9 +185,10 @@ docker compose -p gts-test -f docker-compose.test.yml logs -f tunnel-test
 
 ### 7.6 异常与恢复
 
-- 缓存目录损坏（测试目录内制造非法/截断对象）：确认识别损坏、安全失效并回源。
-- 磁盘空间受限（在测试环境可控范围内制造 ENOSPC/EDQUOT 类条件，若不宜在 VPS 执行则记录未执行）：确认缓存停止新写入并记录警告，Tunnel 转发不受影响；空间恢复后按生产路径自动恢复写入。
+- 缓存目录损坏（测试目录内制造非法/截断对象）：确认识别损坏、安全失效并回源（日志 `event=cache_object_corrupt`，WARN）。
+- 磁盘空间受限（在测试环境可控范围内制造 ENOSPC/EDQUOT 类条件，若不宜在 VPS 执行则记录未执行）：确认缓存停止新写入并记录 `event=cache_storage_state` WARN（`state=read_only`，静态 `reason`），Tunnel 转发不受影响；空间恢复后按生产路径自动恢复写入（INFO `state=writable`）。
 - 删除失败/清理失败场景：确认后续生产路径会重试，不永久占用容量。
+- 日志排查（`--loglevel debug`）：未命中/旁路看 `event=cache_request` 的 `result` 与静态 `reason`；未写入看 `event=cache_response_not_stored`（如 `no_store`、`content_encoding_present`）或 `event=cache_write`（`committed`/`aborted`/`capacity_rejected`/`write_failed` 及静态 reason）；再验证看 `event=cache_revalidate`（`result`/`reason`）。默认 `info` 会过滤这些 DEBUG 事件，属于预期。
 - 配置错误：
   - **Cache 专属配置非法**（如 `TUNNEL_CACHE_RULES={"x":1}` 非数组、未知字段、来源冲突）：按 D55 应为禁用 Cache + Warn，**Tunnel 继续运行**；以实际日志为准，不要求退出。
   - **Cloudflared 自身配置错误**（主配置非法 YAML、顶层重复 `cache:` 等）：保持 cloudflared 原有 fail-fast 契约，进程非零退出、不进入启动流程；连同退出码与错误输出一起记录。
@@ -203,7 +206,7 @@ docker compose -p gts-test -f docker-compose.test.yml logs -f tunnel-test
 - 候选身份：Git revision、`build-manifest` 摘要、二进制 SHA256（如有）、镜像 digest、镜像身份记录/bundle（如已生成）。
 - 部署环境：VPS 上实际核实的网络名、容器名、compose 项目名、缓存目录路径、Docker 版本。
 - 命令与结果：命令原文、时间、退出码、关键响应/响应头、源站请求计数。
-- 日志：相关结构化日志片段；**禁止收集 Body、Cookie、Authorization、Signature、完整 query、token 或源站内部路径**。
+- 日志：相关结构化日志片段（含响应头实际值、关键事件名/静态 reason，如有 `cache_store_ready`/`cache_close`/`cache_storage_state`/`cache_revalidate`/`cache_write`）；**禁止收集 Body、Cookie、Authorization、Signature、完整 query、token 或源站内部路径**。
 - 失败处理：`restart: "no"` 下保留失败容器现场（`docker inspect`、`logs`），归类为代码缺陷 / 环境配置 / 证据不足，再决定是否修复或重试；不得把未执行项写成通过。
 
 ## 9. 清理与回滚

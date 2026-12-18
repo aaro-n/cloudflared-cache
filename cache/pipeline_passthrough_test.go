@@ -233,7 +233,11 @@ func TestEngineT3dPassthroughEquivalence(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req, origin, body := tc.setup(t)
-			eng := newTestEngine(t, t3dConfig())
+			cfg := t3dConfig()
+			// T3d passthrough equivalence covers the origin response fields; the
+			// diagnostic status header is covered separately.
+			cfg.StatusHeader = false
+			eng := newTestEngine(t, cfg)
 			want := captureResponse(origin.resp)
 
 			got, err := eng.RoundTrip(req, origin)

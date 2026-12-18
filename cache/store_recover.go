@@ -52,6 +52,20 @@ type store struct {
 	quotaBlocked bool
 	trashRetry   map[string]int64
 	bodyRetry    map[string]bodyDeletion
+
+	// stateLog optionally reports writable state transitions. It is set once by
+	// the Engine and must be a static logging callback that never re-enters the
+	// store.
+	stateLog func(writable bool, reason string)
+}
+
+func (s *store) setStateLog(fn func(bool, string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.stateLog = fn
+	s.mu.Unlock()
 }
 
 // storeLimits are the resolved capacity limits. Zero means unlimited/disabled.

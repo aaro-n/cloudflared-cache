@@ -41,6 +41,7 @@ var configFieldPrefixes = []struct {
 	{"TUNNEL_CACHE_ADMIN_ENABLED: ", "admin.enabled"},
 	{"TUNNEL_CACHE_METRICS: ", "metrics"},
 	{"TUNNEL_CACHE_X_CACHE_HEADER: ", "x_cache_header"},
+	{"TUNNEL_CACHE_STATUS_HEADER: ", "status_header"},
 	{"TUNNEL_CACHE_REDACT_HOST: ", "redact_host"},
 	{"TUNNEL_CACHE_ENABLED: ", "enabled"},
 	// Simple-mode rule variables.

@@ -1,10 +1,6 @@
 package cache
 
 import (
-	"context"
-	"errors"
-	"io"
-	"io/fs"
 	"net/http"
 	"sync"
 	"time"
@@ -159,13 +155,13 @@ func (e *Engine) roundTrip(req *http.Request, origin Origin) (*http.Response, er
 		}
 	}
 
-	if !cacheable || e.currentStore() == nil {
-		if decision.eligible {
-			e.logDecision(host, "miss", reasonMiss, keyHash)
-		} else {
-			e.logDecision(host, "bypass", decision.reason, keyHash)
-		}
-		return e.forwardMiss(req, origin, decision, variantReq, requestTime, nil)
+	if !cacheable {
+		e.logDecision(host, "bypass", lookupBypassReason(req, decision), keyHash)
+		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusBypass, nil)
+	}
+	if e.currentStore() == nil {
+		e.logDecision(host, "miss", reasonMiss, keyHash)
+		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, nil)
 	}
 
 	return e.flightMiss(req, origin, decision, variantReq, requestTime, id, host, keyHash)
@@ -179,7 +175,7 @@ func (e *Engine) flightMiss(req *http.Request, origin Origin, decision requestDe
 	switch kind {
 	case flightBypass:
 		e.logDecision(host, "miss", reasonMiss, keyHash)
-		return e.forwardMiss(req, origin, decision, variantReq, requestTime, nil)
+		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, nil)
 	case flightFollower:
 		defer e.flight.waiterDone(id, fl)
 		timer := time.NewTimer(flightWaitCap)
@@ -194,7 +190,7 @@ func (e *Engine) flightMiss(req *http.Request, origin Origin, decision requestDe
 			return resp, nil
 		}
 		e.logDecision(host, "miss", reasonMiss, keyHash)
-		return e.forwardMiss(req, origin, decision, variantReq, requestTime, nil)
+		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, nil)
 	default: // flightLeader
 		var leaderOnce sync.Once
 		leaderDone := func() { leaderOnce.Do(func() { e.flight.leaderDone(id) }) }
@@ -212,14 +208,17 @@ func (e *Engine) flightMiss(req *http.Request, origin Origin, decision requestDe
 			return resp, nil
 		}
 		e.logDecision(host, "miss", reasonMiss, keyHash)
-		return e.forwardMiss(req, origin, decision, variantReq, requestTime, leaderDone)
+		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, leaderDone)
 	}
 }
 
 // forwardMiss runs the origin round-trip and T5 write path. onTeeDone, when
 // non-nil, fires exactly once after any installed tee reaches a terminal state
 // or immediately when no tee is installed (releasing the leader slot).
-func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestDecision, variantReq *http.Request, requestTime time.Time, onTeeDone func()) (resp *http.Response, err error) {
+func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestDecision, variantReq *http.Request, requestTime time.Time, host, keyHash, status string, onTeeDone func()) (resp *http.Response, err error) {
+	defer func() {
+		e.setCacheStatusHeader(resp, status)
+	}()
 	var doneOnce sync.Once
 	fireDone := func() {
 		if onTeeDone != nil {
@@ -235,7 +234,11 @@ func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestD
 		}
 	}()
 	resp, err = origin.RoundTrip(req)
-	if err != nil || resp == nil || variantReq == nil {
+	if err != nil || resp == nil {
+		e.logDebugEvent("cache_origin_error", "origin_error", "origin_error", host, keyHash, "origin request failed")
+		return resp, err
+	}
+	if variantReq == nil {
 		return resp, err
 	}
 	responseTime := e.nowTime()
@@ -251,7 +254,7 @@ func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestD
 			freshnessConfigFor(decision, e.cfg.Defaults),
 		)
 	})
-	teeInstalled := e.maybeTee(req, decision, resp, pipeline, in, fireDone)
+	teeInstalled := e.maybeTee(req, decision, resp, pipeline, in, host, keyHash, fireDone)
 	if teeInstalled {
 		handedOff = true
 	}
@@ -264,6 +267,9 @@ func (e *Engine) attachStore(s *store) {
 	if e == nil {
 		return
 	}
+	if s != nil {
+		s.setStateLog(e.logStorageState)
+	}
 	e.setStore(s)
 }
 
@@ -271,13 +277,16 @@ func (e *Engine) attachStore(s *store) {
 // storable. Every failure degrades to passthrough; it must not change the
 // origin response. It reports whether a tee was installed so the leader slot is
 // released by onDone exactly once.
-func (e *Engine) maybeTee(req *http.Request, decision requestDecision, resp *http.Response, p responsePipeline, in freshnessInput, onDone func()) (installed bool) {
+func (e *Engine) maybeTee(req *http.Request, decision requestDecision, resp *http.Response, p responsePipeline, in freshnessInput, host, keyHash string, onDone func()) (installed bool) {
 	if e == nil || req == nil || resp == nil || resp.Body == nil {
 		return false
 	}
 	st := e.currentStore()
 	if st == nil {
 		return false
+	}
+	logNotStored := func(reason string) {
+		e.logDebugEvent("cache_response_not_stored", "not_stored", reason, host, keyHash, "origin response not stored")
 	}
 	var sw *streamWriter
 	defer func() {
@@ -291,36 +300,55 @@ func (e *Engine) maybeTee(req *http.Request, decision requestDecision, resp *htt
 		}
 	}()
 	if req.Method != http.MethodGet {
+		logNotStored("method_not_get")
 		return false
 	}
 	if p.internalError || !p.snapshot.ready() {
+		reason := notStoredPipelineReason(p)
+		if reason == "" {
+			reason = "snapshot_not_ready"
+		}
+		logNotStored(reason)
 		return false
 	}
 	// D53: HEAD and 204 are never written.
 	if p.snapshot.statusCode == http.StatusNoContent {
+		logNotStored("status_no_content")
 		return false
 	}
-	if !storageEligibilityFor(p.admission, p.freshness).Storable {
+	elig := storageEligibilityFor(p.admission, p.freshness)
+	if !elig.Storable {
+		reason := notStoredPipelineReason(p)
+		if reason == "" {
+			reason = string(elig.Reason)
+		}
+		logNotStored(reason)
 		return false
 	}
 	variant, ok := p.variant.usableKey()
 	if !ok {
+		logNotStored("variant_unusable")
 		return false
 	}
 	base, ok := decision.cacheKey()
 	if !ok {
+		logNotStored("cache_key_unavailable")
 		return false
 	}
 	id := newObjectIdentity(base.hash, variant.hash)
 	meta, err := metadataFromSnapshot(p.snapshot, id, 1, 1, zerosHash, e.nowTime())
 	if err != nil {
+		logNotStored("metadata_invalid")
 		return false
 	}
 	applyAbsoluteFreshness(&meta, p.freshness, decision, e.cfg.Defaults, in)
 	sw, err = st.beginStream(req.Context(), id, meta, e.cfg.MaxObjectSize, storeDurability(e.cfg.Durability))
 	if err != nil {
+		result, reason := classifyWriteError(err)
+		e.logDebugEvent("cache_write", result, reason, host, keyHash, "cache write rejected")
 		return false
 	}
+	sw.setObserver(e.writeObserver(host, keyHash))
 	resp.Body = &teeBody{
 		origin:         resp.Body,
 		stream:         sw,
@@ -381,334 +409,4 @@ func freshnessWindowFor(decision requestDecision, defaults Freshness) (grace, ke
 		keep = 0
 	}
 	return grace, keep
-}
-
-func selectRevalidateValidator(old storedMetadata) (useETag bool, validator string) {
-	if old.ETag != "" {
-		return true, old.ETag
-	}
-	if value := old.Header.Get("Etag"); value != "" {
-		return true, value
-	}
-	if old.LastModified != "" {
-		return false, old.LastModified
-	}
-	if value := old.Header.Get("Last-Modified"); value != "" {
-		return false, value
-	}
-	return false, ""
-}
-
-// revalidateObject performs one synchronous conditional origin request for an
-// expired or revalidation-required stored object. handled=false means the
-// normal T6 MISS path should proceed.
-func (e *Engine) revalidateObject(req *http.Request, origin Origin, decision requestDecision, id objectIdentity, host, keyHash string) (*http.Response, bool, error) {
-	st := e.currentStore()
-	if st == nil || req == nil || req.Method != http.MethodGet {
-		return nil, false, nil
-	}
-	entry, ok := st.peekEntry(id)
-	if !ok {
-		return nil, false, nil
-	}
-	now := e.nowTime()
-	if entry.serviceable(now) {
-		return nil, false, nil
-	}
-	if entry.Status != http.StatusOK && entry.Status != http.StatusNonAuthoritativeInfo {
-		return nil, false, nil
-	}
-	oldMeta, err := st.readMetadata(id)
-	if err != nil {
-		return nil, false, nil
-	}
-	if oldMeta.Identity != id || oldMeta.Generation != entry.Generation || oldMeta.BodyLength != entry.BodyLength {
-		return nil, false, nil
-	}
-	useETag, validator := selectRevalidateValidator(oldMeta)
-	if validator == "" {
-		return nil, false, nil
-	}
-	snap := snapshotIngressRequest(req)
-	if snap == nil {
-		return nil, false, nil
-	}
-	ctx := req.Context()
-	revalReq := snap.conditionalRequest(ctx, useETag, validator)
-	if revalReq == nil {
-		return nil, false, nil
-	}
-	requestTime := e.nowTime()
-	resp, err := origin.RoundTrip(revalReq)
-	if err != nil || resp == nil {
-		return resp, true, err
-	}
-	responseTime := e.nowTime()
-	now = e.nowTime()
-	in := freshnessInput{RequestTime: requestTime, ResponseTime: responseTime, Now: now}
-	switch {
-	case resp.StatusCode == http.StatusNotModified:
-		return e.handleRevalidate304(req, snap, origin, decision, id, oldMeta, resp, in, host, keyHash)
-	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-		e.retireOldObject(id, oldMeta.Generation)
-		return resp, true, nil
-	case resp.StatusCode >= http.StatusInternalServerError:
-		return resp, true, nil
-	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNonAuthoritativeInfo:
-		return e.handleRevalidate200(req, snap, decision, id, oldMeta, resp, in)
-	default:
-		return resp, true, nil
-	}
-}
-
-func (e *Engine) handleRevalidate304(req *http.Request, snap *requestSnapshot, origin Origin, decision requestDecision, id objectIdentity, oldMeta storedMetadata, resp *http.Response, in freshnessInput, host, keyHash string) (*http.Response, bool, error) {
-	if resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if err := req.Context().Err(); err != nil {
-		return nil, true, err
-	}
-	st := e.currentStore()
-	if st == nil {
-		return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-	}
-	result := mergeRevalidate304(
-		oldMeta,
-		resp,
-		req,
-		decision,
-		in,
-		responseAdmissionConfig{MaxObjectSize: e.cfg.MaxObjectSize},
-		e.cfg.Defaults,
-	)
-	if !result.OK {
-		e.retireOldObject(id, oldMeta.Generation)
-		return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-	}
-
-	respReader, entry, err := st.openObjectEntry(req.Context(), id)
-	if err != nil {
-		if respReader != nil {
-			_ = respReader.Close()
-		}
-		if oldObjectOpenIsCorrupt(err) {
-			return e.fallbackAfterCorruptOldObject(req, snap, origin, decision, id, oldMeta.Generation, host, keyHash)
-		}
-		return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-	}
-	if entry.Generation != oldMeta.Generation || entry.BodyLength != oldMeta.BodyLength {
-		if respReader != nil {
-			_ = respReader.Close()
-		}
-		if entry.Generation == oldMeta.Generation && entry.BodyLength != oldMeta.BodyLength {
-			return e.fallbackAfterCorruptOldObject(req, snap, origin, decision, id, oldMeta.Generation, host, keyHash)
-		}
-		return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-	}
-	sw, copyReader, err := st.beginRefreshStream(req.Context(), id, oldMeta, result.Merged, e.cfg.MaxObjectSize, storeDurability(e.cfg.Durability))
-	if err != nil {
-		_ = respReader.Close()
-		if ctxErr := req.Context().Err(); ctxErr != nil {
-			return nil, true, ctxErr
-		}
-		if errors.Is(err, errGenerationStale) {
-			return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-		}
-		e.retireOldObject(id, oldMeta.Generation)
-		return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-	}
-	if _, copyErr := io.Copy(sw, copyReader); copyErr != nil {
-		sw.abort()
-		_ = copyReader.Close()
-		_ = respReader.Close()
-		if ctxErr := req.Context().Err(); ctxErr != nil {
-			return nil, true, ctxErr
-		}
-		e.retireOldObject(id, oldMeta.Generation)
-		return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-	}
-	_ = copyReader.Close()
-	if finishErr := sw.finish(req.Context(), -1, true); finishErr != nil {
-		if ctxErr := req.Context().Err(); ctxErr != nil {
-			_ = respReader.Close()
-			return nil, true, ctxErr
-		}
-		if errors.Is(finishErr, errGenerationStale) {
-			_ = respReader.Close()
-			return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-		}
-		if sw.verified && e.oldGenerationStillCurrent(st, id, oldMeta.Generation) {
-			outcome, retireErr := e.retireVerifiedOldObject(st, id, oldMeta.Generation)
-			if outcome == retireOutcomeNoop && errors.Is(retireErr, errGenerationStale) {
-				_ = respReader.Close()
-				return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-			}
-			return e.revalidatedStoredResponse(req, respReader, result), true, nil
-		}
-		_ = respReader.Close()
-		outcome, retireErr := e.retireVerifiedOldObject(st, id, oldMeta.Generation)
-		if outcome == retireOutcomeNoop && errors.Is(retireErr, errGenerationStale) {
-			return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-		}
-		return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-	}
-	return e.revalidatedStoredResponse(req, respReader, result), true, nil
-}
-
-// oldObjectOpenIsCorrupt classifies an openObjectEntry error without treating
-// errObjectNotFound or a concurrent generation change as corruption.
-func oldObjectOpenIsCorrupt(err error) bool {
-	if err == nil || errors.Is(err, errObjectNotFound) || errors.Is(err, errGenerationStale) {
-		return false
-	}
-	var openErr *objectOpenError
-	if errors.As(err, &openErr) {
-		return openErr.Invalidate()
-	}
-	return errors.Is(err, fs.ErrNotExist)
-}
-
-// fallbackAfterCorruptOldObject retires a confirmed corrupt old generation and
-// then performs the single unconditional MISS. A generation that changed before
-// retirement is rechecked instead of being retired or served.
-func (e *Engine) fallbackAfterCorruptOldObject(req *http.Request, snap *requestSnapshot, origin Origin, decision requestDecision, id objectIdentity, expected uint64, host, keyHash string) (*http.Response, bool, error) {
-	st := e.currentStore()
-	if st == nil {
-		return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-	}
-	outcome, retireErr := e.retireVerifiedOldObject(st, id, expected)
-	if outcome == retireOutcomeNoop && errors.Is(retireErr, errGenerationStale) {
-		return e.staleOrUnavailable(req, snap, origin, decision, id, host, keyHash)
-	}
-	return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-}
-
-func (e *Engine) staleOrUnavailable(req *http.Request, snap *requestSnapshot, origin Origin, decision requestDecision, id objectIdentity, host, keyHash string) (*http.Response, bool, error) {
-	if err := req.Context().Err(); err != nil {
-		return nil, true, err
-	}
-	if resp, ok := e.serveHit(req, decision, id); ok {
-		e.logDecision(host, "hit", reasonHit, keyHash)
-		return resp, true, nil
-	}
-	return e.fallbackUnconditional(req, snap, origin, decision, host, keyHash)
-}
-
-func (e *Engine) fallbackUnconditional(req *http.Request, snap *requestSnapshot, origin Origin, decision requestDecision, host, keyHash string) (*http.Response, bool, error) {
-	if err := req.Context().Err(); err != nil {
-		return nil, true, err
-	}
-	fallbackReq := snap.unconditionalRequest(req.Context())
-	if fallbackReq == nil {
-		fallbackReq = req
-	}
-	requestTime := e.nowTime()
-	resp, err := e.forwardMiss(fallbackReq, origin, decision, fallbackReq, requestTime, nil)
-	return resp, true, err
-}
-
-func (e *Engine) oldGenerationStillCurrent(st *store, id objectIdentity, generation uint64) bool {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	entry, ok := st.index.lookup(id)
-	return ok && entry.Generation == generation
-}
-
-func (e *Engine) revalidatedStoredResponse(req *http.Request, reader *objectReader, result revalidate304Result) *http.Response {
-	return &http.Response{
-		Status:        hitStatus(result.StatusCode),
-		StatusCode:    result.StatusCode,
-		Proto:         req.Proto,
-		ProtoMajor:    req.ProtoMajor,
-		ProtoMinor:    req.ProtoMinor,
-		Header:        result.FinalHeader.Clone(),
-		ContentLength: result.BodyLength,
-		Body:          newBoundedBodyReader(reader, result.BodyLength, nil),
-		Request:       req,
-	}
-}
-
-// retireVerifiedOldObject retires the verified old generation after a refresh
-// commit failure. The caller keeps the response reader pinned, so retirement
-// cannot physically delete the body until the response finishes.
-func (e *Engine) retireVerifiedOldObject(st *store, id objectIdentity, generation uint64) (retireOutcome, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), cacheCorruptInvalidateTimeout)
-	defer cancel()
-	return st.retireObjectIfGeneration(ctx, id, generation)
-}
-
-func (e *Engine) retireOldObject(id objectIdentity, generation uint64) {
-	st := e.currentStore()
-	if st == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), cacheCorruptInvalidateTimeout)
-	defer cancel()
-	_, _ = st.retireObjectIfGeneration(ctx, id, generation)
-}
-
-func (e *Engine) handleRevalidate200(req *http.Request, snap *requestSnapshot, decision requestDecision, id objectIdentity, oldMeta storedMetadata, resp *http.Response, in freshnessInput) (*http.Response, bool, error) {
-	if err := req.Context().Err(); err != nil {
-		return nil, true, err
-	}
-	st := e.currentStore()
-	variantReq := snap.unconditionalRequest(req.Context())
-	if variantReq == nil {
-		variantReq = req
-	}
-	p := safeResponsePipeline(func() responsePipeline {
-		return e.evaluatePipeline(
-			variantReq,
-			decision,
-			resp,
-			in,
-			responseAdmissionConfig{MaxObjectSize: e.cfg.MaxObjectSize},
-			freshnessConfigFor(decision, e.cfg.Defaults),
-		)
-	})
-	// Cache-internal pipeline failures are Best-Effort: forward the origin
-	// response unchanged and keep any existing stored object.
-	if p.internalError {
-		return resp, true, nil
-	}
-	storable := st != nil && p.snapshot.ready() &&
-		p.snapshot.statusCode != http.StatusNoContent &&
-		storageEligibilityFor(p.admission, p.freshness).Storable
-	if !storable {
-		e.retireOldObject(id, oldMeta.Generation)
-		return resp, true, nil
-	}
-	variant, ok := p.variant.usableKey()
-	if !ok {
-		e.retireOldObject(id, oldMeta.Generation)
-		return resp, true, nil
-	}
-	base, ok := decision.cacheKey()
-	if !ok {
-		e.retireOldObject(id, oldMeta.Generation)
-		return resp, true, nil
-	}
-	newID := newObjectIdentity(base.hash, variant.hash)
-	meta, err := metadataFromSnapshot(p.snapshot, newID, 1, 1, zerosHash, e.nowTime())
-	if err != nil {
-		return resp, true, nil
-	}
-	applyAbsoluteFreshness(&meta, p.freshness, decision, e.cfg.Defaults, in)
-	sw, err := st.beginRevalidate200Stream(req.Context(), newID, oldMeta.Generation, meta, e.cfg.MaxObjectSize, storeDurability(e.cfg.Durability))
-	if err != nil {
-		return resp, true, nil
-	}
-	resp.Body = newRevalidateTeeBody(
-		resp.Body,
-		sw,
-		p.snapshot.bodyLength,
-		p.snapshot.trailerPending,
-		resp,
-		func(success bool) {
-			if !success {
-				e.retireOldObject(id, oldMeta.Generation)
-			}
-		},
-	)
-	return resp, true, nil
 }

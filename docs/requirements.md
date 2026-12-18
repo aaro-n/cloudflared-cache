@@ -166,6 +166,8 @@ ANY -- explicit purge ------> INVALID
 | OBS-002 | 提供规范列出的 Prometheus 指标；标签低基数；禁止 URL/用户 ID/token | 关闭缓存时不影响原服务；计数与测试请求相符 |
 | OBS-003 | JSON 日志包含 event、key hash、host（可脱敏）、result/reason、status、duration、bytes、generation、probe_attempt；不记录 Body/Cookie/Authorization/完整 query | 自动扫描日志测试通过 |
 
+> **2026-12-18 实现补充（D58）：** 0.1.0 提供已实现的诊断响应头 `X-Cloudflared-Cache: HIT|MISS|BYPASS`（`observability.status_header` / `TUNNEL_CACHE_STATUS_HEADER`，默认 `true`）与静态结构化生命周期/存储/请求级日志，详见 `config-reference.md` §4.4。旧 T10 `X-Cache`/Admin/完整 metrics 仍为 `Abandoned`，不得混同；本补充不恢复其他已放弃范围。
+
 ### 4.11 生命周期与兼容（LIFE）
 
 | 编号 | 要求 | 验收 |

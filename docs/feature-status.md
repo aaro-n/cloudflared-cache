@@ -11,6 +11,7 @@
 | --- | --- |
 | `Implemented` | 实现代码存在，且对应测试通过 |
 | `Implemented / Pending Review` | 实现和测试已有证据，但独立复审或最终验收尚未通过 |
+| `Implemented / VPS Validation Pending` | 实现、测试与独立复审/定点修复已完成，待 VPS 真实环境验证 |
 | `Accepted` | 已正式验收（有验收记录或明确验收结论） |
 | `Partially Implemented` | 只有部分实现，不能作为完整功能交付 |
 | `Abandoned` | 尚未实现的产品功能/扩展，决定不再纳入项目范围 |
@@ -60,6 +61,7 @@
 | F8 损坏缓存检测与安全失效 | `Accepted`（独立复审 2026-12-17；P3 留档） | `cache/f8_*_test.go`、`cache/f8_metadata_test.go` 与 `cache/hit.go`、`cache/store_reader.go`、`cache/store_lease.go` 等修复 | 测试覆盖大小不匹配、短读（含静态日志）、缺失 Body、损坏 metadata、同/跨 generation 区分、generation-safe 失效、并发损坏命中与回源；独立复审通过；P3：非 ENOENT open/metadata IO 错误分类与部分并发失效直接调用 helper 未直接测试 |
 | D55/F1 Cache Best-Effort 降级与未实现能力显式拒绝 | `Accepted`（最终独立复审 2026-12-17；P3 证据边界保留） | `cache/setup.go`、`cache/unsupported.go`、`cache/close_bounded.go`、`cache/log_redact.go`、`cache/config_field.go`、`cache/config_file.go`、`cache/env_apply.go`、`cache/sample_observe.go`、`cache/sample_lifecycle.go`、`cache/engine_store.go`；`d55_besteffort_test.go`、`setup_test.go`、`unsupported_test.go`、`unsupported_sources_test.go`、`close_bounded_test.go`、`d55_sampler_test.go` | D55 决策 Accepted；批次 B 让 `Engine.Close` 在 ctx 约束下等待 sampler 退出（无 deadline 时 5s 上限），停止后 tick 不再写快照，stop 保持幂等；测试证明 Close 返回时已退出及超时语义；Cloudflared 自身配置 fail-fast 已用组装二进制验证；最终独立复审未发现 P0/P1；Orchestrator 关闭集成测试仍受 B-4 约束保留为 P3 证据边界 |
 | CFG-006 / D56 配置来源接线（主配置 `cache:`、独立文件、env、CLI 文件选择、日志脱敏） | `Accepted`（独立复审 2026-12-17；保留证据边界） | `cache/config_field.go`、`cache/config_file.go`、`cache/env_apply.go`、`cache/setup.go`、`cache/yaml_node.go`、`cache/yaml.go`、`cache/env.go`、`patches/0002-config.patch`、`0005`、`0006`；`cfg6_*_test.go`、`cfg6_wiring_test.go`、`p31_log_path_test.go`、`p32_config_field_test.go` | 补 C6-MC-10 解码镜像、`SetupWithSources → Engine.Config/StoreReady` 优先级接线测试，并以组装二进制验证非法主 YAML 与重复 `cache:` fail-fast（退出码 1）；独立复审通过；证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 CFG6 B-4 约束未新增，保留为 P3 |
+| D58 诊断可观测性（`X-Cloudflared-Cache` 三态与静态结构化日志） | `Implemented / VPS Validation Pending` | `cache/observability.go`、`cache/engine.go`、`cache/hit.go`、`cache/revalidate.go`、`cache/engine_store.go`、`cache/store_stream.go`、`cache/store_capacity.go`、`cache/store_recover.go`、`cache/config.go`、`cache/env.go`、`cache/yaml.go`、`cache/layer.go`、`cache/config_field.go`；`observability_test.go`、`cfg6_env_test.go`、`pipeline_passthrough_test.go` | D58 于 2026-12-18 批准并实现：默认开启三态标头（`status_header` 可独立关闭、清理源站伪造同名头、不落盘）；补齐 store ready/close、存储只读/恢复、再验证、响应未存储与写入结果日志；不恢复 T10 `X-Cache`/旧 `x_cache_header`。独立复审结论 `PASS WITH FINDINGS`（无 P0/P1）；P2-1（304 刷新写入失败缺少具体分类）与 P2-2（源站读错误、304 本地复制错误误记为 `client_closed`）已修复，选定 P3（重复 Store 初始化 WARN、203 再验证日志、未使用日志辅助函数）已处理；定向回归与完整本地验证通过，修复后未再次独立复审；VPS 真实环境验证尚未完成 |
 | ACC-2A E-003 PD-02/PD-04 外部采样方案 | `Accepted`（仅方案） | `docs/review/e003-pd02-pd04-sampling-plan.md`（2026-12-16 接受为方案） | 仅方案 Accepted；采样执行不在 0.1.0 范围且非交付阻断（见 §4.1），不表示 E-003 证据已取得 |
 | ACC-2B-1 Build Identity Injection | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §3；`cache/sample_stats.go`（`buildVersion`/`buildRevision`）与 `cache/sample_stats_test.go`；workflows 的 `-ldflags -X` 注入 | 静态/单元测试已验收；真实 Actions/镜像执行未验证 |
 | ACC-2B-2 Build Input Manifest | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §4；`scripts/buildmanifest/main.go` + `main_test.go`；`scripts/assemble.sh`、`patches/series`；workflows | 本地测试通过；真实 CI/发布未验证 |
@@ -112,19 +114,20 @@
 
 ## 5. 0.1.0（M0 受控试点）当前范围与阻断
 
-**纳入范围**：已实现的配置/引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链 ACC-2A（方案）/ACC-2B-1/2/3（含 imageidentity、manifest/record/bundle 与 workflow 绑定）。以上均按第 3 节状态呈现，不将 `Implemented / Pending Review` 冒充 `Accepted`。
+**纳入范围**：已实现的配置/引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链 ACC-2A（方案）/ACC-2B-1/2/3（含 imageidentity、manifest/record/bundle 与 workflow 绑定）；D58 诊断可观测性增强（三态标头与关键日志）已实现并通过独立复审（`PASS WITH FINDINGS`，P2-1/P2-2 已修复），当前状态 `Implemented / VPS Validation Pending`，待 VPS 真实环境验证。以上均按第 3 节状态呈现，不将 `Implemented / VPS Validation Pending` 冒充 `Accepted`。
 
 **不纳入范围**：第 4 节全部 `Abandoned` 产品功能/扩展；E-002/E-003 采样执行不属于 0.1.0 范围且非交付阻断。第 4.2 节 `Pending` 项是待执行验证/发布证据，不是产品功能。
 
-**M0 / 0.1.0 准入状态：`Blocked`（未达成）**。当前 0.1.0 尚未达成项（功能验收已全部完成，无未验收项）：
+**M0 / 0.1.0 准入状态：`Blocked`（未达成）**。当前 0.1.0 尚未达成项（功能验收与 D58 独立复审/定点修复已完成，待真实环境验证）：
 
-1. T5b、T6、F8、CFG-006、T7、D55/F1 均已通过 2026-12-17 独立复审/最终独立复审（`Accepted`）；0.1.0 范围已无 `Implemented / Pending Review` 项。
+1. T5b、T6、F8、CFG-006、T7、D55/F1 均已通过 2026-12-17 独立复审/最终独立复审（`Accepted`）；D58 已独立复审（`PASS WITH FINDINGS`）并完成 P2-1/P2-2 修复与选定 P3 处理，当前 `Implemented / VPS Validation Pending`；0.1.0 范围已无 `Implemented / Pending Review` 项。
 2. T7 保留的过程偏差：阶段 7 TDD 红灯证据缺失（P3 留档，不改变 `Accepted` 结论）；生产维护已覆盖退休回收、普通 bodyRetry、trashRetry 与 ENOSPC/EDQUOT writable 恢复；PD-02/PD-04 外部采样不在 0.1.0 范围，不再是 0.1.0 交付阻断，但不得声称缺失证据已取得。
 3. CFG-006 已 Accepted 但保留证据边界：cache 层已有 C6-MC-10 解码镜像与 `SetupWithSources → Engine.Config/StoreReady` 接线测试，组装二进制已验证非法主 YAML/重复 `cache:` fail-fast；`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3。
 3a. D55/F1：`Engine.Close` 在 ctx 约束下等待 sampler 退出（无 deadline 时 5s 上限），停止后 tick 不再写快照；Orchestrator `CloseBounded`/`WaitForShutdown` 集成测试仍受 B-4 约束保留为 P3 证据限制。
 4. 发布交付验证（`Pending`，未执行）：GitHub Actions 实际运行验证、GHCR 镜像构建/推送/Digest 验证、Release 流程验证；未执行前不得宣称发布链已验证。
 5. T13 最小真实环境验证（`Pending`，未执行）：GoToSocial `/assets` smoke 与 `/fileserver` 默认零读写（`schedule.md` §2 M0 专用门禁）；完整 T13 E2E 属于后续范围，不因 0.1.0 恢复。不得冒充已完成。
 5a. T11 完整 v1 强化/性能基准属于完整 v1 阶段（`schedule.md` §2/§4），**不是 0.1.0 准入条件**；0.1.0 不恢复完整 T11 范围。
+5b. D58 VPS 真实环境验证（`Pending`，未执行）：验证 `X-Cloudflared-Cache` 三态标头、`TUNNEL_CACHE_STATUS_HEADER=false`、伪造头清理、关键结构化日志及存储降级/恢复行为；未执行前不得将 D58 标为 `Accepted`。
 6. 0.1.0 仍须遵守 `docs/review/m0-dec-1-decision-freeze.md` 的配置限制；任何显式启用已 Abandoned 能力的配置仍按 D55 `config_unsupported` 处理，不得静默生效。
 
 ## 6. 关联文档

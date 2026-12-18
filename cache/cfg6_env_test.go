@@ -13,7 +13,7 @@ import (
 // design §3.1, §3.1.1, §5.2). Requested combination, Engine three-state and
 // end-to-end D55 downgrade belong to T-CFG6-6.
 
-// envWhitelist is the exact 45-key non-ENABLED whitelist from design §3.1.1.
+// envWhitelist is the exact 46-key non-ENABLED whitelist from design §3.1.1.
 func envWhitelist() []string {
 	return []string{
 		// storage / sizes
@@ -36,7 +36,8 @@ func envWhitelist() []string {
 		// admin / observability
 		"TUNNEL_CACHE_ADMIN_ENABLED", "TUNNEL_CACHE_ADMIN_LISTEN",
 		"TUNNEL_CACHE_ADMIN_TOKEN_FILE", "TUNNEL_CACHE_METRICS",
-		"TUNNEL_CACHE_X_CACHE_HEADER", "TUNNEL_CACHE_REDACT_HOST",
+		"TUNNEL_CACHE_X_CACHE_HEADER", "TUNNEL_CACHE_STATUS_HEADER",
+		"TUNNEL_CACHE_REDACT_HOST",
 		// rules
 		"TUNNEL_CACHE_RULES", "TUNNEL_CACHE_RULES_FILE", "TUNNEL_CACHE_HOSTS",
 		"TUNNEL_CACHE_PATH_PREFIXES", "TUNNEL_CACHE_PATHS", "TUNNEL_CACHE_EXTENSIONS",
@@ -73,8 +74,8 @@ func TestC6STHasNonEnabledCacheEnvSetting(t *testing.T) {
 
 	t.Run("whitelist-every-key", func(t *testing.T) {
 		keys := envWhitelist()
-		if len(keys) != 45 {
-			t.Fatalf("whitelist fixture has %d keys, want 45", len(keys))
+		if len(keys) != 46 {
+			t.Fatalf("whitelist fixture has %d keys, want 46", len(keys))
 		}
 		for _, key := range keys {
 			if !hasNonEnabledCacheEnvSetting(envMap(map[string]string{key: "x"})) {
@@ -195,6 +196,7 @@ func TestFromEnvLayerFields(t *testing.T) {
 			"TUNNEL_CACHE_ADMIN_TOKEN_FILE":        "/tmp/token",
 			"TUNNEL_CACHE_METRICS":                 "false",
 			"TUNNEL_CACHE_X_CACHE_HEADER":          "false",
+			"TUNNEL_CACHE_STATUS_HEADER":           "false",
 			"TUNNEL_CACHE_REDACT_HOST":             "false",
 			"TUNNEL_CACHE_RULES":                   `[{"name":"a","path_prefix":"/a"}]`,
 		}
@@ -238,6 +240,7 @@ func TestFromEnvLayerFields(t *testing.T) {
 		want.Admin.TokenFile = opt("/tmp/token")
 		want.Observability.Metrics = opt(false)
 		want.Observability.XCacheHeader = opt(false)
+		want.Observability.StatusHeader = opt(false)
 		want.Observability.RedactHost = opt(false)
 
 		got := layer
@@ -349,6 +352,7 @@ func TestFromEnvLayerFieldErrors(t *testing.T) {
 			{"TUNNEL_CACHE_ADMIN_ENABLED", "bad"},
 			{"TUNNEL_CACHE_METRICS", "bad"},
 			{"TUNNEL_CACHE_X_CACHE_HEADER", "bad"},
+			{"TUNNEL_CACHE_STATUS_HEADER", "bad"},
 			{"TUNNEL_CACHE_REDACT_HOST", "bad"},
 		}
 		for _, tc := range cases {

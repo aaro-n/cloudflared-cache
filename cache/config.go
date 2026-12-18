@@ -137,7 +137,10 @@ type Config struct {
 	XCacheHeader bool
 	// XCacheHeaderSet records an explicit x_cache_header (D55/PD-07).
 	XCacheHeaderSet bool
-	RedactHost      bool
+	// StatusHeader controls the X-Cloudflared-Cache diagnostic response header.
+	// It is independent of the Abandoned x_cache_header field and defaults on.
+	StatusHeader bool
+	RedactHost   bool
 
 	Rules    []Rule
 	Source   string   // env | json | file | yaml
@@ -185,6 +188,7 @@ func DefaultConfig() Config {
 		},
 		Metrics:      true,
 		XCacheHeader: false,
+		StatusHeader: true,
 		RedactHost:   false,
 	}
 }

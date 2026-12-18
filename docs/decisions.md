@@ -60,6 +60,7 @@
 | D55 | Cache Best-Effort 失败策略：所有 Cache 专属配置/规则/Engine/Store 初始化错误只禁用 Cache 并 WARN，不阻止 Tunnel 启动；不保留 fail-fast 例外；解析器保持严格；Cloudflared 自身校验不变 | Accepted（2026-12-13） |
 | D56 | CFG-006 配置来源接线：两阶段（文件选择 / 字段合并）；CLI 仅为文件选择器，D43 的 CLI 字段层保留但当前为空；空内容按 D43 第 4 条视为 `{}`（修实现偏差，不改 D43）；保留来源级 CFG-004 互斥；D55 错误边界不变 | Accepted（2026-12-15） |
 | D57 | M0-DEC-1 配置与 T7 依赖决策冻结：MAX_STALE 方案 A；0.1.0 = M0 受控试点；PD-02 A（仅无 CE）；PD-04 Set-Cookie 不持久化；PD-05/PD-12/PD-14 确认既有保守行为；PD-17 fail-closed 不补 Date；PD-19 A（404/410 立即逻辑注销、无负缓存）；U-06/U-12 与 304 重新准入不变量 | Accepted（2026-12-15） |
+| D58 | 诊断可观测性：`X-Cloudflared-Cache` 三态（HIT/MISS/BYPASS）默认开启、`status_header`/`TUNNEL_CACHE_STATUS_HEADER` 独立控制；清理源站伪造同名头且不入 metadata；旧 `x_cache_header`/T10 保持 `Abandoned`；补齐静态结构化日志（DEBUG 请求/再验证/写入/未存储，INFO 生命周期/恢复，WARN 存储只读/损坏/关闭未完成）且无敏感字段 | Accepted（2026-12-18） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -725,6 +726,29 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 
 - 本轮仅冻结决策与文档，未修改生产代码、测试、补丁、`.build/`、脚本或 `requirements.md`。
 - T7 实现与测试另行授权；其他开放决策（PD-06B、PD-08、PD-09、PD-11、PD-13、PD-20）保持原状态。
+
+### D58 诊断可观测性（Accepted）
+
+状态：**Accepted（2026-12-18，维护者在 0.1.0 实机测试准备阶段批准）。** 仅增强诊断可见性，不扩大缓存功能范围，不恢复 T10 `X-Cache`/Admin/完整 metrics。
+
+**1. 诊断响应头**
+
+- 标头名 `X-Cloudflared-Cache`，仅定义三态：`HIT`（响应体由本地缓存对象提供，含内部 304 再验证后使用本地 Body）、`MISS`（请求符合缓存处理条件但未命中，响应由源站提供；不表示写入一定成功）、`BYPASS`（请求未执行正常缓存查找，如未匹配规则、身份/安全旁路、Range、缺少/非法 AE、HEAD/客户端条件请求）。
+- 缓存未启用或 Engine 未创建时不添加标头，保持原透传；源站伪造的同名头（不区分大小写、含多值）在缓存启用路径上必须清理；该头不进入 metadata allowlist、不落盘、不随 304 合并重放。
+- 配置为独立字段 `observability.status_header` / `TUNNEL_CACHE_STATUS_HEADER`，bool 默认 `true`，显式 `false` 仅关闭标头而不关闭缓存；不新增 `*Set` 显式拒绝逻辑，因为该能力已实现。
+- 旧 `x_cache_header` / `TUNNEL_CACHE_X_CACHE_HEADER` / `X-Cache` 属已 `Abandoned` 的 T10，保持原行为（显式 `true` 仍按 D55 禁用缓存），不得复用或复活。
+
+**2. 结构化日志**
+
+- 只使用静态枚举字段与现有脱敏 host / 诊断 `cache_key_hash`；禁止路径、完整 query、Cookie、Authorization、Signature、Body、token、错误原文与任何配置值。
+- `DEBUG`：请求决策（现有 `cache_request`）、`cache_revalidate`（304/200/203/4xx/5xx/origin_error 与静态 reason）、`cache_response_not_stored`（响应准入/新鲜度/快照/写入门禁原因）、`cache_write`（committed/aborted/capacity_rejected/write_failed 与静态 reason）、`cache_origin_error`。默认 cloudflared `info` 会过滤这些请求级日志，实机测试使用 `--loglevel debug` 或等价诊断级别。
+- `INFO`：`cache_store_ready`（对象数、恢复清理计数、writable，无路径）、`cache_storage_state` 恢复可写、`cache_close` 完成摘要；`WARN`：`cache_disabled`、`cache_object_corrupt`、存储进入只读（`disk_space`/`disk_quota`）、`cache_close` 未完成（timeout/canceled/error）。
+- 日志与标头互相独立：关闭标头仍保留日志；默认日志级别过滤 DEBUG 时 INFO/WARN 仍能说明启停、存储故障与降级。
+
+**3. 边界**
+
+- 不改变响应 Body、状态码、`Cache-Control`、既有 HIT/MISS/再验证语义或关闭流程；不新增后台 goroutine；不恢复已 `Abandoned` 的 T8/T9/T10/T14/T15 范围。
+- 本决策只记录已批准的诊断增强；发布/实机验证仍按既有门禁与授权执行。
 
 ## 3. 已确认的决策（2026-12-05）
 

@@ -46,6 +46,27 @@ type streamWriter struct {
 	finished bool
 	aborted  bool
 	failErr  error
+
+	observer func(result, reason string)
+	logged   bool
+}
+
+// setObserver installs a terminal-outcome hook used for static cache_write
+// diagnostics. It must be called before the writer is handed to a body reader.
+func (w *streamWriter) setObserver(fn func(result, reason string)) {
+	w.mu.Lock()
+	w.observer = fn
+	w.mu.Unlock()
+}
+
+func (w *streamWriter) notifyTerminalLocked(result, reason string) {
+	if w.logged {
+		return
+	}
+	w.logged = true
+	if w.observer != nil {
+		w.observer(result, reason)
+	}
 }
 
 // beginStream acquires the write lease, reserves capacity and creates the
@@ -273,7 +294,16 @@ func (w *streamWriter) finish(ctx context.Context, expectedLength int64, trailer
 			return err
 		}
 	}
-	return w.store.commitStream(ctx, w)
+	err := w.store.commitStream(ctx, w)
+	if err != nil {
+		if !w.logged {
+			result, reason := classifyWriteError(err)
+			w.notifyTerminalLocked(result, reason)
+		}
+		return err
+	}
+	w.notifyTerminalLocked("committed", "ok")
+	return nil
 }
 
 // abort discards an in-progress write. It is safe to call after finish.
@@ -287,12 +317,37 @@ func (w *streamWriter) abort() {
 	w.abortLocked(errStreamClosed)
 }
 
+// abortWithOutcome discards an in-progress write and records a static terminal
+// outcome instead of classifying the cause. Callers that know why the stream
+// stopped (client close, origin read error, refresh copy failure) use this so
+// logs do not misclassify every abort as client_closed. It is safe after finish.
+func (w *streamWriter) abortWithOutcome(result, reason string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.finished || w.aborted {
+		return
+	}
+	w.aborted = true
+	w.abortLockedWithOutcome(errStreamClosed, result, reason)
+}
+
 // abortLocked cleans up the temporary file, reservation and lease. Callers hold
 // w.mu.
 func (w *streamWriter) abortLocked(cause error) {
+	result, reason := classifyWriteError(cause)
+	w.abortLockedWithOutcome(cause, result, reason)
+}
+
+func (w *streamWriter) abortLockedWithOutcome(cause error, result, reason string) {
 	if !w.failed {
 		w.failed = true
 		w.failErr = cause
+	}
+	if !w.logged {
+		if result == "" || reason == "" {
+			result, reason = classifyWriteError(cause)
+		}
+		w.notifyTerminalLocked(result, reason)
 	}
 	// Resource errors (ENOSPC/EDQUOT) must flip the store unwritable just like
 	// the T4 commit path; non-resource errors are ignored by the classifier.

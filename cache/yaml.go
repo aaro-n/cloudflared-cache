@@ -149,6 +149,9 @@ func ParseYAMLConfig(data []byte) (Config, error) {
 		cfg.XCacheHeader = *yc.Observability.XCacheHeader
 		cfg.XCacheHeaderSet = true
 	}
+	if yc.Observability.StatusHeader != nil {
+		cfg.StatusHeader = *yc.Observability.StatusHeader
+	}
 	if yc.Observability.RedactHost != nil {
 		cfg.RedactHost = *yc.Observability.RedactHost
 	}
@@ -282,6 +285,7 @@ type yamlAdmin struct {
 type yamlObserve struct {
 	Metrics      *bool `yaml:"metrics"`
 	XCacheHeader *bool `yaml:"x_cache_header"`
+	StatusHeader *bool `yaml:"status_header"`
 	RedactHost   *bool `yaml:"redact_host"`
 }
 

@@ -96,7 +96,8 @@ var envPayloadSourceKeys = []string{
 	// admin / observability
 	"TUNNEL_CACHE_ADMIN_ENABLED", "TUNNEL_CACHE_ADMIN_LISTEN",
 	"TUNNEL_CACHE_ADMIN_TOKEN_FILE", "TUNNEL_CACHE_METRICS",
-	"TUNNEL_CACHE_X_CACHE_HEADER", "TUNNEL_CACHE_REDACT_HOST",
+	"TUNNEL_CACHE_X_CACHE_HEADER", "TUNNEL_CACHE_STATUS_HEADER",
+	"TUNNEL_CACHE_REDACT_HOST",
 	// rules
 	"TUNNEL_CACHE_RULES", "TUNNEL_CACHE_RULES_FILE", "TUNNEL_CACHE_HOSTS",
 	"TUNNEL_CACHE_PATH_PREFIXES", "TUNNEL_CACHE_PATHS", "TUNNEL_CACHE_EXTENSIONS",
@@ -283,6 +284,7 @@ func fromEnvLayerInternal(getenv func(string) string, suppressSimple bool) (Conf
 	}
 	setBool("TUNNEL_CACHE_METRICS", &layer.Observability.Metrics)
 	setBool("TUNNEL_CACHE_X_CACHE_HEADER", &layer.Observability.XCacheHeader)
+	setBool("TUNNEL_CACHE_STATUS_HEADER", &layer.Observability.StatusHeader)
 	setBool("TUNNEL_CACHE_REDACT_HOST", &layer.Observability.RedactHost)
 
 	switch {

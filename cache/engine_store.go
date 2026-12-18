@@ -23,9 +23,13 @@ func (e *Engine) Open(ctx context.Context) error {
 	}
 	st, err := openStore(ctx, e.cfg, e.now)
 	if err != nil {
+		// SetupWithSources reports the store_init_failed WARN once with the
+		// configuration sources; logging here as well would duplicate it.
 		return err
 	}
+	st.setStateLog(e.logStorageState)
 	e.setStore(st)
+	e.logStoreReady(st)
 	return nil
 }
 
@@ -46,7 +50,8 @@ func (e *Engine) Close(ctx context.Context) error {
 		e.setStore(nil)
 	}
 	var samplerErr error
-	if e.sampler != nil {
+	samplerUsed := e.sampler != nil
+	if samplerUsed {
 		e.sampler.stop()
 		samplerErr = e.sampler.wait(ctx)
 	}
@@ -54,7 +59,11 @@ func (e *Engine) Close(ctx context.Context) error {
 	if st != nil {
 		storeErr = st.shutdown(ctx)
 	}
-	return errors.Join(samplerErr, storeErr)
+	err := errors.Join(samplerErr, storeErr)
+	if st != nil || samplerUsed {
+		e.logCloseSummary(samplerUsed, samplerErr, st != nil, storeErr, err)
+	}
+	return err
 }
 
 // StoreReady reports whether an enabled engine currently has a recovered store.

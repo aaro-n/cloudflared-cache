@@ -39,6 +39,8 @@ const (
 	reasonUnsafePath                 decisionReason = "unsafe_path"
 	reasonURLUserInfo                decisionReason = "url_userinfo"
 	reasonNotImplemented             decisionReason = "cache_not_implemented"
+	reasonMethodNotCacheable         decisionReason = "method_not_cacheable"
+	reasonClientConditional          decisionReason = "client_conditional"
 
 	// T6 read-path outcomes.
 	reasonHit  decisionReason = "hit"

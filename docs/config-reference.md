@@ -2,7 +2,7 @@
 
 > 需求见 `requirements.md`；决策见 `decisions.md`；GTS 预设见 `gotosocial.md`。
 >
-> **范围收敛（2026-12-17）：** 本文中属于已 `Abandoned` 功能的配置字段（如 `stale.*`、`probe.*`、`admin.*`、`metrics`、`x_cache_header`、`memory_index_budget`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media`、`anonymous_only=false` 等）仅保留解析与显式拒绝行为：显式启用时按 D55/PD-07 禁用 Cache + Warn（`config_unsupported`），不得视为已支持能力或未来待实现承诺。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
+> **范围收敛（2026-12-17）：** 本文中属于已 `Abandoned` 功能的配置字段（如 `stale.*`、`probe.*`、`admin.*`、`metrics`、`x_cache_header`、`memory_index_budget`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media`、`anonymous_only=false` 等）仅保留解析与显式拒绝行为：显式启用时按 D55/PD-07 禁用 Cache + Warn（`config_unsupported`），不得视为已支持能力或未来待实现承诺。当前实际功能状态见 [`feature-status.md`](feature-status.md)。`observability.status_header` / `TUNNEL_CACHE_STATUS_HEADER` 是已实现的诊断响应头开关（默认 `true`），独立于已 `Abandoned` 的旧 `x_cache_header`；不得把旧字段当作该开关（见 §4.4）。
 
 ## 1. 来源与优先级
 
@@ -92,10 +92,11 @@ D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默
 | `TUNNEL_CACHE_ADMIN_LISTEN` | `127.0.0.1:8080` | 监听地址 |
 | `TUNNEL_CACHE_ADMIN_TOKEN_FILE` | 空 | token 文件 |
 | `TUNNEL_CACHE_METRICS` | `true` | 指标 |
-| `TUNNEL_CACHE_X_CACHE_HEADER` | `false` | 是否输出 X-Cache |
+| `TUNNEL_CACHE_X_CACHE_HEADER` | `false` | 旧 `X-Cache`（T10，已 `Abandoned`；不影响 `X-Cloudflared-Cache`） |
+| `TUNNEL_CACHE_STATUS_HEADER` | `true` | 是否输出 `X-Cloudflared-Cache: HIT|MISS|BYPASS`；`false` 仅关闭该诊断头，不关闭缓存 |
 | `TUNNEL_CACHE_REDACT_HOST` | `false` | 日志中脱敏 host |
 
-> `TUNNEL_CACHE_METRICS=true` 属于“显式请求尚未实现且已 `Abandoned` 的能力”：D55 下归为 `config_unsupported`，禁用 Cache 并 Warn。默认值 `true` 若未被显式设置，不触发降级（依赖显式设置标记）。
+> `TUNNEL_CACHE_METRICS=true` 与 `TUNNEL_CACHE_X_CACHE_HEADER=true` 属于“显式请求尚未实现且已 `Abandoned` 的能力”：D55 下归为 `config_unsupported`，禁用 Cache 并 Warn。默认值 `true`/`false` 若未被显式设置，不触发降级（依赖显式设置标记）。`TUNNEL_CACHE_STATUS_HEADER` 是已实现的独立诊断字段（D58），不触发 `config_unsupported`；旧的 `TUNNEL_CACHE_X_CACHE_HEADER=false` 不会关闭新标头。
 
 ### 2.5 简单静态目录模式
 
@@ -207,6 +208,7 @@ cache:
   observability:
     metrics: true
     x_cache_header: false
+    status_header: true
     redact_host: false
 ```
 
@@ -245,6 +247,22 @@ cache:
 - 尺寸：数字（支持小数，如 `1.5GiB`，结果截断为整数字节）+ 可选单位；二进制 `KiB`/`MiB`/`GiB`/`TiB`（1024 进制），十进制 `KB`/`MB`/`GB`/`TB`（1000 进制），无单位或 `B` 按字节。
 - 时长：Go duration 语法（`30s`、`5m`、`1h`、`24h`、`1.5h`），额外支持 `d`（天）和 `w`（周）后缀，如 `1d`、`2w`；负数非法。
 - 解析失败 → 返回字段级错误；集成层按 D55 禁用 Cache 并 Warn（指出字段名，不输出值）。
+
+### 4.4 诊断响应头与结构化日志（D58）
+
+- `observability.status_header` / `TUNNEL_CACHE_STATUS_HEADER`（bool，默认 `true`）控制响应头 `X-Cloudflared-Cache`：
+  - `HIT`：本次客户端响应体真正由本地缓存对象提供（含内部 304 再验证后使用本地 Body 返回）；
+  - `MISS`：请求符合缓存处理条件但未命中，响应由源站提供（不表示缓存写入一定成功）；
+  - `BYPASS`：请求未执行正常缓存查找（未匹配规则、Authorization/Cookie/Signature、Range、缺少/非法 `Accept-Encoding`、HEAD/客户端条件请求等）；
+  - 缓存未启用（`cache.enabled=false` 或 Engine 未创建）时不添加该标头，保持 cloudflared 原透传行为。
+- 每层字段优先级遵循 CFG-006/D56：默认值 < 主配置 `cache:` < 独立缓存 YAML < `TUNNEL_CACHE_*`；显式 `false` 只关闭该诊断头，不关闭缓存。
+- 缓存启用时，源站同名 `X-Cloudflared-Cache`（不区分大小写、含多值）会先被清理，防止伪造缓存状态；该头不进入 metadata allowlist、不落盘、不随 304 合并重放。关闭诊断头（`status_header=false`）时仍清理源站同名保留头，仅不输出缓存层值。
+- 旧 `x_cache_header` / `X-Cache`（T10）保持 `Abandoned`：显式 `true` 仍按 D55 `config_unsupported` 禁用缓存；不因新增 `status_header` 而恢复。
+- 结构化日志事件（字段为静态枚举，不含路径、完整 query、Cookie、Authorization、Signature、Body、token 或错误原文）：
+  - `DEBUG`：`cache_request`（hit/miss/bypass 与静态 reason、可选 host/`cache_key_hash`）、`cache_revalidate`（304/200/203/4xx/5xx/origin_error 及静态 reason）、`cache_response_not_stored`（准入/新鲜度/快照/写入门禁原因）、`cache_write`（committed/aborted/capacity_rejected/write_failed 与静态 reason）、`cache_origin_error`；默认 cloudflared `info` 级别会过滤这些请求级日志，实机排查需显式 `--loglevel debug`。
+  - `INFO`：`cache_store_ready`（对象数、恢复清理计数、writable）、`cache_storage_state` 恢复可写、`cache_close` 正常关闭摘要。
+  - `WARN`：`cache_disabled`、`cache_object_corrupt`、`cache_storage_state` 进入只读（`disk_space`/`disk_quota`）、`cache_close` 未完成（超时/取消/错误）。
+- `host` 受 `observability.redact_host` 控制；默认开启状态头不会改变响应 Body、状态码、`Cache-Control` 或原始 HTTP 语义。
 
 ## 5. 校验规则
 
@@ -345,10 +363,10 @@ environment:
   TUNNEL_CACHE_PATH_PREFIXES: "/assets/"
   TUNNEL_CACHE_TTL: "5m"
   TUNNEL_CACHE_MAX_SIZE: "2GiB"
-  TUNNEL_CACHE_X_CACHE_HEADER: "false"
+  TUNNEL_CACHE_STATUS_HEADER: "true"
 ```
 
-这等价于一条 `env-static` 规则，未配置的路径仍然 BYPASS。
+这等价于一条 `env-static` 规则，未配置的路径仍然 BYPASS。旧 `TUNNEL_CACHE_X_CACHE_HEADER=false` 不控制新的 `X-Cloudflared-Cache` 诊断头；需要关闭诊断头请显式设置 `TUNNEL_CACHE_STATUS_HEADER=false`。
 
 ### 7.1 GoToSocial 保守默认（只缓存 /assets，尊重 no-cache）
 
