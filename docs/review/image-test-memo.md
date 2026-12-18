@@ -2,7 +2,7 @@
 
 本说明用于在**独立测试环境**验证测试候选镜像，**不影响生产隧道或现有数据**。当前目标是实机验证缓存核心链路（MISS/HIT、变体、再验证/失效、并发、恢复、生命周期），不是发布 0.1.0，也不创建正式 Release。
 
-- 测试候选上游（已确认）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`（见 `upstream.lock`、D51）。
+- 测试候选上游（每次运行动态固定）：`test-image.yml` 每次运行以 `./scripts/detect-upstream.sh` 发现的最新 stable 为候选，并在该次运行内固定 tag、commit 与官方基础镜像 digest；不固定跟随某一版本。`upstream.lock` 当前记录维护基线 `2026.12.0` / `735442ba3f83806cb7e9c350d94b1b3904de1638`（仅作基线与 manifest 身份记录，不阻止测试镜像跟随最新 stable）；2026-12-18 本地检测 latest 为 `2026.12.2` / `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`（`changed=true`）。
 - 测试镜像（已确认）：`ghcr.io/aaro-n/cloudflared-cache:test`（仅测试标签；不覆盖 `:latest` 或 `:v<upstream>-cache.<n>` 正式标签）。
 - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:latest` 与 `:v<upstream>-cache.<n>`（本说明不涉及，不创建 Release）。
 - 完整测试矩阵与验收基线以 `docs/testing.md`、`docs/requirements.md`、`docs/feature-status.md` 为准；本说明只做部署与实机操作编排，不维护第二份测试规范。
@@ -42,32 +42,37 @@ ls -ld /var/cache/cloudflared /var/cache/cloudflared/v1 2>/dev/null || true
 
 ## 3. 本机构建与工具链要求（仅记录约束，不在步骤中自动执行）
 
-- 测试镜像必须来自干净、可追溯的 Git 候选提交；`.build/2026.12.0` 需由 `./scripts/assemble.sh 2026.12.0` 重新生成。
+- 先运行 `./scripts/detect-upstream.sh` 确定本次最新 stable 的 `tag`/`commit`，并在整次构建中固定这两个值；不要手工改成其他版本。
+- 测试镜像必须来自干净、可追溯的 Git 候选提交；用 `EXPECTED_UPSTREAM_COMMIT=<检测到的 commit> REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 ./scripts/assemble.sh <检测到的 tag>` 组装到 `.build/<tag>`，再执行 `verify.sh <tag>` 等校验。
+- `Dockerfile` 已移除 `CLOUDFLARED_IMAGE` 默认值，必须显式提供符合契约的 `repo@sha256:<64 位 hex>`。使用共享命令解析并校验官方基础镜像（仅接受 `linux/amd64`、官方仓库唯一 RepoDigest、digest 引用与 tag 拉取结果一致）：
+  `./scripts/image-identity.sh resolve-base-image --tag <检测到的 tag>`
+  将其输出的 `CLOUDFLARED_IMAGE=...` 作为 build-arg；manifest 的 `base_image`、Dockerfile build-arg 与镜像 labels 必须使用同一 digest。
 - `scripts/buildmanifest` 要求 `GOVERSION=go1.27.4` 且 `GOTOOLCHAIN=local`。因此必须**实际安装 Go 1.27.4 并通过 `PATH` 调用该版本**；不能用 `GOTOOLCHAIN=go1.27.4` 代替 `GOTOOLCHAIN=local`（两者语义不同）。
 - 本地普通测试可沿用仓库既有 `GOTOOLCHAIN=go1.27.4` 记录，但生成/校验 build manifest 与镜像身份时须满足上述 `GOTOOLCHAIN=local` 要求。
 - 构建身份、镜像身份记录、bundle 与发布脚本的输入输出契约见 `scripts/README.md`、`docs/acceptance/ACC-2B-acceptance.md`、`docs/acceptance/ACC-2B-3-acceptance.md`；不得另造第二套身份校验流程。
 - 推送与镜像身份记录需维护者单独授权；本说明不授权推送或创建 Release。
 
-### 3.1 触发 `test-image.yml` 前的上游身份保护（必须）
+### 3.1 触发 `test-image.yml` 前的上游身份确认（必须）
 
-`.github/workflows/test-image.yml` 会自动选择最新 stable upstream 并把镜像推送到 `:test`。**触发前必须先执行**：
+`.github/workflows/test-image.yml` 会跟随上游最新 stable，但每次运行内部只固定一次版本快照并串行推送 `:test`。触发前先执行：
 
 ```sh
 ./scripts/detect-upstream.sh
 ```
 
-只有当输出同时满足以下条件时，才允许触发该 workflow：
+记录实际输出的 `tag=`、`commit=` 与 `changed=`（`changed` 仅表示与 `upstream.lock` 基线不同，不阻止按最新 stable 构建）：
 
 ```text
-tag=2026.12.0
-commit=735442ba3f83806cb7e9c350d94b1b3904de1638
-changed=false
+tag=<最新 stable，例如 2026.12.2>
+commit=<该 tag 解析出的 commit>
+changed=<true 或 false; 仅信息>
 ```
 
-- 若 tag 或 commit 任一不符（包括 `changed=true` 或脚本失败），**禁止触发 `test-image.yml`**；否则错误候选会被推送到 `:test` 并覆盖测试标签。
-- 固定上游候选构建：`test-image.yml` 当前没有固定 upstream 输入。遇到上游漂移时，不得用该 workflow 生成测试候选；应在干净候选提交上用固定上游本地流程构建：`./scripts/assemble.sh 2026.12.0`（按 `upstream.lock` 校验 commit）→ `./scripts/verify.sh 2026.12.0` → `buildmanifest write/finalize/verify` → 按 `Dockerfile` ARG 构建本地镜像（`UPSTREAM_TAG=2026.12.0`、`UPSTREAM_SHA=735442ba3f83806cb7e9c350d94b1b3904de1638` 等与 manifest 一致）→ `scripts/image-identity.sh` 生成并校验镜像身份记录。
-- 避免覆盖 `:test`：在未获维护者单独授权前，不推送固定构建或任何测试镜像；授权推送时须在推送后核对镜像身份记录中的 upstream tag/commit 与 digest，且不得让自动 workflow 用错误上游覆盖 `:test`。
-- 无论 `:test` 由哪条路径产生，部署前都必须再次核对镜像身份记录/digest 中的 upstream tag/commit 为 `2026.12.0` / `735442ba3f83806cb7e9c350d94b1b3904de1638`；不一致不得作为测试候选部署。
+- **版本固定**：workflow 在一次运行中只解析一次 `tag`/`commit`，以 `EXPECTED_UPSTREAM_COMMIT` + `REQUIRE_EXPECTED_UPSTREAM_COMMIT=1` 传给 assemble，并在组装后核对实际 HEAD 与检测 commit 一致；不得中途改换上游版本。
+- **基础镜像固定**：workflow 调用 `scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"`，要求官方 `cloudflare/cloudflared` 镜像为 `linux/amd64`、存在唯一 `cloudflare/cloudflared@sha256:<64 hex>` RepoDigest，且该 digest 引用与拉取的 tag 镜像一致；缺失/格式错误/平台不符/摘要不一致均使构建失败。
+- **失败不覆盖 `:test`**：补丁无法应用、测试失败、基础镜像身份不匹配、manifest/镜像校验失败都在 publish 前失败，不会覆盖上一次成功的 `:test`。
+- **并发与旧版本保护**：publish job 使用 `ghcr-test-push` 并发组串行执行；推送前再次运行 `detect-upstream.sh` 核对最新 stable 的 tag/commit 是否仍等于本次构建值，并核对 `origin/main` 是否仍等于项目 commit；任一不符即跳过推送，因此旧版本/旧 commit 不会在新版本之后覆盖 `:test`。
+- **部署前再次核对**：无论 `:test` 由哪条路径产生，部署前都必须从镜像身份记录/digest 中核对 upstream tag/commit 与本次预期候选一致；不要假定固定为 `2026.12.0`。
 
 ## 4. 拉取测试镜像并固定身份
 

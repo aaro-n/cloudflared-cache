@@ -538,6 +538,7 @@ func TestArgumentAndEnvironmentValidation(t *testing.T) {
 		{"abs-build-dir", "invalid -build-dir", []string{"-build-dir", "/tmp/x"}},
 		{"parent-build-dir", "invalid -build-dir", []string{"-build-dir", "../x"}},
 		{"base-no-digest", "base image reference", []string{"-base-image", "cloudflare/cloudflared"}},
+		{"base-tagged-digest", "base image reference", []string{"-base-image", "cloudflare/cloudflared:2026.12.0@sha256:" + strings.Repeat("a", 64)}},
 		{"base-upper-hex", "base image reference", []string{"-base-image", "cloudflare/cloudflared@sha256:" + strings.Repeat("A", 64)}},
 		{"base-short-hex", "base image reference", []string{"-base-image", "cloudflare/cloudflared@sha256:" + strings.Repeat("a", 63)}},
 		{"base-platform-mismatch", "does not match build platform", []string{"-base-platform", "linux/arm64"}},

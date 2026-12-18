@@ -2,7 +2,7 @@
 
 > 目标：仓库只保存本项目代码（cache/、patches/、scripts/、docs/），不保存上游源码；上游代码在 CI/发布时按 tag 拉取并组装。
 >
-> **当前状态（2026-12-17 范围收敛）：** 当前基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。本地检测/组装/边界脚本已存在。两个镜像构建工作流已存在（test-image.yml、release-image.yml）并随 ACC-2B-2/3 做静态/模拟验证；自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述保留为历史草案。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)。
+> **当前状态（2026-12-18 构建流程修订）：** 当前维护基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。测试镜像 workflow 跟随上游**最新 stable**，但每次运行先通过 `detect-upstream.sh` 固定本次 tag/commit，并在运行内校验组装 commit 与官方基础镜像 `linux/amd64` RepoDigest；`upstream.lock` 仅作维护基线与 manifest 身份记录（`changed` 不阻止构建）。`Dockerfile` 无 `CLOUDFLARED_IMAGE` 默认值，须显式提供 `repo@sha256:<64 hex>`（由共享 `scripts/image-identity.sh resolve-base-image` 与 buildmanifest 校验）。本地检测/组装/边界脚本已存在；两个镜像构建工作流已存在并随 ACC-2B-2/3 做静态/模拟验证；自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述保留为历史草案。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)。
 > 相关需求：UPSTREAM-001～012；相关决策：D40、D41。
 
 ## 1. 架构前提
@@ -126,7 +126,9 @@ cache_version: 0.1.0
 patched_at: 2026-12-09T00:00:00Z
 ```
 
-注意：tag 理论上可移动，**必须同时固定 commit SHA**；组装时校验 `rev-parse HEAD` 与 lock 一致。
+注意：tag 理论上可移动，**必须同时固定 commit SHA**；组装时校验 `rev-parse HEAD` 与所选 commit 一致。
+
+测试镜像构建（`.github/workflows/test-image.yml`）：每次运行先由 `detect-upstream.sh` 解析最新 stable 的 tag/commit，将该快照导出为 `UPSTREAM_TAG` / `UPSTREAM_COMMIT`，并以 `EXPECTED_UPSTREAM_COMMIT` + `REQUIRE_EXPECTED_UPSTREAM_COMMIT=1` 传给 `assemble.sh`；随后通过 `scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"` 解析官方基础镜像 RepoDigest（要求 `linux/amd64` 且 digest 引用与 tag 一致），生成 manifest、构建与发布校验。`upstream.lock` 与 `changed` 仅作维护基线/提示，不阻止测试镜像跟随最新 stable；若补丁应用、测试或基础镜像身份任一失败，工作流在 push 前失败，不覆盖上一次成功的 `:test`。发布 job 串行执行并在推送前重新核对最新 stable 与 `origin/main`，不匹配则跳过推送。
 
 2026-12-12 核实：`2026.12.0` 是 annotated tag，tag 对象为 `cf9568565b199c1b9ad1d37422778837fed28886`，其解引用 commit 为 `735442ba3f83806cb7e9c350d94b1b3904de1638`；`upstream.lock` 记录的是解引用后的 commit。
 
@@ -262,7 +264,7 @@ AI 不可以：删除失败测试、降低安全规则、自动合并未通过�
 ### 8.1 产物
 
 - GitHub Releases：多架构二进制、`SHA256SUMS`、SBOM。
-- 容器镜像（可选）：`FROM cloudflare/cloudflared:<tag>@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时（CA、非 root、ENTRYPOINT）；多架构 buildx；签名（cosign）；不把 token、缓存内容写入镜像层。
+- 容器镜像（可选）：`FROM cloudflare/cloudflared@sha256:<digest>` + `COPY` 自编译二进制，复用官方运行时（CA、非 root、ENTRYPOINT）；多架构 buildx；签名（cosign）；不把 token、缓存内容写入镜像层。
 
 ### 8.2 回滚
 

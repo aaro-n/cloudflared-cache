@@ -11,8 +11,9 @@
 | `decisioncheck/` | 决策登记册只读校验（见 `docs/review/README.md`） |
 | `check-decisions.sh` | 运行 `decisioncheck` 的薄包装脚本 |
 | `check-file-size.sh` | 薄包装（可选） |
-| `detect-upstream.sh` | 读取上游最新 tag + commit，与 `upstream.lock` 比较 |
-| `assemble.sh` | 拉取上游 tag/commit 到 `.build/<tag>/`，复制 `cache/`，应用 `patches/*.patch` |
+| `detect-upstream.sh` | 读取上游最新 stable tag + commit；与 `upstream.lock` 比较仅作基线提示（`changed` 不阻止 test-image 按最新 stable 构建） |
+| `assemble.sh` | 按传入 tag（缺省取 `upstream.lock`）拉取上游 commit 到 `.build/<tag>/`，复制 `cache/`，按 `patches/series` 应用补丁；设置 `EXPECTED_UPSTREAM_COMMIT` + `REQUIRE_EXPECTED_UPSTREAM_COMMIT=1` 时强制校验 commit |
+| `image-identity.sh` | 镜像身份编排：`resolve-base-image`（拉取/校验官方基础镜像平台、RepoDigest、tag/digest 一致性）、`verify-local`、`publish`、`verify-bundle`、`publish-release`、`parse-release-tag` |
 | `check-patch-boundary.sh` | 在组装目录校验 diff 只落在白名单路径 |
 | `open-sync-pr.sh` | 组装与测试通过后更新 `upstream.lock` 并创建 PR（不自动合并） |
 | `publish-release.sh` | 交叉编译、生成 `SHA256SUMS`、发布 GitHub Releases |
@@ -20,7 +21,7 @@
 ## 与上游的关系
 
 - 本仓库**不保存上游代码**；`cache/`、`scripts/`、`.github/` 是自有代码，受门禁约束。
-- 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按 `upstream.lock` 拉取。
+- 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按显式 tag（缺省 `upstream.lock`）拉取；测试镜像 workflow 每次先检测上游最新 stable，并在该次运行内固定 tag/commit/基础镜像 digest。`upstream.lock` 是维护基线与 manifest 身份记录来源，不是禁止跟随最新 stable 的版本锁。
 - 接入方式为 `patches/` + 组装，不使用仓库内 Fork、不使用 `-overlay` 全文件副本。
 - `.build/`、本地调试用的上游检出目录和只读参考源码 `references/` 被门禁排除。
 

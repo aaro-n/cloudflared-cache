@@ -25,7 +25,7 @@ ii() {
 die() { echo "error: $*" >&2; exit 1; }
 log() { echo "$*" >&2; }
 usage() {
-	echo "usage: image-identity.sh <verify-local|publish|verify-bundle|publish-release|parse-release-tag> [options]" >&2
+	echo "usage: image-identity.sh <verify-local|publish|verify-bundle|publish-release|parse-release-tag|resolve-base-image> [options]" >&2
 	exit 2
 }
 new_tmp() {
@@ -393,6 +393,57 @@ cmd_publish_release() {
 	log "published release $release_tag assets verified"
 }
 
+cmd_resolve_base_image() {
+	tag=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--tag) [ $# -ge 2 ] || die "missing value for --tag"; tag="$2"; shift 2 ;;
+			*) die "unknown resolve-base-image argument: $1" ;;
+		esac
+	done
+	[ -n "$tag" ] || die "resolve-base-image requires --tag"
+	case "$tag" in
+		*[!0-9.]* | .* | *. | *..*) die "invalid upstream tag for base image resolution: $tag" ;;
+	esac
+	image="cloudflare/cloudflared:${tag}"
+	"$DOCKER" pull --platform linux/amd64 "$image" >&2 || die "failed to pull official base image: $image"
+	platform="$("$DOCKER" image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)"
+	[ "$platform" = "linux/amd64" ] ||
+		die "official base image $image platform must be linux/amd64, got '${platform:-unknown}'"
+	tags="$("$DOCKER" image inspect --format '{{range .RepoTags}}{{println .}}{{end}}' "$image" 2>/dev/null || true)"
+	if ! printf '%s\n' "$tags" | grep -qxF "$image"; then
+		die "pulled base image does not expose expected tag: $image"
+	fi
+	digests="$("$DOCKER" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" 2>/dev/null || true)"
+	digest=""
+	count=0
+	for d in $digests; do
+		case "$d" in
+			cloudflare/cloudflared@sha256:*) ;;
+			*) continue ;;
+		esac
+		hex="${d#cloudflare/cloudflared@sha256:}"
+		case "$hex" in
+			'' | *[!0-9a-f]*) die "invalid official base image RepoDigest: $d" ;;
+		esac
+		[ "${#hex}" -eq 64 ] || die "invalid official base image RepoDigest: $d"
+		count=$((count + 1))
+		if [ -n "$digest" ] && [ "$digest" != "$d" ]; then
+			die "multiple different official base image RepoDigests found for $image"
+		fi
+		digest="$d"
+	done
+	[ "$count" -eq 1 ] || die "expected exactly one official base image RepoDigest for $image, got $count"
+	ref_platform="$("$DOCKER" image inspect --format '{{.Os}}/{{.Architecture}}' "$digest" 2>/dev/null || true)"
+	[ "$ref_platform" = "linux/amd64" ] ||
+		die "resolved base image $digest platform must be linux/amd64, got '${ref_platform:-unknown}'"
+	tag_id="$("$DOCKER" image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
+	ref_id="$("$DOCKER" image inspect --format '{{.Id}}' "$digest" 2>/dev/null || true)"
+	[ -n "$tag_id" ] && [ "$tag_id" = "$ref_id" ] ||
+		die "base image digest $digest does not resolve to the pulled tag image $image"
+	printf 'CLOUDFLARED_IMAGE=%s\n' "$digest"
+}
+
 [ $# -ge 1 ] || usage
 cmd="$1"
 shift
@@ -402,5 +453,6 @@ case "$cmd" in
 	verify-bundle) cmd_verify_bundle "$@" ;;
 	publish-release) cmd_publish_release "$@" ;;
 	parse-release-tag) cmd_parse_release_tag "$@" ;;
+	resolve-base-image) cmd_resolve_base_image "$@" ;;
 	*) usage ;;
 esac

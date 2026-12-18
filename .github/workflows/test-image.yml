@@ -1,13 +1,18 @@
 name: test-image
 
-# Test image: auto-tracks the latest published Cloudflare *stable* release.
-# Builds, fully verifies (verify.sh), then pushes :test only when allowed.
+# Test image: follows the latest published Cloudflare *stable* release, but each
+# run snapshots one exact immutable version (tag + commit + base image digest)
+# before assembling/building. A failed or stale build can never overwrite a
+# newer successful `:test` image:
+#   - verify job runs assemble/verify/manifest checks before publish is eligible;
+#   - publish jobs are serialized by the ghcr-test-push concurrency group and
+#     re-check both the latest upstream and origin/main tip before pushing
+#     (a mismatch skips the push instead of overwriting `:test`).
 #
 # Identity is fixed once per run: upstream tag + commit are resolved a single
-# time and passed to assemble via EXPECTED_UPSTREAM_COMMIT (REQUIRE=1). Before
-# pushing, both the upstream release and the project branch tip (origin/main)
-# are re-checked; if either moved during the build, the push is skipped and the
-# next run picks up the newer state.
+# time via detect-upstream.sh and passed to assemble via
+# EXPECTED_UPSTREAM_COMMIT (REQUIRE=1). The resolved official base image is
+# validated for platform and RepoDigest before manifest/image build.
 #
 # Scope: linux/amd64 only, matching the release image.
 
@@ -61,7 +66,9 @@ jobs:
           go-version: "1.27.4"
 
       - name: Test CI helper scripts
-        run: sh ./scripts/test-ci-scripts.sh
+        run: |
+          sh ./scripts/test-ci-scripts.sh
+          sh ./scripts/test-ci-build-flow.sh
 
       - name: Enable unprivileged ICMP ping sockets (ingress ICMP tests)
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
@@ -84,16 +91,15 @@ jobs:
       - name: Resolve official base image by digest
         run: |
           set -eu
-          docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
-          BASE="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
-          case "$BASE" in
-            *@sha256:*) ;;
+          OUT="$(./scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG")"
+          case "$OUT" in
+            CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:*) ;;
             *)
-              echo "failed to resolve immutable official image digest for $UPSTREAM_TAG: '$BASE'" >&2
+              echo "unexpected base image resolver output: $OUT" >&2
               exit 1
               ;;
           esac
-          echo "CLOUDFLARED_IMAGE=$BASE" >> "$GITHUB_ENV"
+          echo "$OUT" >> "$GITHUB_ENV"
 
       - name: Compute build metadata and flags
         run: |
@@ -335,17 +341,17 @@ jobs:
         id: drift
         run: |
           set -eu
-          OUT="$(./scripts/detect-upstream.sh)"
+          OUT="$(GITHUB_OUTPUT= ./scripts/detect-upstream.sh)"
           NOW_TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
           NOW_COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
-          echo "built tag=$UPSTREAM_TAG commit=$UPSTREAM_COMMIT"
+          echo "built tag=$UPSTREAM_TAG commit=$UPSTREAM_SHA"
           echo "detected tag=$NOW_TAG commit=$NOW_COMMIT"
-          if [ "$NOW_TAG" = "$UPSTREAM_TAG" ] && [ "$NOW_COMMIT" = "$UPSTREAM_COMMIT" ]; then
+          if [ "$NOW_TAG" = "$UPSTREAM_TAG" ] && [ "$NOW_COMMIT" = "$UPSTREAM_SHA" ]; then
             echo "should_push=true" >> "$GITHUB_OUTPUT"
             echo "upstream unchanged; push allowed"
           else
             echo "should_push=false" >> "$GITHUB_OUTPUT"
-            echo "skip push: upstream moved during build (built $UPSTREAM_TAG/$UPSTREAM_COMMIT, latest $NOW_TAG/$NOW_COMMIT)"
+            echo "skip push: upstream moved during build (built $UPSTREAM_TAG/$UPSTREAM_SHA, latest $NOW_TAG/$NOW_COMMIT)"
           fi
 
       - name: Re-check project branch tip before push
@@ -421,7 +427,7 @@ jobs:
             echo "### test image published"
             echo ""
             echo "- upstream tag: \`$UPSTREAM_TAG\`"
-            echo "- upstream commit: \`$UPSTREAM_COMMIT\`"
+            echo "- upstream commit: \`$UPSTREAM_SHA\`"
             echo "- project commit: \`$PROJECT_SHA\`"
             echo "- digest: \`${{ steps.publish.outputs.image_digest }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

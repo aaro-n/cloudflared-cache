@@ -2,6 +2,22 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-18：测试镜像构建流程修订验证（最新 stable 快照 + 基础镜像解析）
+
+- 修订范围：`.github/workflows/test-image.yml`、`Dockerfile`、`scripts/image-identity.sh`、`scripts/buildmanifest/main.go`、`scripts/test-ci-scripts.sh`、`scripts/README.md`、`docs/review/image-test-memo.md`、`docs/upstream-maintenance.md`；`release-image.yml` 与 `upstream.lock` 未修改；未 push、未访问 GHCR、未创建 Release。
+- 目标：测试镜像继续跟随上游最新 stable，但每次运行固定 tag/commit；解析并校验官方基础镜像 `linux/amd64` RepoDigest；`Dockerfile` 强制显式 `CLOUDFLARED_IMAGE`。
+- 执行的检查与结果：
+  - `sh ./scripts/test-ci-scripts.sh`：**PASS（退出码 0）**；现有 CI helper 测试全部通过。
+  - `sh ./scripts/test-ci-build-flow.sh`：**PASS（退出码 0）**；新增覆盖：test-image workflow 上游快照/预期 commit 门禁/基础镜像解析/发布门禁与串行；`resolve-base-image` 接受 linux/amd64 官方 `repo@sha256`，拒绝非 linux/amd64、`repo:tag@digest`、缺失 RepoDigest、tag 不匹配、多个不同官方 digest、digest 引用与 tag 镜像不一致；`detect-upstream.sh` 对较新 tag 报 `changed=true`；推送前 drift 检查（moved 跳过、匹配允许）；Dockerfile 无默认 `CLOUDFLARED_IMAGE` 契约。
+  - `go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/main_test.go`（Go 1.27.4 + `GOTOOLCHAIN=local`）：**PASS**；新增 `repo:tag@sha256:` 基础镜像引用拒绝用例。
+  - `go test -count=1 scripts/imageidentity/main.go scripts/imageidentity/main_test.go`：**PASS**。
+  - `./scripts/image-identity.sh resolve-base-image --tag 2026.12.0`：输出 `CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254`（实际拉取/检查本地官方镜像，linux/amd64）。
+  - `go run ./scripts/buildmanifest/main.go write ... -base-image cloudflare/cloudflared:2026.12.0@sha256:...`：拒绝并输出 `base image reference must be <name>@sha256:<64 lowercase hex>`。
+  - `docker buildx build`（更新后的 `Dockerfile`，不传 `CLOUDFLARED_IMAGE`）：在 `FROM ${CLOUDFLARED_IMAGE}` 明确失败（`base name (${CLOUDFLARED_IMAGE}) should not be blank`）。
+  - `docker buildx build --platform linux/amd64 --load`（显式传入现有已提交候选 `2cddc88` 的 manifest/base-image/binary build args）：成功；随后 `./scripts/image-identity.sh verify-local --image ghcr.io/aaro-n/cloudflared-cache:test-candidate-2cddc88 --manifest dist/build-manifest.json --manifest-sha256 e0c72ece10125f23991af230f251c74bfd7a4355bea35a30acee4df4cc6ceb6c --source https://github.com/aaro-n/cloudflared-cache`：通过（输出 config digest `sha256:9fd55c50065f7a515baa9bd74af1392d2eac762312662ad7c17f645723b5afe7`）。
+  - `sh ./scripts/check-decisions.sh`：PASS（退出码 0）；`./scripts/check-patch-boundary.sh 2026.12.0`：OK；`git diff --check`：通过；`node` + `js-yaml` 解析 `test-image.yml`：`jobs=verify,publish`。
+- 说明：本轮本地 Docker 构建验证复用已提交候选的 `dist/build-manifest.json` 与二进制（仅验证新 Dockerfile 强制参数与镜像身份校验路径）；当前工作区有未提交的构建流程修订，未重新生成新的提交候选 manifest，也未推送任何标签。
+
 ## 2026-12-17：T7 / D55-F1 批次 A/B 最终独立只读复审结论
 
 - 复审范围：批次 A（Store 生产维护闭环：普通 `bodyRetry`、`trashRetry`、ENOSPC/EDQUOT `writable` 恢复与生产触发路径）与批次 B（Sampler 停止等待、`Engine.Close` 生命周期）；只读复审，未修改文件。

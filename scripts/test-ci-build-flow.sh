@@ -1,0 +1,215 @@
+#!/bin/sh
+# Offline tests for the test-image build flow: latest-stable snapshot contract,
+# Dockerfile base-image argument contract, resolve-base-image helper and
+# pre-push drift gate. Uses temporary state/fakes; no network or Docker daemon.
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/cfc-build-flow.XXXXXX")"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT INT TERM
+
+fail=0
+ok() { printf 'ok - %s\n' "$1"; }
+bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
+field() { printf '%s\n' "$1" | awk -F= -v k="$2" '$1==k{print $2; exit}'; }
+init_repo() {
+	git init -q "$1"
+	git -C "$1" config user.email t@example.com
+	git -C "$1" config user.name t
+	printf 'x\n' > "$1/f"
+	git -C "$1" add f
+	git -C "$1" commit -qm c1
+}
+extract_run() {
+	awk -v want="$1" '
+		$0 ~ "^      - name: " { if (on && run) exit; name=$0; sub(/^      - name: /, "", name); on=(name==want); run=0; next }
+		on && $0 == "        run: |" { run=1; next }
+		run && /^          / { sub(/^          /, "", $0); print }
+	' "$2"
+}
+
+TW="$ROOT/.github/workflows/test-image.yml"
+if grep -q 'Detect latest stable upstream' "$TW" && grep -q 'steps.upstream.outputs.tag' "$TW" && grep -q 'steps.upstream.outputs.commit' "$TW" && ! grep -q 'upstream.lock' "$TW"; then
+	ok "test workflow: upstream snapshot comes from detect-upstream, not upstream.lock"
+else
+	bad "test workflow: upstream snapshot source is not detect-upstream only"
+fi
+if grep -q 'EXPECTED_UPSTREAM_COMMIT' "$TW" && grep -q 'REQUIRE_EXPECTED_UPSTREAM_COMMIT=1' "$TW" && grep -q 'Confirm assembled commit matches detected commit' "$TW"; then
+	ok "test workflow: detected commit is enforced on assemble and verified"
+else
+	bad "test workflow: detected commit gate missing"
+fi
+if grep -q 'image-identity.sh resolve-base-image --tag "\$UPSTREAM_TAG"' "$TW" && grep -q -- '--build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE"' "$TW" && ! grep -q 'docker inspect --format .{{index .RepoDigests 0}}.' "$TW"; then
+	ok "test workflow: base image resolves through validated helper and is passed to build"
+else
+	bad "test workflow: base image resolution/build arg contract incomplete"
+fi
+if grep -q 'built tag=\$UPSTREAM_TAG commit=\$UPSTREAM_SHA' "$TW" && grep -Fq -- '- upstream commit: \`$UPSTREAM_SHA\`' "$TW" && ! grep -Fq -- '- upstream commit: \`$UPSTREAM_COMMIT\`' "$TW"; then
+	ok "test workflow: pre-push drift check uses exported upstream identity"
+else
+	bad "test workflow: pre-push drift check uses unavailable/ambiguous upstream commit variable"
+fi
+if grep -q '^ARG CLOUDFLARED_IMAGE$' "$ROOT/Dockerfile" && ! grep -Eq '^[[:space:]]*ARG[[:space:]]+CLOUDFLARED_IMAGE=' "$ROOT/Dockerfile" && grep -q '^FROM \${CLOUDFLARED_IMAGE}$' "$ROOT/Dockerfile"; then
+	ok "Dockerfile: CLOUDFLARED_IMAGE has no default and is required"
+else
+	bad "Dockerfile: CLOUDFLARED_IMAGE still has a default or is not required"
+fi
+if grep -q '^    needs: verify$' "$TW" && grep -q 'group: ghcr-test-push' "$TW" && grep -q "steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'" "$TW" && grep -q 'verify.sh "\$UPSTREAM_TAG"' "$TW" && grep -q 'test-ci-build-flow.sh' "$TW"; then
+	ok "test workflow: verify gates publish; serialized push requires drift and tip checks"
+else
+	bad "test workflow: publish gating/concurrency/drift checks incomplete"
+fi
+awk '/^      - name: Detect latest stable upstream/{d=NR} /^      - name: Assemble, verify, and gate/{a=NR} /^      - name: Resolve official base image by digest/{b=NR} /^      - name: Write build input manifest \(pending\)/{m=NR} /^      - name: Re-check upstream for drift before push/{r=NR} END{exit !(d&&a&&b&&m&&r&&d<a&&a<b&&b<m&&m<r)}' "$TW" || bad "test workflow: version/base/manifest/push step order not fail-closed"
+
+# --- resolve-base-image helper (fake docker) ---
+BASEBIN="$TMP/basebin"
+BASESTATE="$TMP/basestate"
+mkdir -p "$BASEBIN" "$BASESTATE"
+cat > "$BASEBIN/docker" <<'BASE_DOCKER'
+#!/bin/sh
+set -eu
+state="${FAKE_DOCKER_STATE:?}"
+cmd="${1:-}"; shift || true
+case "$cmd" in
+	pull)
+		echo "pull $*" >> "$state/log"
+		if [ "${FAKE_PULL_FAIL:-0}" = 1 ]; then echo "fake pull failed" >&2; exit 1; fi
+		case "$*" in
+			*"--platform linux/amd64"*) ;;
+			*) echo "missing --platform linux/amd64" >&2; exit 1 ;;
+		esac
+		exit 0 ;;
+	image)
+		[ "${1:-}" = "inspect" ] || exit 1
+		shift
+		fmt=""; img=""
+		while [ $# -gt 0 ]; do
+			case "$1" in
+				--format) fmt="$2"; shift 2 ;;
+				-*) shift ;;
+				*) img="$1"; shift ;;
+			esac
+		done
+		key=tag
+		case "$img" in *@*) key=digest ;; esac
+		case "$fmt" in
+			*'{{.Os}}/{{.Architecture}}'*) if [ -f "$state/platform-$key" ]; then cat "$state/platform-$key"; else cat "$state/platform"; fi ;;
+			*'.RepoTags'*) cat "$state/repo-tags" ;;
+			*'.RepoDigests'*) cat "$state/repo-digests" ;;
+			*'{{.Id}}'*) if [ -f "$state/id-$key" ]; then cat "$state/id-$key"; else cat "$state/id"; fi ;;
+			*) echo "fake docker: unsupported inspect format: $fmt" >&2; exit 1 ;;
+		esac ;;
+	*) echo "fake docker: unsupported command: $cmd" >&2; exit 1 ;;
+esac
+BASE_DOCKER
+chmod +x "$BASEBIN/docker"
+write_base_state() {
+	d="$1"; tag="$2"; digest="$3"; id="$4"
+	rm -rf "$d"; mkdir -p "$d"
+	printf 'linux/amd64\n' > "$d/platform"
+	printf 'linux/amd64\n' > "$d/platform-tag"
+	printf 'linux/amd64\n' > "$d/platform-digest"
+	printf 'cloudflare/cloudflared:%s\n' "$tag" > "$d/repo-tags"
+	printf 'cloudflare/cloudflared@%s\n' "$digest" > "$d/repo-digests"
+	printf '%s\n' "$id" > "$d/id"
+	cp "$d/id" "$d/id-tag"
+	cp "$d/id" "$d/id-digest"
+}
+run_resolve_base_image() {
+	PATH="$BASEBIN:$PATH" FAKE_DOCKER_STATE="$BASESTATE" "$ROOT/scripts/image-identity.sh" resolve-base-image "$@"
+}
+DIG_A="$(printf '%064s' '' | tr ' ' a)"
+DIG_B="$(printf '%064s' '' | tr ' ' b)"
+IMG_ID="sha256:$(printf '%064s' '' | tr ' ' c)"
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+if out="$(run_resolve_base_image --tag 2026.12.2 2>"$TMP/resolve.err")" && [ "$out" = "CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:$DIG_A" ] && grep -q '^pull --platform linux/amd64 cloudflare/cloudflared:2026.12.2$' "$BASESTATE/log"; then
+	ok "resolve-base-image: accepts linux/amd64 official RepoDigest and outputs build env"
+else
+	bad "resolve-base-image: valid fixture failed: $(cat "$TMP/resolve.err")"
+fi
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+printf 'linux/arm64\n' > "$BASESTATE/platform-tag"
+if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && grep -q 'platform must be linux/amd64' "$TMP/resolve.err"; then
+	bad "resolve-base-image: non-linux/amd64 platform accepted"
+else
+	if grep -q 'platform must be linux/amd64' "$TMP/resolve.err"; then ok "resolve-base-image: non-linux/amd64 platform rejected"; else bad "resolve-base-image: platform rejection reason wrong: $(cat "$TMP/resolve.err")"; fi
+fi
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+printf 'cloudflare/cloudflared:2026.12.2@sha256:%s\n' "$DIG_A" > "$BASESTATE/repo-digests"
+if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && grep -q 'expected exactly one official base image RepoDigest' "$TMP/resolve.err"; then
+	bad "resolve-base-image: repo:tag@digest accepted"
+else
+	if grep -q 'expected exactly one official base image RepoDigest' "$TMP/resolve.err"; then ok "resolve-base-image: repo:tag@digest rejected"; else bad "resolve-base-image: tag@digest rejection reason wrong: $(cat "$TMP/resolve.err")"; fi
+fi
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+: > "$BASESTATE/repo-digests"
+if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && grep -q 'expected exactly one official base image RepoDigest' "$TMP/resolve.err"; then
+	bad "resolve-base-image: missing RepoDigest accepted"
+else
+	if grep -q 'expected exactly one official base image RepoDigest' "$TMP/resolve.err"; then ok "resolve-base-image: missing RepoDigest rejected"; else bad "resolve-base-image: missing digest rejection reason wrong: $(cat "$TMP/resolve.err")"; fi
+fi
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+printf 'cloudflare/cloudflared:2026.12.0\n' > "$BASESTATE/repo-tags"
+if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && grep -q 'does not expose expected tag' "$TMP/resolve.err"; then
+	bad "resolve-base-image: mismatched RepoTag accepted"
+else
+	if grep -q 'does not expose expected tag' "$TMP/resolve.err"; then ok "resolve-base-image: mismatched RepoTag rejected"; else bad "resolve-base-image: RepoTag rejection reason wrong: $(cat "$TMP/resolve.err")"; fi
+fi
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+printf 'cloudflare/cloudflared@sha256:%s\ncloudflare/cloudflared@sha256:%s\n' "$DIG_A" "$DIG_B" > "$BASESTATE/repo-digests"
+if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && grep -q 'multiple different official base image RepoDigests' "$TMP/resolve.err"; then
+	bad "resolve-base-image: multiple different official digests accepted"
+else
+	if grep -q 'multiple different official base image RepoDigests' "$TMP/resolve.err"; then ok "resolve-base-image: multiple different official digests rejected"; else bad "resolve-base-image: multiple digest rejection reason wrong: $(cat "$TMP/resolve.err")"; fi
+fi
+write_base_state "$BASESTATE" 2026.12.2 "sha256:$DIG_A" "$IMG_ID"
+printf 'sha256:%s\n' "$DIG_B" > "$BASESTATE/id-digest"
+if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && grep -q 'does not resolve to the pulled tag image' "$TMP/resolve.err"; then
+	bad "resolve-base-image: digest reference pointing to different image accepted"
+else
+	if grep -q 'does not resolve to the pulled tag image' "$TMP/resolve.err"; then ok "resolve-base-image: digest reference must match pulled tag image"; else bad "resolve-base-image: digest id mismatch reason wrong: $(cat "$TMP/resolve.err")"; fi
+fi
+
+# --- detect-upstream drift reporting and test-image pre-push drift gate ---
+R="$TMP/drift"; init_repo "$R"; git -C "$R" tag 2026.12.9
+out="$(UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh")"
+if [ "$(field "$out" tag)" = "2026.12.9" ] && [ "$(field "$out" changed)" = "true" ]; then
+	ok "detect: latest differing from upstream.lock reports changed=true"
+else
+	bad "detect: expected changed=true for newer tag (got $(field "$out" changed))"
+fi
+TW_DRIFT="$TMP/test-drift"
+mkdir -p "$TW_DRIFT/scripts"
+extract_run "Re-check upstream for drift before push" "$TW" > "$TW_DRIFT/drift.sh"
+cat > "$TW_DRIFT/scripts/detect-upstream.sh" <<'DRIFT_FAKE'
+#!/bin/sh
+printf '%s\n' "${FAKE_DETECT_OUT:?}"
+DRIFT_FAKE
+chmod +x "$TW_DRIFT/scripts/detect-upstream.sh"
+run_drift_step() {
+	: > "$TW_DRIFT/out"
+	(cd "$TW_DRIFT" && GITHUB_OUTPUT="$TW_DRIFT/out" UPSTREAM_TAG="$1" UPSTREAM_SHA="$2" \
+		FAKE_DETECT_OUT="$3" sh drift.sh) >/dev/null 2>"$TW_DRIFT/err"
+}
+if run_drift_step 2026.12.0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "tag=2026.12.2
+commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+changed=true" && grep -q '^should_push=false$' "$TW_DRIFT/out"; then
+	ok "test workflow: pre-push drift check skips when upstream moved"
+else
+	bad "test workflow: pre-push drift check failed to skip moved upstream: $(cat "$TW_DRIFT/err")"
+fi
+if run_drift_step 2026.12.0 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "tag=2026.12.0
+commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+changed=false" && grep -q '^should_push=true$' "$TW_DRIFT/out"; then
+	ok "test workflow: pre-push drift check allows matching upstream"
+else
+	bad "test workflow: pre-push drift check failed for matching upstream: $(cat "$TW_DRIFT/err")"
+fi
+
+if [ "$fail" -ne 0 ]; then
+	echo "CI build-flow tests: FAILED" >&2
+	exit 1
+fi
+echo "CI build-flow tests: OK"

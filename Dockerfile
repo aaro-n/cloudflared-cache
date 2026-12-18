@@ -1,9 +1,10 @@
 # D41: official image pinned by digest + our self-built linux/amd64 binary.
 #
-# CLOUDFLARED_IMAGE is resolved at build time from the LATEST published
-# Cloudflare release tag (not main/latest source code) and pinned by digest.
-# The build records the upstream tag/commit/image and this project's SHA.
-ARG CLOUDFLARED_IMAGE=cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+# CLOUDFLARED_IMAGE must be passed explicitly as an immutable digest reference:
+#   cloudflare/cloudflared@sha256:<64 lowercase hex>
+# There is intentionally no default; resolve it for the selected upstream tag via
+# scripts/image-identity.sh resolve-base-image (same helper used by CI).
+ARG CLOUDFLARED_IMAGE
 FROM ${CLOUDFLARED_IMAGE}
 
 ARG CLOUDFLARED_IMAGE

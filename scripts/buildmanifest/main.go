@@ -620,7 +620,7 @@ func parseBaseImage(ref, platform string) BaseImageInfo {
 		"base image reference must be <name>@sha256:<digest>")
 	name, digest, _ := strings.Cut(ref, "@")
 	hexPart := strings.TrimPrefix(digest, "sha256:")
-	require(name != "" && strings.HasPrefix(digest, "sha256:") && len(hexPart) == 64 && isLowerHex(hexPart),
+	require(isCleanRel(name) && !strings.Contains(name, "..") && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" && strings.HasPrefix(digest, "sha256:") && len(hexPart) == 64 && isLowerHex(hexPart),
 		"base image reference must be <name>@sha256:<64 lowercase hex>")
 	require(platform != "" && !strings.ContainsAny(platform, " \t\r\n"), "base image platform is required")
 	parts := strings.Split(platform, "/")
