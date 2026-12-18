@@ -6,6 +6,8 @@
 - 约束：本文件只登记，不批准任何事项。`recommendation` 不等于 `Accepted`。
 - 基线：`main` / HEAD `cf55a72`；上游 `2026.12.0` / `735442ba3f83806cb7e9c350d94b1b3904de1638`（D51）
 
+> **范围收敛（2026-12-17）：** 本登记册的 `decision_status`/`evidence_status`/`implementation_status` 字段保留历史机器状态与校验一致性，不因功能放弃而重写 Accepted 决策。未实现且不纳入 0.1.0 的产品功能（含 PD-06B/08/09/10/11/13/20 对应功能、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）已在 [`docs/feature-status.md`](../feature-status.md) 标记 `Abandoned`，不再计划实施。PD-02/PD-04 决策仍 `Accepted`，保守行为不变，`evidence_status=needed` 保留为历史事实（缺失证据未取得，不得声称已取得）；E-002/E-003 外部采样执行已不在 0.1.0 范围且不作为 0.1.0 交付阻断，不修改本登记册 Accepted 决策正文或机器状态。
+
 ## 1. 使用规则
 
 1. 修改状态只改本文件，再同步派生视图。
@@ -21,28 +23,28 @@
 | ID | 主题 | types | decision_status | evidence_status | impl_status | gate | accepted_conflict |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | PD-01 | v1 Vary 范围 | decision | accepted | not-required | not-started | none | none |
-| PD-02 | CE 固定支持集合 | decision | proposed | needed | n/a | none | none |
+| PD-02 | CE 固定支持集合 | decision | accepted | needed | n/a | gate-0（evidence） | none |
 | PD-03 | AE 语法子集/q 规范 | work-item | n/a | sufficient | verified | none | none |
-| PD-04 | 304 Set-Cookie 客户端策略 | decision | proposed | needed | n/a | none | none |
-| PD-05 | 请求 no-store v1 范围 | decision | proposed | sufficient | n/a | none | none |
+| PD-04 | 304 Set-Cookie 客户端策略 | decision | accepted | needed | n/a | gate-0（evidence） | none |
+| PD-05 | 请求 no-store v1 范围 | decision | accepted | sufficient | n/a | none | none |
 | PD-06A | target URI 失效 | work-item | n/a | sufficient | not-started | none | none |
 | PD-06B | 同源 Location 失效 | decision | proposed | sufficient | n/a | none | none |
-| PD-07 | 未实现功能配置策略 | decision | proposed | sufficient | n/a | none | none |
+| PD-07 | 未实现功能配置策略 | decision | accepted | sufficient | n/a | none | none |
 | PD-08 | 是否要求显式 hosts | decision | proposed | needed | n/a | none | none |
 | PD-09 | background refresh 范围 | decision, requirement-change | proposed | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
 | PD-10 | 引入 pquerna/cachecontrol | decision | deferred | needed | n/a | none | none |
 | PD-11 | 缓存关闭窗口 | decision, requirement-change | proposed | needed | n/a | gate-0（decision, requirement-change, evidence） | requirement-change |
-| PD-12 | qualified private 路径 | decision | proposed | sufficient | n/a | none | none |
+| PD-12 | qualified private 路径 | decision | accepted | sufficient | n/a | none | none |
 | PD-13 | 多行 AE | decision | proposed | needed | n/a | none | none |
-| PD-14 | 客户端条件请求 | decision | proposed | sufficient | n/a | none | none |
+| PD-14 | 客户端条件请求 | decision | accepted | sufficient | n/a | none | none |
 | PD-15 | X-Forwarded-Proto 信任 | decision, assumption | accepted | not-required | n/a | gate-0（potential-supersede） | potential-supersede |
 | PD-16 | CONC-001 验收 | requirement-change, test-change | n/a | sufficient | n/a | gate-0（correction） | none |
-| PD-17 | 非法 Date | decision | proposed | sufficient | n/a | none | none |
+| PD-17 | 非法 Date | decision | accepted | sufficient | n/a | none | none |
 | PD-18 | Windows/平台范围 | decision | accepted | not-required | not-started | none | none |
-| PD-19 | 404/410 负缓存承诺 | decision, requirement-change | proposed | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
+| PD-19 | 404/410 负缓存承诺 | decision, requirement-change | accepted | sufficient | n/a | gate-0（decision, requirement-change） | requirement-change |
 | PD-20 | YAML Anchor/Alias/merge key | decision | proposed | needed | n/a | none | none |
 
-> 统计：decision 类型 18（14 开放 + 3 accepted + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
+> 统计：decision 类型 18（6 开放 + 11 accepted + 1 deferred）；work-item 2；需求/测试修正 1。详见 `decision-management.md` §11。
 
 ## 3. 逐项登记
 
@@ -83,20 +85,27 @@ next: 已 Accepted（B：AE-only）；CACHE-003 与 architecture.md §5.1 已更
 id: PD-02
 title: CE 固定支持集合
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: needed
 implementation_status: n/a
-gate: { level: none, reasons: [] }
+gate: { level: gate-0, reasons: [evidence] }
 accepted_conflict: none
-recommendation: identity（未编码）与 gzip；`Content-Encoding: identity` 不当作正常编码存储；br/deflate/zstd BYPASS
+recommendation: M0 方案 A：仅存储无 Content-Encoding 的响应；任何 CE 继续 undecidable/旁路；gzip 延后
+approver: maintainer
+approval_date: 2026-12-15
+evidence_gap_acceptance:
+  approver: maintainer
+  approval_date: 2026-12-15
+  reason: 维护者基于保守策略接受 M0 仅无 CE 可存储；外部 GTS CE 采样（E-003）尚未完成，但不会改变 M0 保守适用范围
+  residual_risk: E-003 仍为 planned；M0 仅验证无 CE 路径，gzip/其它 CE 继续旁路；D42b representation/schema 缺口未解决前不扩大支持范围
 relations: { depends_on: [E-003] }
 links:
   findings: [F-013]
-  adr: [D42]
+  adr: [D42, D57]
   evidence: [E-003]
   assumptions: [A-03]
   source: [MD-02]
-next: 采样 GTS 实际 Content-Encoding 后再批准
+next: M0-DEC-1（2026-12-15）接受方案 A：仅无 CE 可存储；evidence_status 保持 needed（E-003 未完成，不宣称证据充分）；gzip 支持延后至 D42b representation/schema 缺口解决
 ```
 
 **边界**：不新增用户可配置 allowlist；不把“未知编码”表述为“客户端不接受”。
@@ -127,12 +136,19 @@ next: P3 已实现 AE parser/canonical/AE 维度预算早停并通过 P6 复审�
 id: PD-04
 title: 304 Set-Cookie 客户端策略
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: needed
 implementation_status: n/a
-gate: { level: none, reasons: [] }
+gate: { level: gate-0, reasons: [evidence] }
 accepted_conflict: none
 recommendation: 不持久化 + 本次客户端按 origin 304 头处理
+approver: maintainer
+approval_date: 2026-12-15
+evidence_gap_acceptance:
+  approver: maintainer
+  approval_date: 2026-12-15
+  reason: 维护者以项目安全契约先冻结 Set-Cookie 不持久化与客户端响应边界；GTS 304 采样（E-003）尚未完成
+  residual_risk: E-003 仍为 planned；未采集 GTS 304 实测；T7 实现与测试需覆盖 TC-C4-304-06/TC-D4-REVAL-05，不得将项目契约表述为 RFC 9111 强制要求
 options:
   - 不持久化，客户端按 origin 304 头处理
   - 不持久化且丢弃（须文档化并测试）
@@ -140,10 +156,10 @@ options:
 relations: { depends_on: [E-003] }
 links:
   findings: [F-032]
-  adr: [D12]
+  adr: [D12, D57]
   evidence: [E-003]
   source: [MD-19]
-next: 采样 GTS 304 响应后批准；不得把 Set-Cookie 写入共享元数据
+next: M0-DEC-1（2026-12-15）冻结：Set-Cookie 永不写入共享元数据；内部源站 304 不直接返回客户端，客户端最终收到缓存对象对应的正常响应；源站 304 的 Set-Cookie 仅允许附加到本次触发验证客户端的最终响应（经 hop-by-hop 过滤），后续 HIT 不得重现；evidence_status 保持 needed（未完成 GTS 304 采样）；T7 实现与测试待授权
 ```
 
 **事实**：`Set-Cookie` 不在 RFC 9111 §3.2 通用例外；D12“不持久化”是项目策略。
@@ -154,16 +170,19 @@ next: 采样 GTS 304 响应后批准；不得把 Set-Cookie 写入共享元数�
 id: PD-05
 title: 请求 no-store 的 v1 范围
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: sufficient
 implementation_status: n/a
 gate: { level: none, reasons: [] }
 accepted_conflict: none
 recommendation: 写侧不存储 + 读全旁路（读旁路是项目策略）
+approver: maintainer
+approval_date: 2026-12-15
 links:
   findings: [F-021]
+  adr: [D57]
   source: [MD-05]
-next: 批准后写入需求；读旁路不得表述为 RFC MUST
+next: M0-DEC-1（2026-12-15）接受现有请求 no-store 读写旁路与非法请求 Cache-Control 保守旁路；cache/policy.go 已实现，无需修改；读旁路不表述为 RFC MUST
 ```
 
 **事实**：RFC 9111 §5.2.1 请求指令整体 advisory；§5.2.1.5 只强制“不存储”，并允许已存响应满足当前请求。
@@ -209,17 +228,20 @@ next: 批准后写入需求；实现成本低时可追加，仍不得跨源
 id: PD-07
 title: 未实现功能的配置策略
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: sufficient
 implementation_status: n/a
 gate: { level: none, reasons: [] }
 accepted_conflict: none
-recommendation: fail-fast；显式启用未实现功能即启动失败；不改 metrics 默认值，先确认其实现状态
+recommendation: D55 Best-Effort；所有 Cache 专属配置错误禁用 Cache + Warn，Tunnel 继续；不保留 fail-fast 例外
+approver: maintainer
+approval_date: 2026-12-13
 links:
   findings: [F-053, F-054]
-  requirements: [CFG-005]
+  requirements: [CFG-003, CFG-004, CFG-005, CFG-008, LIFE-005]
+  adr: [D55]
   source: [MD-07]
-next: 先确认 metrics 实现状态与现有默认值依赖；批准后同步 config-reference 迁移说明
+next: D55 Accepted；同步 requirements/config-reference/implementation-plan；Metrics 采用显式设置标记，不改默认值；生产代码实现待授权
 ```
 
 ### PD-08 是否要求显式 hosts
@@ -314,16 +336,19 @@ next: D52 已冻结 T4 最小恢复规则（Recover 完成前不 Ready；不注�
 id: PD-12
 title: qualified private 的合规路径
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: sufficient
 implementation_status: n/a
 gate: { level: none, reasons: [] }
 accepted_conflict: none
 recommendation: 任何 private（含 private="f"）整条不存
+approver: maintainer
+approval_date: 2026-12-15
 links:
   findings: [F-041]
+  adr: [D57]
   source: [dp A2]
-next: 批准后写入需求；整条不存比字段级剥离更保守
+next: M0-DEC-1（2026-12-15）确认现有保守行为：任何 private（含 qualified）整条不存；不做字段级剥离；无需修改代码
 ```
 
 ### PD-13 多行 AE
@@ -355,17 +380,19 @@ next: 用项目固定 Go 版本实测 Transport 多行行为（E-004）；必须
 id: PD-14
 title: 客户端条件请求
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: sufficient
 implementation_status: n/a
 gate: { level: none, reasons: [] }
 accepted_conflict: none
 recommendation: v1 客户端条件请求整体 BYPASS，只实现缓存自发验证
+approver: maintainer
+approval_date: 2026-12-15
 links:
   findings: [F-027]
-  adr: [D14]
+  adr: [D14, D57]
   source: [MD-04]
-next: 批准后写入需求；若实现必须按 RFC 9111 §4.3.2
+next: M0-DEC-1（2026-12-15）确认客户端条件请求全旁路；缓存自发验证独立处理；cache/hit.go 已实现，无需修改
 ```
 
 ### PD-15 X-Forwarded-Proto 信任
@@ -426,16 +453,19 @@ next: 由 RCP-04 修改 CONC-001 与 testing；不进入普通开发任务队列
 id: PD-17
 title: 非法 Date
 types: [decision]
-decision_status: proposed
+decision_status: accepted
 evidence_status: sufficient
 implementation_status: n/a
 gate: { level: none, reasons: [] }
 accepted_conflict: none
-recommendation: 非法 Date 用接收时间替代；缺失 Date 记录接收时间并在缓存/转发时补 Date；Age 使用一致数据
+recommendation: 保留现有 fail-closed：缺失 Date 用接收时间参与 freshness/Age 计算；空、非法、多个 Date 旁路；不自动补 Date 响应头
+approver: maintainer
+approval_date: 2026-12-15
 links:
   findings: [F-037]
+  adr: [D57]
   source: [MD-18]
-next: 分别测试非法 Date、缺失 Date 补齐、Age 一致性；缓存元数据与转发头分开断言
+next: M0-DEC-1（2026-12-15）保留 fail-closed；暂不自动生成 Date 响应头；项目保守选择，不宣称符合 RFC 9111，对外声称 RFC 合规前需核对 RFC 9111 文本；T7 分别测试缺失/空/非法/多个 Date
 ```
 
 ### PD-18 Windows/平台范围
@@ -466,19 +496,22 @@ next: D52 已冻结 Linux-only 平台范围；Windows 上禁用缓存并 passthr
 id: PD-19
 title: 404/410 负缓存承诺
 types: [decision, requirement-change]
-decision_status: proposed
+decision_status: accepted
 evidence_status: sufficient
 implementation_status: n/a
 gate: { level: gate-0, reasons: [decision, requirement-change] }
 accepted_conflict: requirement-change
-recommendation: v1 删除承诺或 Deferred；保留则增加 negative_ttl/negative_cache
+recommendation: M0 方案 A：404/410 立即逻辑注销旧对象，不做负缓存；不采用 D9 两次确认
+approver: maintainer
+approval_date: 2026-12-15
 relations: { changes: [RCP-05] }
 links:
   findings: [F-047]
   requirements: [CACHE-005]
+  adr: [D57]
   rcp: [RCP-05]
   source: [dsf M-09]
-next: 由 RCP-05 修订 requirements/config-reference
+next: M0-DEC-1（2026-12-15）接受方案 A：重新验证 404/410 立即逻辑注销旧对象，不做负缓存，不采用 D9 两次确认；RCP-05 保持 draft，requirements.md 本轮未修改，需求文字修订留待独立 RCP 审查
 ```
 
 **事实**：CACHE-005 承诺“404/410 仅显式负缓存”，但 Config/Rule 无对应字段。
@@ -507,3 +540,4 @@ next: 以项目固定 yaml.v3 版本实测；明确 merge key 为 YAML 1.1 扩�
 | --- | --- |
 | 2026-12-08 | 初版：迁移 PD-01～PD-20，PD-06 拆为 06A/06B，PD-16 转 RCP-04 |
 | 2026-12-11 | PD-01 正式接受 B（AE-only + 非 AE Vary 旁路）；RCP-01 批准；CACHE-003 与 architecture.md §5.1 更新；D35 不变 |
+| 2026-12-15 | M0-DEC-1 冻结（D57）：PD-02/04/05/12/14/17/19 转 accepted；PD-02 方案 A（仅无 CE）；PD-17 保留 fail-closed；PD-19 方案 A（404/410 逻辑注销、无负缓存，RCP-05 仍 draft） |

@@ -2,8 +2,10 @@
 
 - 文档版本：0.1.0
 - 状态：补充设计草案，待与仓库现有需求和决策完成一致性核对
-- 目标：在 cloudflared 的 HTTP 源站请求路径中增加可选的本地 HTTP 响应缓存；周期性无 Validator 资源变化检测为 Deferred from v1 的后续增强。
+- 目标：在 cloudflared 的 HTTP 源站请求路径中增加可选的本地 HTTP 响应缓存；周期性无 Validator 资源变化检测原为 Deferred from v1，现已标记 `Abandoned`。
 - 适用对象：AI 编程代理、维护者、代码审查者、测试人员。
+
+> **范围收敛（2026-12-17）：** 本文是历史设计草案。文中未实现的能力（Grace/Keep 与后台刷新、PROBE/EDF、PURGE/BAN、Admin/完整指标、多架构、SBOM/cosign/SLSA、ACC-2B-4 等）已标记 `Abandoned`，不再纳入 0.1.0 或后续待办；当前实际功能、证据与阻断以 [`docs/feature-status.md`](feature-status.md) 为准。不得据本文实施已 Abandoned 功能。
 
 > 本规范定义目标行为，不代表 cloudflared 上游已经具备这些功能。实现前必须核对所选 cloudflared 版本的真实代码结构、HTTP 代理路径和 Go 版本。
 >
@@ -25,7 +27,7 @@
 6. 后台探测必须绕过本地缓存，直达源站 RoundTripper，且不得递归进入缓存层。
 7. 任何后台任务必须有并发、速率、超时、队列和带宽上限。
 8. 缓存写入必须原子化；进程崩溃不得留下被误认为完整对象的缓存。
-9. 仅在未来可选 PROBE 获批实现时，对无 Validator 资源使用受限 GET + SHA-256；不得将 Content-Length 相同视为内容未变化的充分证据。PROBE Deferred from v1。
+9. 仅在未来可选 PROBE 获批实现时，对无 Validator 资源使用受限 GET + SHA-256；不得将 Content-Length 相同视为内容未变化的充分证据。PROBE 原 Deferred from v1，现于 2026-12-17 标记 `Abandoned`，不再计划实现。
 10. 不得在日志、指标或调试接口中泄漏 Cookie、Authorization、签名 URL 查询参数或缓存 Body。
 11. 不得把临时探测失败解释为资源已删除或内容已变化。
 12. 所有新增功能必须有单元测试；缓存协议行为必须有集成测试；核心状态转换必须有故障注入测试。
@@ -55,7 +57,7 @@
 - 磁盘 Body 存储与内存元数据索引；
 - TTL、新鲜度计算、ETag/Last-Modified 条件验证；
 - Grace/Keep 与后台刷新；
-- 无 Validator 时的定期主动变化检测（可选增强，Deferred from v1；不得作为 v1 能力承诺）；
+- 无 Validator 时的定期主动变化检测（原可选增强 Deferred from v1，现标记 `Abandoned`；不得作为能力承诺）；
 - EDF 到期任务调度（仅在 PROBE 增强获批后实现）；
 - singleflight、限速、退避；
 - PURGE/BAN 管理能力；
@@ -173,7 +175,7 @@ ANY -- explicit purge ------> INVALID
 
 ### 3.2 建议配置结构
 
-> 以下为目标配置结构示例。`probe` 子树属于 Deferred from v1 的可选增强；示例不代表当前 v1 运行时支持主动探测。
+> 以下为目标配置结构示例。`probe` 子树属于已 `Abandoned` 的功能（原 Deferred from v1）；示例不代表当前运行时支持主动探测。
 
 ```yaml
 # 示例为显式 opt-in 配置；省略 enabled 时仍应默认关闭。
@@ -254,13 +256,15 @@ cache:
 
 ### 3.4 配置错误处理
 
+> 2026-12-13 更新（D55 Accepted）：本节所有“启动失败”均改为“Cache 禁用 + Warn，Tunnel 继续”；解析器仍返回错误。Cloudflared 自身配置错误仍 fail-fast。
+
 - 未知字段：配置文件严格模式下报错。
-- 负数、零值（不允许为零的参数）：启动失败并指出字段。
-- `min_interval > max_interval`：启动失败。
-- `max_object_size > max_size`：启动失败或按明确规则规范化；推荐启动失败。
-- Probe 启用但 Cache 未启用：启动失败或自动关闭并明确警告；推荐启动失败。
-- 管理 API 对公网监听但没有认证：启动失败。
-- 缓存目录不可写：缓存模块启动失败；Tunnel 是否继续启动由配置决定，默认应让 Tunnel 继续运行但缓存处于 disabled，并产生明确错误日志。
+- 负数、零值（不允许为零的参数）：Cache 禁用 + Warn，指出字段；Tunnel 继续。
+- `min_interval > max_interval`：Cache 禁用 + Warn；Tunnel 继续。
+- `max_object_size > max_size`：Cache 禁用 + Warn；Tunnel 继续。
+- Probe 启用但 Cache 未启用：显式未实现能力，Cache 禁用 + Warn；Tunnel 继续。
+- 管理 API 对公网监听但没有认证：Cache 禁用 + Warn；Tunnel 继续。
+- 缓存目录不可写：Cache 禁用 + Warn；Tunnel 继续。
 
 ---
 
@@ -407,7 +411,7 @@ Body 使用独立文件；元数据使用独立 JSON 文件和内存索引，不
 - 404/410：标记资源失效；不得因一次超时或 5xx 删除旧对象。
 - 其他状态：按错误策略处理，不覆盖旧对象。
 
-#### PROBE-001：无 Validator 的主动探测（可选增强，Deferred from v1）
+#### PROBE-001：无 Validator 的主动探测（Abandoned，2026-12-17；原 Deferred from v1）
 
 目标：若维护者后续批准实施，在用户指定的 15--60 分钟变化发现窗口内，尽可能完成对已缓存资源的检测；不承诺网络故障或预算不足时的绝对保证。此功能不属于 v1 发布范围或门槛。
 
@@ -540,6 +544,8 @@ JSON 日志至少包含 event、cache_key_hash、host（可配置脱敏）、res
 
 缓存目录不可用、元数据损坏、索引恢复失败时，默认禁用缓存并记录错误；推荐 Tunnel 继续提供原始代理服务；不允许静默进入半初始化缓存状态。
 
+> 2026-12-13 更新（D55 Accepted）：新增 LIFE-005，规定所有 Cache 专属配置/规则/Engine/Store 初始化错误一律禁用 Cache + Warn，Tunnel 继续；LIFE-002 继续专注存储类故障。
+
 #### LIFE-003：优雅关闭
 
 停止接收新后台任务；对在途写入执行有界等待；超时后清理临时文件；不等待无限期源站探测；关闭后缓存可恢复。
@@ -609,7 +615,7 @@ v1 发布前必须满足：缓存关闭回归通过；无跨用户私有响应�
 
 ETag、Last-Modified、304、Vary、Age、Cache-Control 策略、Grace/Keep、后台刷新、源站错误降级。
 
-### Phase 3：无 Validator 变化检测（可选未来增强，v1 deferred）
+### Phase 3：无 Validator 变化检测（Abandoned，2026-12-17；原 v1 deferred）
 
 只有维护者重新批准纳入版本后才实施：SHA-256 流式探测、EDF、持久化任务恢复、Generation CAS、限速/并发/退避、15--60 分钟目标预算告警。不得把该阶段作为 v1 发布前置条件。
 

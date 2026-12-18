@@ -3,6 +3,8 @@
 > 核实对象：GoToSocial `main` 分支（Codeberg，2026-12-05 抓取）。
 > 目的：确认 `/assets` 与 `/fileserver` 真实返回的缓存头，避免按错误假设设计。
 > 与静态缓存模型的对应见 `static-cache.md`；本项目的核心定位是静态文件/指定目录缓存。
+>
+> **范围收敛（2026-12-17）：** 真实 GoToSocial 端到端验证为 `Pending`（验证证据，不是产品功能，不标 Abandoned，未执行）；外部采样/证据采集不在 0.1.0 工作范围且非交付阻断；PROBE 为 `Abandoned`。本文响应事实与预设保留为设计参考，不得声称已完成真实环境验证。当前功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. `/assets/*`：可安全缓存，但源站要求每次验证
 
@@ -10,16 +12,17 @@
 
 - 设置 `Cache-Control: no-cache`；
 - 为每个文件生成 `ETag`；
-- 支持 `If-None-Match`，命中时返回 `304 Not Modified`；
+- 支持 `If-None-Match`，命中时源站返回 `304 Not Modified`；
 - 这些是 Web UI 的公开静态资源。
+- 注意区分：带客户端条件头的请求按 PD-14 读写全旁路，由源站按上述逻辑处理并返回 304；缓存自身触发的条件再验证收到源站 304 时，不直接向客户端返回 304，而是返回原缓存对象对应的正常响应及 Body。
 
 结论：
 
 | 项目 | 行为 |
 | --- | --- |
 | 可存储 | 是（`no-cache` 允许存储，但使用前必须验证） |
-| 默认复用 | 每次复用前必须带 `If-None-Match` 验证 |
-| 收益 | 304 可以避免重新传输 Body，但每次仍会访问 GoToSocial |
+| 默认复用 | 每次复用前必须由缓存带 `If-None-Match` 做内部条件验证 |
+| 收益 | 内部 304 可以避免重新传输 Body，但每次仍会访问 GoToSocial；无客户端条件时客户端收到原缓存对象对应的正常 200 响应及 Body |
 | 想获得 TTL 命中 | 需要显式规则 `ignore_origin_no_cache: true`（管理员强制覆盖） |
 | 安全性 | 公开资源，风险低 |
 
@@ -87,8 +90,8 @@ return
 
 ## 4. 对 cloudflared-cache 的直接影响
 
-1. **`/assets` 可以立即做缓存**，但默认只能做到“每次 304 验证”。要真正减少 GoToSocial 请求，需要规则显式覆盖 `no-cache`，设置短 TTL（例如 5 分钟）。
-2. **`/fileserver` 没有 Validator**。周期性 SHA-256 主动探测曾作为增强设计，但现已 Deferred from v1；v1 不承诺在 TTL 到期前发现同长度内容变化。
+1. **`/assets` 可以立即做缓存**，但默认只能做到“每次源站内部 304 验证”：缓存内部向源站发 `If-None-Match`，收到 304 后刷新头并重算 Age，客户端收到原缓存对象对应的正常 200 响应及 Body；若客户端自己带条件头，则读写全旁路、由源站处理并可能返回 304。要真正减少 GoToSocial 请求，需要规则显式覆盖 `no-cache`，设置短 TTL（例如 5 分钟）。
+2. **`/fileserver` 没有 Validator**。周期性 SHA-256 主动探测曾作为增强设计，现已标记 Abandoned（2026-12-17；原 Deferred from v1）；当前不承诺在 TTL 到期前发现同长度内容变化。
 3. **`/fileserver` 是否缓存必须由用户明确决定**。三种选择：
    - **安全模式（推荐第一版）**：不缓存 `/fileserver`，只缓存 `/assets`。命中率有限，但没有额外隐私风险。
    - **公开媒体 opt-in**：只对**匿名请求**（无 `Cookie`、`Authorization`、`Signature`）读写缓存；TTL/Keep 设短（例如 5～15 分钟）；提供 PURGE。v1 没有周期性 PROBE，删除后的残留主要由 TTL 和人工 PURGE 控制，必须向用户说明；未来 PROBE 实现后才能增加主动 404/410 检测。
@@ -157,7 +160,7 @@ environment:
 4. 是否可以接受“只对匿名请求缓存和复用 `/fileserver`”的取舍？
 5. 是否需要在第一版就注入 `Cloudflare-CDN-Cache-Control`，让 Cloudflare Edge 也缓存公开媒体？
 
-在这些问题确认前，默认配置只缓存 `/assets`，`/fileserver` 保持关闭。周期性无 Validator PROBE 已 Deferred from v1；若未来显式启用 `/fileserver`，v1 的残留控制依赖短 TTL 与 PURGE，不得宣称具备 15--60 分钟主动变化发现。
+在这些问题确认前，默认配置只缓存 `/assets`，`/fileserver` 保持关闭。周期性无 Validator PROBE 已标记 Abandoned（2026-12-17）；若显式启用 `/fileserver`，残留控制依赖短 TTL 与 PURGE，不得宣称具备 15--60 分钟主动变化发现。
 
 ## 7. 如何自行验证
 
@@ -177,6 +180,8 @@ curl -sSI -H 'If-None-Match: "<etag>"' https://social.example.com/assets/...
 ```
 
 预期：`304 Not Modified`。
+
+说明：这是客户端自带 `If-None-Match` 的直连验证结果，请求不由缓存条件合成。缓存内部再验证同样向源站发 `If-None-Match` 并收到 304，但该内部 304 不直接返回客户端；无客户端条件时，客户端得到原缓存对象对应的正常 200 响应及 Body。
 
 ### 7.2 `/fileserver` 本地存储
 
@@ -219,11 +224,12 @@ curl -sSI https://social.example.com/fileserver/<account>/<type>/<size>/<file>
 
 | 用例 | 输入 | 预期 |
 | --- | --- | --- |
-| GTS-A1 | 两次匿名 GET `/assets/x.css` | 第一次 MISS，第二次按 `no-cache` 验证，若开启覆盖则 HIT |
-| GTS-A2 | 带正确 `If-None-Match` | 304，不传输 Body |
+| GTS-A1 | 两次匿名 GET `/assets/x.css` | 第一次 MISS，第二次按 `no-cache` 触发缓存内部条件验证（源站 304）；客户端最终收到正常 200 响应及 Body（非 304）；若开启 `ignore_origin_no_cache` 且新鲜期内则 HIT（T8 stale 尚未实现） |
+| GTS-A2 | 带正确 `If-None-Match` | 因客户端条件请求全旁路由源站返回 304，不传输 Body |
+| GTS-A3 | 内部再验证源站 304 携带 `Set-Cookie` | 不写入共享 metadata；仅本次最终响应可见；后续 HIT 不重现 |
 | GTS-F1 | 匿名 GET `/fileserver/...`，默认配置 | BYPASS，不写盘 |
 | GTS-F2 | 带 Cookie GET `/fileserver/...`，媒体规则开启 | BYPASS，不读不写 |
 | GTS-F3 | 匿名 GET `/fileserver/...`，媒体规则开启 | 首次 MISS 写盘，后续 HIT |
-| GTS-F4 | 媒体规则开启，缓存对象 TTL 已过，正常请求回源得到 404 | 不返回旧对象；主动 PROBE 的 404 连续确认用例 Deferred from v1 |
+| GTS-F4 | 媒体规则开启，缓存对象 TTL 已过，正常请求回源得到 404 | 不返回旧对象；主动 PROBE 的 404 连续确认用例已 Abandoned |
 | GTS-S1 | S3 模式 GET `/fileserver/...` | 302 旁路，不写盘，不跟随 |
 | GTS-B1 | GET `/api/v1/...` | BYPASS |

@@ -1,6 +1,8 @@
 # 架构决策记录（ADR）
 
 > 状态图例见 `README.md`。任何实现不得绕过 Accepted 决策；Proposed 决策在确认前不得作为默认行为。
+>
+> **范围收敛（2026-12-17）：** 本文件保留全部 ADR 及其 Accepted/Proposed/Superseded 历史状态，不重写决策正文。未实现且不再纳入 0.1.0 的能力对应功能已标记 `Abandoned`（包括 D7/D8/D9/D18/D21/D22/D27 等描述的 Admin/探测/Cloudflare 头/自动同步中未实现部分，以及 ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）；不得据这些历史决策继续实施已 Abandoned 功能。当前功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 决策总表
 
@@ -55,6 +57,9 @@
 | D52 | T4 存储层设计冻结：Variant 独立文件、Metadata allowlist、原子发布、none/sync durability、单进程恢复与租约、Linux v1 | Accepted（2026-12-12） |
 | D53 | T5 单请求 MISS 写入契约：`none→none`、`meta/full→sync`；HEAD/204 不写；EOF+长度+Trailer 校验后提交 | Accepted（2026-12-12） |
 | D54 | T6 HIT + MISS singleflight 契约：只服务新鲜对象、HEAD 不读缓存、按完整 objectIdentity 合并、HIT 重算 Age、等待者上限为内部常量；HIT 复用请求准入、必释放读引用、singleflight 不承担正确性 | Accepted（2026-12-12） |
+| D55 | Cache Best-Effort 失败策略：所有 Cache 专属配置/规则/Engine/Store 初始化错误只禁用 Cache 并 WARN，不阻止 Tunnel 启动；不保留 fail-fast 例外；解析器保持严格；Cloudflared 自身校验不变 | Accepted（2026-12-13） |
+| D56 | CFG-006 配置来源接线：两阶段（文件选择 / 字段合并）；CLI 仅为文件选择器，D43 的 CLI 字段层保留但当前为空；空内容按 D43 第 4 条视为 `{}`（修实现偏差，不改 D43）；保留来源级 CFG-004 互斥；D55 错误边界不变 | Accepted（2026-12-15） |
+| D57 | M0-DEC-1 配置与 T7 依赖决策冻结：MAX_STALE 方案 A；0.1.0 = M0 受控试点；PD-02 A（仅无 CE）；PD-04 Set-Cookie 不持久化；PD-05/PD-12/PD-14 确认既有保守行为；PD-17 fail-closed 不补 Date；PD-19 A（404/410 立即逻辑注销、无负缓存）；U-06/U-12 与 304 重新准入不变量 | Accepted（2026-12-15） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -366,6 +371,8 @@ M0 优先建议仍是**方案 B（保留 Transport 默认行为 + 保守旁路�
 
 无论选哪种，都必须区分“未设置”“显式 false/零/空值”和“非法值”；尤其 `TUNNEL_CACHE_ENABLED=false` 覆盖低优先级 YAML `enabled: true` 已由 CFG-GATE-003 确认，D43 不得重新打开这项决定。规则来源之间仍遵守 CFG-004 的冲突规则，不得悄悄把两组规则拼接。规则数组是否整体替换或追加也须明确；追加会改变 D33 的第一条匹配结果，不得默认为 append。
 
+2026-12-15 澄清：D56 接受 CFG-006 接线设计，**不改变**本节的字段层顺序（L356）、CLI 仅显式 flag 生效（L363）与空缓存配置文件视为 `{}`（L361）；CFG6-13 是修复实现与第 4 条的偏差，不是修改本决策。
+
 验收测试须检查解析函数结果和真实 `prepareTunnelConfig` 最终交给 Engine 的 `Config`：逐对同字段优先级、部分来源只给一字段、规则来源选择、字段缺失/显式 false/零/空列表和非法值、校验发生在合并前还是合并后。维护者确认前可以写各来源独立解析/加载测试、门控路径测试，以及已 Accepted 的显式 false 测试；不得给未定义的跨来源部分配置写最终合并断言，也不得实现多来源 merge。
 
 ### D44 规则匹配仅限请求阶段（Accepted）
@@ -534,6 +541,190 @@ M0 优先建议仍是**方案 B（保留 Transport 默认行为 + 保守旁路�
 - 客户端提前关闭、origin 读错、长度不符、Trailer 复查失败、超 `max_object_size`：abort，不提交。
 - 缓存侧写失败、容量不足、关闭/取消不得截断、替换或修改 origin 的 Status/Header/Content-Length/Body。
 - 不改变响应语义；不开放 HIT/MISS；不增加缓存读取路径。
+
+### D55 Cache Best-Effort 失败策略（Accepted）
+
+状态：**Accepted（2026-12-13，维护者批准）。** 已同步修订 `requirements.md`（CFG-003/004/005/008，新增 LIFE-005）、`implementation-plan.md`、`architecture-review/03-cloudflared-integration.md`、`config-reference.md` 与审查登记册。**生产代码实现尚未授权**，另行安排。
+
+**1. 背景与原则**
+
+Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专属故障都不得成为 Cloudflared 的单点故障。此前 CFG-003/004/005/008 要求“配置错误启动失败”，与本原则冲突；本决策显式取代这些条款中 **Cache 专属** 的启动失败语义。
+
+**2. 决策**
+
+所有 Cache 专属配置错误——无论来自配置文件、JSON/YAML、环境变量、来源冲突、参数校验、超出限制，还是显式请求尚未实现/不受支持的 Cache 功能——一律：**记录 WARN、禁用 Cache、Tunnel 继续正常启动**。不得 fail-fast，不得静默。
+
+解析器保持严格：`cache.FromEnv` / `cache.Load` / `Config.Validate` 仍返回错误；由 Tunnel 集成层识别为 Cache 专属错误后降级。**“保留严格校验”不等于“必须启动失败”。**
+
+**3. 不变量**
+
+- Cloudflared 自身配置错误仍按原规则 fail-fast；D55 不扩大也不缩小其校验范围。
+- 运行时故障（读写失败、HIT 打开失败、panic）继续 bypass/回源（LIFE-002）。
+- LIFE-001/003/004 不变。
+- 不改变 Cloudflared 日志基础设施与全局过滤；D55 只新增启动期 WARN。
+
+**4. 失败分类（全部降级）**
+
+| 类别 | 示例 | `reason` |
+| --- | --- | --- |
+| 配置不可读 | 规则/YAML 文件缺失、不可读 | `config_unreadable` |
+| 配置非法 | JSON/YAML 解析失败、`Validate` 失败、参数格式错误 | `config_invalid` |
+| 来源冲突 | 同时设置 `TUNNEL_CACHE_RULES` 与文件等 | `config_conflict` |
+| 超出限制 | 内联 64 KiB、规则数 1000、单规则 8 KiB、文件 4 MiB | `config_too_large` |
+| 显式请求未实现/不受支持能力 | `probe.enabled=true`、`admin.enabled=true`、`allow_cookie_public=true`、`assume_public_media=true`、非空 `cloudflare_ttl`、显式 `metrics=true` | `config_unsupported` |
+| Store 初始化/恢复失败 | 目录不可写、磁盘满、权限、损坏 | `store_init_failed` |
+
+`reason` 为静态枚举，不包含配置值、路径、URL 或任何敏感内容。
+
+**5. 三种运行状态（必须区分，不得合并）**
+
+| 状态 | Engine | Proxy 行为 |
+| --- | --- | --- |
+| 未请求 Cache | 不创建 | 原版 passthrough |
+| 有效配置但 Cache 关闭 | **保留 Engine**（sampler 需要） | 不缓存 |
+| Cache 初始化失败（含配置/Store） | 不创建，不注入半初始化 Engine | 原版 passthrough |
+
+“有效但关闭”是用户显式关闭，sampler 仍依赖 Engine（`cache/engine.go:80-92`），不得与“初始化失败”合并处理。
+
+**6. 显式性判定（实现约束）**
+
+`config_unsupported` 只能由**用户显式设置**触发，不能由默认值触发。已确定采用**显式设置标记**，**不改变现有默认值**：
+
+- 解析层必须记录每个可触发 `config_unsupported` 的字段是否被显式设置（环境变量、YAML、JSON 及其他来源统一记录）；
+- 只有显式设置为“请求未实现能力”的值才归类为 `config_unsupported`；
+- 未设置时使用现有默认值，不触发降级。
+
+不得因默认值导致所有缓存被禁用。
+
+**7. 日志契约**
+
+启动期一次性：`component=cache event=cache_disabled reason=<枚举> source=<env|json|file|yaml>`，可选 `enabled_requested=<bool>`。禁止输出配置值、完整路径、URL、Cookie/Authorization、Body、token。运行时决策日志保持 Debug + 静态 reason。
+
+**8. 验收（AC-F1）**
+
+1. 每类 Cache 配置错误 → Tunnel 启动、Cache 禁用、WARN 含静态 `reason`、无敏感值。
+2. Store 初始化失败 → 同上，且不注入半初始化 Engine。
+3. Cloudflared 自身配置错误仍启动失败（回归）。
+4. 三种状态的 Proxy 行为分别正确（passthrough / 不缓存 / passthrough）。
+5. 运行时读/写失败回源，客户端正文不截断。
+6. Close 超时有界，Orchestrator 关闭完成（最小 `cacheCloser` 测试接缝，仅用于测试隔离）。
+7. 日志 writer 失败不影响请求与 CF 日志。
+
+测试设计见 `docs/review/d55-f1-test-design.md`。
+
+**9. 明确不在本决策范围**
+
+- 读取完整性（HIT 时 `BodyLength` 与实际文件大小不一致可能短读）：独立登记为 **F8**，后续 T 阶段处理，不并入 F1。
+- Cache 独立日志级别 / 独立 Logger：T7b。
+- 未实现能力本身：不因本决策而实现。
+
+**10. 与既有文档/决策的关系**
+
+本决策取代 CFG-003/004/005/008 中“Cache 专属配置错误必须启动失败”的部分，以及 `implementation-plan.md` §23.2 的对应表述、`architecture-review/03-cloudflared-integration.md` 的“配置错误失败启动”。MD-07/H-09 的 fail-fast 建议对 Cache 专属配置不再适用；但“不得静默接受”的要求保留，改为显式 WARN + 禁用 Cache。Cloudflared 自身配置的 fail-fast 不变。
+
+### D56 CFG-006 配置来源接线（Accepted）
+
+状态：**Accepted（2026-12-15，维护者批准）。** 接受 CFG6-01～CFG6-13；**仅冻结设计与文档契约，不授权编码或测试**。明细见 `docs/review/cfg006-decisions.md`，设计见 `docs/review/cfg006-design.md`。
+
+**1. 两阶段来源**
+
+- **文件选择**（只决定独立文件路径，不提供字段值）：`--cache-config`（非空）> `CLOUDFLARED_CACHE_CONFIG`（非空）> 不加载；`--cache-config ""` 视为未设置；选中文件读取/解析失败按 D55 降级，不回退另一选择器。
+- **字段合并**（低到高）：内置默认值 → 主配置 `cache:` 段 → 独立缓存文件 → `TUNNEL_CACHE_*`；rules 整体替换（显式空列表清空），不做追加。
+
+**2. 与 D43 的关系（不修改 D43）**
+
+- D43 L356 的字段层顺序（CLI → env → 独立缓存配置文件 → 主配置 `cache:` → 默认值）**保持不变**。
+- CLI 字段层保留；当前没有逐字段 cache CLI flag，该层为空；`--cache-config` 是文件选择器，不属于字段层，D43 L363 的“仅 flag 显式传入才置 `Set=true`”仍成立。
+- `Enabled` 是普通字段，按层序覆盖；`TUNNEL_CACHE_ENABLED` 本身不构成 payload source（CFG6-04）。
+
+**3. 与 D43 空文件条款的关系（修实现偏差）**
+
+- D43 L361「空缓存配置文件视为 `{}`」**不变**。CFG6-13 修复实现与该条的偏差：空内容（仅 `0x20`/`0x0A`/`0x0D`）按 `{}` 处理；`---` 短路为空层；仅注释（无文档）→ `CFG-007`；单独 `...` 是语法错误 → `CFG-007`；未知顶层键、扁平写法、语法错误仍拒绝。
+- 空内容判定只有一处权威实现；`ParseYAMLConfig`（返回 `Config`）与 standalone 入口（返回 `ConfigLayer`）共享该判定并各自构造返回类型；`FromEnv` 与新链路语义一致；阶段 A 只读取一次文件。
+
+**4. 与 CFG-004 的关系**
+
+- 保留现有规则来源互斥的**来源级**判定（与文件内容无关）：独立文件来源与 simple 规则变量 / `TUNNEL_CACHE_RULES` / `TUNNEL_CACHE_RULES_FILE` 互斥；env 层内部三种规则来源互斥。
+- 独立文件与非规则 env 标量字段可合并；主配置 rules 可被更高层整体替换，不报 CFG-004。
+- `TUNNEL_CACHE_TTL`/`GRACE`/`KEEP` 维持 `simpleSet` 身份。
+- `requirements.md` CFG-004 仅为文本对齐，实现行为不变；既有冲突测试必须保留。
+
+**5. 错误与日志**
+
+- 主配置整体 YAML 错误 → fail-fast；`cache:` 子树错误、独立文件错误、env 错误 → D55 降级；Store 初始化失败不注入半初始化 Engine。
+- 来源解析顺序 main → standalone → env，首个失败停止并决定 `reason`。
+- `TUNNEL_CACHE_*` 与 `--cache-config` 在 `logClientOptions` 脱敏（M0 必做）。
+
+**6. 实施状态**
+
+- 编码、测试计划拆分、`--cache-config` flag 与补丁 0002/0005/0006 修改均**未授权**，需另行授权。
+- 不在本决策范围：T7/304、T8/T10/T14、PROBE、发布流程。
+
+### D57 M0-DEC-1 配置与 T7 依赖决策冻结（Accepted）
+
+状态：**Accepted（2026-12-15，维护者批准）。** **仅冻结决策与文档，不授权生产代码或 T7 编码；不修改既有 Accepted ADR（D1–D56）。** 明细见 `docs/review/m0-dec-1-decision-freeze.md`。
+
+**1. MAX_STALE 方案 A**
+
+- 保留 D55 / PD-07 与 `ExplicitUnsupported` 行为不动。
+- M0 试点配置**不显式设置** `TUNNEL_CACHE_MAX_STALE`；任何显式值（含 `0`）仍按 `config_unsupported` 降级。
+- 默认 `30m` 不等于 stale serving 已启用或已实现；当前无 stale 运行时消费点。
+
+**2. 0.1.0 / M0 范围（沿用既有裁决）**
+
+- 0.1.0 是 M0 受控试点，不是完整 v1；必须标明 Experimental/Pilot；M0 通过不等于公开发布许可。
+- 采用 M0 专用验收门禁；完整 v1 功能（T8 stale、T9 PROBE、T10 Admin/指标、T14、后台刷新/use_stale 等）不属于 M0。
+- 本项不重新开放范围二选一。
+
+**3. PD-02 内容编码（方案 A）**
+
+- M0 仅存储**无 `Content-Encoding`** 的响应；任何 CE（含 `identity`、`gzip`、多值、空值）继续 `undecidable`/旁路。
+- gzip 支持延后；需先解决 D42b 的 `representation`/schema 缺口（当前 metadata 有 `metadata_format`/`content_encoding`，无显式 `representation`）。
+- E-003 仍未完成，不得宣称证据充分；PD-02 的证据状态保持 `needed`（证据缺口已按登记册 `evidence_gap_acceptance` 记录）；不得把请求 AE variant 支持与响应 CE 存储支持混为一谈。
+
+**4. PD-04 304 `Set-Cookie`**
+
+- `Set-Cookie` 永不写入共享对象元数据；不允许在后续 HIT 重现。
+- 内部源站返回 304 后，客户端最终收到的仍是缓存对象对应的正常响应，而不是因为内部验证而直接收到 304。
+- 源站 304 的 `Set-Cookie` 仅允许附加到本次触发验证的客户端最终响应，并经 hop-by-hop 过滤；不得附加给其他请求或后续 HIT。
+- 以上是项目行为契约，不宣称是 RFC 9111 的强制要求。
+- 当前无 T7 再验证代码；实现与测试（`TC-C4-304-06`、`TC-D4-REVAL-05`）留待 T7。PD-04 的证据状态保持 `needed`（E-003 / GTS 304 采样尚未完成）。
+
+**5. PD-05 请求 `no-store`**
+
+- 正式接受现有请求 `no-store` 读写旁路；非法请求 Cache-Control 保守旁路（读旁路是项目策略，不表述为 RFC MUST）。
+- 现有 `cache/policy.go` 已实现，无需修改。
+
+**6. PD-12 qualified `private`**
+
+- 正式接受现有保守行为：任何 `private`（含 qualified 形式）整条不存；不做字段级剥离。
+
+**7. PD-14 客户端条件请求**
+
+- 正式接受客户端条件请求全旁路；缓存自发再验证独立处理。
+- 现有 `cache/hit.go` 已实现客户端条件旁路，无需修改。
+
+**8. PD-17 非法 Date**
+
+- 保留现有 fail-closed：缺失 Date 用接收时间参与 freshness/Age 计算；空、非法、多个 Date 仍 `undecidable`。
+- 暂不自动生成 Date 响应头。
+- 本项是项目保守选择，不构成“符合 RFC 9111”的结论；对外声称 RFC 合规前需核对 RFC 9111 文本。
+
+**9. PD-19 404/410（方案 A）**
+
+- 重新验证收到 404/410 时立即逻辑注销旧对象（退出可服务集合），不做负缓存。
+- 不采用 D9 的两次确认（D9 属可选探测子系统/后续）。
+- RCP-05 保持 `draft`；本轮不修改 `requirements.md`；需求文字修订留待独立 RCP 审查。
+
+**10. U-06 / U-12 Vary 变化与 304 重新准入不变量**
+
+- 304 新增非 AE 的 `Vary` 时，旧对象退出可服务集合；不创建新 variant；不立即删除 Body。
+- T7 强制不变量：304 合并后的对象必须重新经过与新存储对象一致的响应准入、完整性与 freshness 检查（`Cache-Control`、`Vary`、`Set-Cookie`、`Content-Encoding`/representation、`Content-Length`、validator、`Age`/`Date`/`Expires`）；不能只合并少量头直接更新 metadata。
+
+**11. 边界**
+
+- 本轮仅冻结决策与文档，未修改生产代码、测试、补丁、`.build/`、脚本或 `requirements.md`。
+- T7 实现与测试另行授权；其他开放决策（PD-06B、PD-08、PD-09、PD-11、PD-13、PD-20）保持原状态。
 
 ## 3. 已确认的决策（2026-12-05）
 

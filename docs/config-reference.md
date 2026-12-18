@@ -1,25 +1,40 @@
 # 配置参考
 
 > 需求见 `requirements.md`；决策见 `decisions.md`；GTS 预设见 `gotosocial.md`。
+>
+> **范围收敛（2026-12-17）：** 本文中属于已 `Abandoned` 功能的配置字段（如 `stale.*`、`probe.*`、`admin.*`、`metrics`、`x_cache_header`、`memory_index_budget`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media`、`anonymous_only=false` 等）仅保留解析与显式拒绝行为：显式启用时按 D55/PD-07 禁用 Cache + Warn（`config_unsupported`），不得视为已支持能力或未来待实现承诺。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 来源与优先级
 
-从高到低：
+配置来源分两层（D56 / CFG-006）：
 
-1. 命令行参数（如 `--cache-config`）；
-2. 环境变量；
-3. 独立缓存配置文件（`--cache-config` / `CLOUDFLARED_CACHE_CONFIG`）；
-4. 主配置 `config.yml` 的顶层 `cache:` 段；
-5. 内置默认值。
+**文件选择**（只决定独立缓存文件路径，不提供字段值）：
+
+1. `--cache-config`（非空）；
+2. `CLOUDFLARED_CACHE_CONFIG`（非空）；
+3. 不加载独立缓存文件。
+
+`--cache-config ""` 视为未设置；选中文件读取或解析失败按 D55 禁用 Cache，**不回退**另一选择器。
+
+**字段合并**（低到高）：
+
+1. 内置默认值；
+2. 主配置 `config.yml` 的顶层 `cache:` 段；
+3. 独立缓存配置文件；
+4. 环境变量 `TUNNEL_CACHE_*`。
+
+D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默认），但当前没有逐字段 Cache CLI flag，该层为空；`--cache-config` 只是文件选择器。`TUNNEL_CACHE_ENABLED=false` 单独设置不请求加载；显式 `true`、非空非法值或其他 payload source/标量 env 设置会请求加载（非法值走 D55 `config_invalid` + Warn，不得静默忽略）；当存在其他 payload source 时，显式值与其他字段一样按层序覆盖。
 
 约束：
 
 - 缓存配置只来自本地，不接受 Cloudflare 远程配置下发。
-- 所有来源最终映射到同一个 `cache.Config`。
-- 未知字段在独立缓存文件中严格报错；在主配置中至少产生 warning。
-- 非法值一律启动失败，不得静默降级为“随便缓存”。
+- 所有来源最终映射到同一个 `cache.Config`；字段级覆盖，rules 整体替换（显式空列表清空）。
+- 独立缓存文件必须是有效 YAML 文档：空内容（仅空格/LF/CR）按 D43 视为 `{}`；`---` 为空层；仅注释或单独 `...` 报 `CFG-007`。
+- 未知字段在独立缓存文件与主配置 `cache:` 子树中均严格报错；经集成层按 D55 转为 `reason=config_invalid` + Warn 并禁用 Cache，Tunnel 继续。
+- 非法值由解析器返回错误；集成层按 D55 禁用 Cache 并 Warn（不得静默降级为“随便缓存”）。
+- `TUNNEL_CACHE_*` 与 `--cache-config` 在启动日志中脱敏。
 
-> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG` 有解析代码；CLI `--cache-config` 与主配置 `cache:` 段尚未接入。未设置 `TUNNEL_CACHE_ENABLED` 时，存在规则来源会触发配置加载，独立 YAML 可自行设置 `enabled: true`；显式 `TUNNEL_CACHE_ENABLED=false` 则优先关闭。此处“已接入”仅指解析/启动门控，不代表缓存数据路径可用。CFG-006 的来源顺序与合并粒度已确定（D43 Accepted：标量字段级覆盖、rules 整体替换、显式空列表=清空、CLI 仅显式 flag 生效、null/重复 JSON 键/非规范键名在缓存配置子树内拒绝、空缓存配置文件视为 `{}`、合并后统一校验）；CLI 与主配置接线（T1b）尚未实施。
+> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG`、CLI `--cache-config` 与主配置 `cache:` 段均已接入 `SetupWithSources`；独立文件空内容按 D43 视为 `{}`（`patches/0002-config.patch` 已生成并应用）；组装二进制已验证非法主配置 YAML 与顶层重复 `cache:` 键的 fail-fast 行为。配置接线与缓存运行时（HIT/存储读写、再验证）均已实现并验收（CFG-006 独立复审 `Accepted`，2026-12-17；状态见 [`feature-status.md`](feature-status.md)）。证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` 的 in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3；真实 CI/镜像/Release 验证仍为 `Pending`。
 
 ## 2. 环境变量
 
@@ -46,9 +61,9 @@
 | `TUNNEL_CACHE_DEFAULT_GRACE` | `30m` | stale 可返回窗口 |
 | `TUNNEL_CACHE_DEFAULT_KEEP` | `24h` | 对象保留用于验证 |
 
-### 2.3 主动探测（Deferred from v1）
+### 2.3 主动探测（Abandoned，2026-12-17；原 Deferred from v1）
 
-> 以下字段描述未来可选 PROBE 增强。当前代码已可解析本表全部环境变量（运行时不生效），但主动调度/探测运行时尚未实现；它们不属于 v1 可用能力或发布门槛，不应配置后假定资源变化会被自动发现。
+> 以下字段描述已 `Abandoned` 的 PROBE 能力。当前代码可解析本表全部环境变量，但运行时不生效（显式启用按 D55/PD-07 触发 `config_unsupported`，禁用 Cache 并 Warn）；主动调度/探测运行时不再实现，不属于 0.1.0 可用能力或发布门槛，不应配置后假定资源变化会被自动发现。
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
@@ -79,6 +94,8 @@
 | `TUNNEL_CACHE_METRICS` | `true` | 指标 |
 | `TUNNEL_CACHE_X_CACHE_HEADER` | `false` | 是否输出 X-Cache |
 | `TUNNEL_CACHE_REDACT_HOST` | `false` | 日志中脱敏 host |
+
+> `TUNNEL_CACHE_METRICS=true` 属于“显式请求尚未实现且已 `Abandoned` 的能力”：D55 下归为 `config_unsupported`，禁用 Cache 并 Warn。默认值 `true` 若未被显式设置，不触发降级（依赖显式设置标记）。
 
 ### 2.5 简单静态目录模式
 
@@ -116,7 +133,7 @@ environment:
 规则：
 
 - 简单变量只生成一条规则，名称为 `env-static`。
-- 如果设置了 `TUNNEL_CACHE_RULES`，则简单规则变量（`HOSTS`、`PATH_PREFIXES`、`PATHS`、`EXTENSIONS`、`METHODS`、`TTL`、`GRACE`、`KEEP`、`IGNORE_NO_CACHE`、`ANONYMOUS_ONLY`、`CLOUDFLARE_TTL`）必须为空，否则启动失败，避免两套规则来源冲突。需要全局默认时用 `TUNNEL_CACHE_DEFAULT_TTL`/`DEFAULT_GRACE`/`DEFAULT_KEEP`。
+- 如果设置了 `TUNNEL_CACHE_RULES`，则简单规则变量（`HOSTS`、`PATH_PREFIXES`、`PATHS`、`EXTENSIONS`、`METHODS`、`TTL`、`GRACE`、`KEEP`、`IGNORE_NO_CACHE`、`ANONYMOUS_ONLY`、`CLOUDFLARE_TTL`）必须为空，否则返回 CFG-004 错误；集成层按 D55 禁用 Cache 并 Warn，避免两套规则来源冲突。需要全局默认时用 `TUNNEL_CACHE_DEFAULT_TTL`/`DEFAULT_GRACE`/`DEFAULT_KEEP`。
 - 全局存储/探测/观测变量（`MAX_SIZE`、`DISK_PATH`、`PROBE_*`、`X_CACHE_HEADER` 等）对两种模式都生效。
 - `TUNNEL_CACHE_PATH_PREFIXES` 和 `TUNNEL_CACHE_PATHS` 至少提供一个，否则简单模式不生效。
 - Host 大小写不敏感；`*` 表示所有 host，建议在多应用环境中显式列出。
@@ -202,7 +219,7 @@ cache:
 - `paths`：精确路径（`EscapedPath`）。
 - `extensions`：可选附加过滤（例如 `[".css", ".js", ".webp"]`）；只有同时命中 host/路径规则才生效，不能单独构成缓存规则。
 - `methods`：默认 `GET`、`HEAD`。
-- `request_headers`：全部条件必须命中；缺失头不命中；头名大小写不敏感，值按 OWS 裁剪后做大小写不敏感的精确比较；同一头有多个字段值时，所有值都必须等于期望值，否则不命中（逗号列表不会自动拆分）。非法头名或仅大小写不同的重复条件启动失败（CFG-005）。`Host` 请使用 `hosts` 表达，`request_headers` 只检查 `req.Header`。YAML 与 JSON 规则模式均支持该字段，解析结果一致（D44 Accepted）。
+- `request_headers`：全部条件必须命中；缺失头不命中；头名大小写不敏感，值按 OWS 裁剪后做大小写不敏感的精确比较；同一头有多个字段值时，所有值都必须等于期望值，否则不命中（逗号列表不会自动拆分）。非法头名或仅大小写不同的重复条件返回错误（CFG-005）；集成层按 D55 禁用 Cache 并 Warn。`Host` 请使用 `hosts` 表达，`request_headers` 只检查 `req.Header`。YAML 与 JSON 规则模式均支持该字段，解析结果一致（D44 Accepted）。
 - 响应头规则匹配条件不属于 v1（D44）；响应侧安全检查由统一响应准入独立执行，不因收窄减少。
 - 规则按数组顺序匹配，第一条命中生效。
 - 未匹配任何规则 → BYPASS。
@@ -227,33 +244,43 @@ cache:
 
 - 尺寸：数字（支持小数，如 `1.5GiB`，结果截断为整数字节）+ 可选单位；二进制 `KiB`/`MiB`/`GiB`/`TiB`（1024 进制），十进制 `KB`/`MB`/`GB`/`TB`（1000 进制），无单位或 `B` 按字节。
 - 时长：Go duration 语法（`30s`、`5m`、`1h`、`24h`、`1.5h`），额外支持 `d`（天）和 `w`（周）后缀，如 `1d`、`2w`；负数非法。
-- 解析失败 → 启动失败，指出字段名。
+- 解析失败 → 返回字段级错误；集成层按 D55 禁用 Cache 并 Warn（指出字段名，不输出值）。
 
 ## 5. 校验规则
 
-| 条件 | 行为 |
+| 条件 | 行为（D55：Cache 专属错误一律降级，Tunnel 继续） |
 | --- | --- |
-| `probe.enabled=true` 且 `cache.enabled=false` | 启动失败 |
-| `min_interval > max_interval` | 启动失败 |
-| `max_object_size > max_size` | 启动失败 |
-| `min_free_bytes < 0` | 启动失败 |
+| `probe.enabled=true` 且 `cache.enabled=false` | Warn `reason=config_invalid`；禁用 Cache |
+| `min_interval > max_interval` | Warn `reason=config_invalid`；禁用 Cache |
+| `max_object_size > max_size` | Warn `reason=config_invalid`；禁用 Cache |
+| `min_free_bytes < 0` | Warn `reason=config_invalid`；禁用 Cache |
 | 可用空间低于 `min_free_bytes` | 停止新写入；已有对象仍可读取；空间恢复后由维护检查恢复 |
-| `ttl/grace/keep` 为负 | 启动失败 |
-| `concurrency <= 0` 或 `rate <= 0` | 启动失败 |
-| `hosts` 中含非法 DNS/IP、非法端口、URL 或部分通配符 | 启动失败；仅允许单独的 `*` 表示任意 host |
-| `admin.enabled=true` 且 listen 非 loopback 且无 token | 启动失败 |
-| `admin.listen` host 为空（如 `:8080`，监听所有接口） | 视为非 loopback，必须配置 token，否则启动失败 |
-| `admin.token_file` 存在但不可读 | 启动失败 |
-| `admin.token_file` 权限含 group/world 可访问位 | 启动失败（要求 `chmod 600`） |
-| 规则名为空或重复 | 启动失败 |
-| 任何规则（简单模式、JSON、YAML 均如此）未设置 `path_prefixes` 和 `paths` | 启动失败 |
-| `enabled=true` 但没有任何规则 | 启动失败 |
-| `probe.scheduler` 不是 `edf` | 启动失败 |
-| 规则同时设置 `assume_public_media=true` 和 `allow_cookie_public=true` | 启动失败（第一版不支持） |
-| 缓存目录不可写 | 记录错误，禁用缓存，Tunnel 继续 |
-| 元数据恢复失败 | 记录错误，禁用/清理失败对象，Tunnel 继续 |
-| 未知字段（独立缓存文件） | 启动失败 |
-| 未知字段（主配置） | 至少 warning |
+| `ttl/grace/keep` 为负 | Warn `reason=config_invalid`；禁用 Cache |
+| `concurrency <= 0` 或 `rate <= 0` | Warn `reason=config_invalid`；禁用 Cache |
+| `hosts` 中含非法 DNS/IP、非法端口、URL 或部分通配符 | Warn `reason=config_invalid`；禁用 Cache；仅允许单独的 `*` 表示任意 host |
+| `admin.enabled=true` 且 listen 非 loopback 且无 token | Warn `reason=config_invalid`；禁用 Cache |
+| `admin.listen` host 为空（如 `:8080`，监听所有接口） | 视为非 loopback，必须配置 token，否则 Warn + 禁用 Cache |
+| `admin.token_file` 存在但不可读 | Warn `reason=config_invalid`；禁用 Cache |
+| `admin.token_file` 权限含 group/world 可访问位 | Warn `reason=config_invalid`；禁用 Cache（要求 `chmod 600`） |
+| 规则名为空或重复 | Warn `reason=config_invalid`；禁用 Cache |
+| 任何规则（简单模式、JSON、YAML 均如此）未设置 `path_prefixes` 和 `paths` | Warn `reason=config_invalid`；禁用 Cache |
+| `enabled=true` 但没有任何规则 | Warn `reason=config_invalid`；禁用 Cache |
+| `probe.scheduler` 不是 `edf` | Warn `reason=config_invalid`；禁用 Cache |
+| 规则同时设置 `assume_public_media=true` 和 `allow_cookie_public=true` | Warn `reason=config_invalid`；禁用 Cache |
+| 缓存目录不可写 | 记录错误，禁用缓存，Tunnel 继续（LIFE-002） |
+| 元数据恢复失败 | 记录错误，禁用/清理失败对象，Tunnel 继续（LIFE-002） |
+| 未知字段（独立缓存文件） | 解析器仍严格报错；Warn `reason=config_invalid`；禁用 Cache |
+| 未知字段（主配置 `cache:` 子树） | 解析器严格报错；Warn `reason=config_invalid`；禁用 Cache；Tunnel 继续 |
+
+### 5.1 配置错误处理（D55）
+
+所有 Cache 专属配置/规则/Engine/Store 初始化错误：**禁用 Cache + 启动期 Warn，Tunnel 继续正常启动**，不得 fail-fast，不得静默。
+
+- 解析器保持严格：`FromEnv` / `Load` / `Validate` 仍返回错误；由 Tunnel 集成层降级。
+- Cloudflared 自身配置错误不受影响，仍按原规则 fail-fast。
+- Warn 字段：`component=cache event=cache_disabled reason=<枚举> sources=<静态来源列表>`；`sources` 仅包含存在的来源，顺序固定为 `main,standalone,env`，不输出配置值、路径、环境变量值、规则名或敏感头。
+- `reason` 枚举：`config_unreadable`、`config_invalid`、`config_conflict`、`config_too_large`、`config_unsupported`、`store_init_failed`。
+- `config_unsupported` 仅由**用户显式设置**触发（环境变量、YAML、JSON 等来源统一记录显式状态）；默认值不触发，不改变现有默认值（例如 `metrics` 默认 `true` 不触发）。
 
 ## 6. JSON 规则（环境变量）
 
@@ -304,8 +331,8 @@ cache:
 约束：
 
 - 环境变量中不得放 token、Cookie、Authorization。
-- JSON 解析失败 → 启动失败。
-- 未知字段 → 启动失败。
+- JSON 解析失败 → 返回错误；集成层按 D55 禁用 Cache 并 Warn。
+- 未知字段 → 返回错误；集成层按 D55 禁用 Cache 并 Warn。
 
 ## 7. 推荐示例
 
@@ -349,9 +376,9 @@ cache:
 
 此时 `/assets` 每次复用都会用 ETag 验证，收益是避免重复传输 Body。若确认要获得 TTL 命中，可按 Accepted 决策 D24 显式将 `ignore_origin_no_cache` 改为 `true`，但仅适用于确认可公开共享的资源。
 
-### 7.2 GoToSocial 公开媒体 opt-in（需用户确认；主动探测为未来增强）
+### 7.2 GoToSocial 公开媒体 opt-in（需用户确认；主动探测已 Abandoned）
 
-> 此示例的 `probe.enabled` 仅描述未来 PROBE 实现后的配置；v1 不执行主动探测。未实现 PROBE 时，媒体变化检测依赖 TTL 到期后的正常请求回源和人工 PURGE。
+> 此示例的 `probe.enabled` 属于已 `Abandoned` 的功能；当前不执行主动探测，显式启用按 D55/PD-07 触发 `config_unsupported`。媒体变化检测依赖 TTL 到期后的正常请求回源和人工 PURGE。
 
 ```yaml
 cache:
@@ -460,11 +487,11 @@ Linux（本机实测 `getconf ARG_MAX = 2097152`，`PAGE_SIZE = 4096`）：
 
 | 项目 | 建议值 | 行为 |
 | --- | --- | --- |
-| `TUNNEL_CACHE_RULES` 内联 JSON | 硬上限 64 KiB | 超过启动失败，提示改用文件 |
+| `TUNNEL_CACHE_RULES` 内联 JSON | 硬上限 64 KiB | 超过时按 D55 禁用 Cache 并 Warn，提示改用文件 |
 | 内联 JSON 警告阈值 | 8 KiB | 记录 warning，建议改用 `TUNNEL_CACHE_RULES_FILE` |
-| 单个配置文件 | 4 MiB | 超过启动失败 |
-| 规则数量 | 1000 条 | 超过启动失败 |
-| 单条规则大小 | 8 KiB | 超过启动失败 |
+| 单个配置文件 | 4 MiB | 超过时按 D55 禁用 Cache 并 Warn |
+| 规则数量 | 1000 条 | 超过时按 D55 禁用 Cache 并 Warn |
+| 单条规则大小 | 8 KiB | 超过时按 D55 禁用 Cache 并 Warn |
 
 这些是本项目自己的保护阈值，不是 OS 极限；目的是提前失败并给出可操作的错误。
 

@@ -4,6 +4,10 @@
 
 管理规范见 `decision-management.md`：对象类型、状态轴、Gate、关系与校验规则。**PD 状态唯一事实来源是 `decision-register.md`。**
 
+> 2026-12-13：D55 Accepted（Cache Best-Effort）。本目录中所有针对 **Cache 专属配置错误** 的 fail-fast 建议/裁决（PD-07、F-053、F-054、F-061、ADJ-10 等）由 D55 取代：改为“禁用 Cache + Warn，Tunnel 继续”；历史条目保留为记录。Cloudflared 自身配置错误仍 fail-fast。
+>
+> **2026-12-17 范围收敛：** `docs/feature-status.md` 是当前功能状态的权威汇总。已 `Abandoned` 的未实现产品功能包括 ACC-2B-4、ACC-2C/ACC-2D、T8/T9/T10/T14 等；E-002/E-003 采样执行不在 0.1.0 范围且非交付阻断；T11/T13、真实 CI/GHCR/Release 验证、漏洞扫描等验收/发布验证工作为 `Pending`（不标 Abandoned）。T5b/T6/T7/F8/D55-F1/CFG-006 均已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）；对应文件保留历史设计/评审记录。
+
 ## 1. 文件
 
 | 文件 | 作用 | 状态源 |
@@ -32,11 +36,26 @@
 | `t4-implementation-plan-independent-review.md` | T4 计划独立审查（2026-12-11 历史记录；R-01/R-02/R-04 已由 D52 关闭） | 审查记录 |
 | `t5-implementation-plan.md` | T5 单请求 MISS 写入实施计划：推送式流写入、Engine 最小接线、EOF/Trailer/长度校验、错误隔离；含 2026.12.0 D42a 复验（已实现并验收 2026-12-12；D53；生产生命周期集成待办） | 实施计划 |
 | `t5-test-matrix.md` | T5 单请求 MISS 写入测试矩阵（已执行并通过并验收 2026-12-12） | 测试规格 |
-| `t6-implementation-plan.md` | T6 HIT + MISS singleflight 实施计划：HIT 合成/Age 重算/新鲜度门控/客户端条件旁路/singleflight（D54 冻结；已实现，待验收） | 实施计划 |
-| `t6-test-matrix.md` | T6 HIT + MISS singleflight 测试矩阵（D54 冻结；已实现，待验收） | 测试规格 |
+| `t6-implementation-plan.md` | T6 HIT + MISS singleflight 实施计划：HIT 合成/Age 重算/新鲜度门控/客户端条件旁路/singleflight（D54 冻结；`Accepted`，独立复审 2026-12-17；P3 留档） | 实施计划 |
+| `t6-test-matrix.md` | T6 HIT + MISS singleflight 测试矩阵（D54 冻结；`Accepted`，独立复审 2026-12-17；P3 留档） | 测试规格 |
 | `r01-pd01-variant-metadata-options.md` | Variant 持久化方案分析（历史；D52 已采纳每 Variant 独立布局） | 决策材料 |
 | `r02-fsync-rename-durability-options.md` | fsync/rename durability 分析（历史；D52 已冻结 none/sync、Linux-only） | 决策材料 |
+| `d55-requirements-reference-revision.md` | D55 需求与引用修订记录（已应用：CFG-003/004/005/007/008/009、LIFE-002 补注、新增 LIFE-005） | 修订记录 |
+| `d55-f1-test-design.md` | D55 / F1 Best-Effort 集成层测试设计（`Accepted`，最终独立复审 2026-12-17；Orchestrator 关闭集成测试受 B-4 约束保留为 P3 证据边界） | 测试规格 |
 | `project-implementation-audit.md` | 项目级技术审查（2026-12-11，只读；不改变决策状态） | 审查记录 |
+| `cfg006-design.md` | CFG-006 配置接线设计（D56 Accepted 2026-12-15）：两阶段来源、空内容边界、来源级 CFG-004、日志脱敏 | 设计（Accepted） |
+| `cfg006-decisions.md` | CFG6-01～CFG6-13 决策记录（Accepted 2026-12-15，含批准记录与链接） | 决策记录 |
+| `cfg006-test-plan.md` | CFG-006 测试矩阵（`C6-*`）与实施任务拆分 T-CFG6-1..8；B-1～B-4 已裁决（实现与 `cfg6_*_test.go` 存在，真实启动链路集成证据待补） | 测试规格 |
+| `t7-implementation-plan.md` | T7 条件再验证实施与验收记录（`Accepted`，最终独立复审 2026-12-17；批次 A/B 生产维护与 sampler 修复已验收；阶段 7 TDD 红灯证据缺失保留为过程偏差 P3） | 实施记录 |
+| `t7-test-matrix.md` | T7 测试映射与证据记录（`Accepted`，最终独立复审 2026-12-17；阶段 7 红灯证据缺失保留为过程偏差 P3） | 测试规格 |
+| `acc-2b-4-runtime-identity-design.md` | ACC-2B-4 运行实例身份验证设计（**Abandoned（2026-12-17）**；含 v1–v16 历史草案与设计阻断，不冻结/不实施/不采集 fixture） | 历史设计（Abandoned） |
+| `e003-pd02-pd04-sampling-plan.md` | E-003 PD-02/PD-04 采样方案（方案 Accepted 历史记录；**执行不在 0.1.0 范围，非产品功能/非交付阻断**，不采样/不部署） | 历史方案（采样范围外） |
+| `e003-test-tunnel-verification-plan.md` | E-003 Test Tunnel 验证计划（**执行不在 0.1.0 范围，非交付阻断**；历史计划） | 历史计划（采样范围外） |
+| `e002-e003-sampling-plan.md` | E-002/E-003 采样计划与记录模板（**执行不在 0.1.0 范围，非交付阻断**；历史计划，`planned` 状态为当时快照） | 历史计划（采样范围外） |
+| `e002-e003-sampler-design.md` | E-002/E-003 临时只读采样器设计（**未实现、不在 0.1.0 范围**；历史设计稿） | 历史设计（范围外） |
+| `e002-e003-runbook.md` | E-002/E-003 采样运行手册（**不再用于部署或采样、不在 0.1.0 范围**；历史记录） | 历史手册（范围外） |
+| `pd01-pd02-variant-lookup-review.md` | PD-01/PD-02/Variant Lookup 只读专项架构审查（历史审查记录，不改变决策状态） | 历史审查记录 |
+| `image-test-memo.md` | 测试镜像部署与实机验证操作说明（当前测试候选 2026.12.0；隔离测试环境，不发布 0.1.0） | 操作说明（当前） |
 | `pending-decisions.md` | 开放决策视图（仅 `proposed` / `pending-evidence`） | 由登记册派生 |
 | `findings.md` | 统一问题台账；稳定 F-ID；保留全部来源编号 | F 状态源 |
 | `adjudication.md` | 问题裁决记录；RFC A/B/C/D/E/F 分类；被驳回的审计结论 | 裁决事实 |

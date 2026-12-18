@@ -314,7 +314,7 @@ GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 ### 13.2 冻结实现约定
 
 1. **配置、限额与账本**
-   - `Config.MinFreeBytes int64`：单位 bytes，默认 `0`（不启用主动阈值），`< 0` 启动失败（CFG-005）。解析入口：`TUNNEL_CACHE_MIN_FREE_BYTES`、YAML `min_free_bytes`、`ConfigLayer` 与 legacy `yamlCache`；D43 字段同步测试必须覆盖；`docs/config-reference.md` 同步。
+   - `Config.MinFreeBytes int64`：单位 bytes，默认 `0`（不启用主动阈值），`< 0` 返回 CFG-005 错误，集成层按 D55 禁用 Cache + Warn。解析入口：`TUNNEL_CACHE_MIN_FREE_BYTES`、YAML `min_free_bytes`、`ConfigLayer` 与 legacy `yamlCache`；D43 字段同步测试必须覆盖；`docs/config-reference.md` 同步。
    - 增加 `storeLimits{MaxSize, MaxObjectSize, MinFreeBytes}` 与 `newStoreWithLimits`；`newStore` 保持无限额以兼容 T4a–T4d 测试。有效对象上限取 `limits.MaxObjectSize` 与 `commitObject` 参数的较小非零值。
    - `usage` = 索引 Body 长度 + metadata 文件大小 + trash 实测字节；`reserved` = 在途提交预留。`publishedObject` 增加 metadata 字节数。
    - recover 成功后重算 usage（metadata `stat` + trash 遍历；tmp 已被清理）。

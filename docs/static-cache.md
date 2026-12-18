@@ -3,6 +3,8 @@
 > 本文定义项目的核心定位、设计参考来源，以及如何与 cloudflared 结合。
 > 需求编号见 `requirements.md`；配置见 `config-reference.md`。
 > 原则：参考成熟缓存实现，但不硬套 nginx，也不追求 nginx 配置兼容。
+>
+> **范围收敛（2026-12-17）：** 后台主动 PROBE、Admin/PURGE/BAN、stale/后台刷新、多架构等未实现产品功能已标记 `Abandoned`；真实环境验证等验收/发布验证工作为 `Pending`（非产品功能，不标 Abandoned）；本文相关设计保留为历史参考。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 定位
 
@@ -63,7 +65,7 @@ cloudflared-cache 是一个**面向静态文件和显式配置目录的源站缓
 
 ### 3.2 Origin 与探测
 
-> 后台主动 PROBE 已 Deferred from v1；以下探测接入设计只在未来批准实现 PROBE 时适用。
+> 后台主动 PROBE 已于 2026-12-17 标记 `Abandoned`（原 Deferred from v1）；以下探测接入设计仅保留为历史参考，不会实施。
 
 - 用户请求的 origin 是未包裹的 `ingress.HTTPOriginProxy`。
 - 后台探测/刷新直接调用该 origin，不会递归进入缓存。
@@ -121,7 +123,7 @@ environment:
 
 - 常用静态目录用独立变量（`HOSTS`、`PATH_PREFIXES`、`PATHS`、`EXTENSIONS`、`TTL`、`GRACE`、`KEEP`）；
 - 多规则/复杂条件才用 `TUNNEL_CACHE_RULES` JSON；
-- 两套规则来源同时设置时启动失败，避免歧义；
+- 两套规则来源同时设置时返回 CFG-004 错误；集成层按 D55 禁用 Cache 并 Warn，避免歧义；
 - 全局存储/观测变量对两种模式都生效；
 - 环境变量中不得放 token、Cookie、Authorization。
 
@@ -182,7 +184,7 @@ environment:
 - 优先级：`s-maxage` > `max-age` > `Expires` > 规则 TTL 回退；
 - 支持 ETag / Last-Modified 条件验证；
 - 304 保留 Body 并合并头；
-- 无 Validator 时的周期性 SHA-256 探测属于可选后续增强（Deferred from v1）；v1 依靠 TTL，过期后由正常请求回源。
+- 无 Validator 时的周期性 SHA-256 探测属于原可选后续增强（Deferred from v1，现于 2026-12-17 标记 `Abandoned`）；当前依靠 TTL，过期后由正常请求回源。
 
 ### 4.4 并发与降级
 
@@ -210,7 +212,7 @@ environment:
 | 缓存锁 | `proxy_cache_lock` | singleflight |
 | 后台更新 | `proxy_cache_background_update` | stale + refresh |
 | 主动清理 | 需 `ngx_cache_purge` | 内置 Admin |
-| 变化检测 | 无 | 可选 SHA-256 PROBE（Deferred from v1） |
+| 变化检测 | 无 | 原可选 SHA-256 PROBE（已 Abandoned） |
 | Range | 可从缓存提供 | v1 旁路，v2 从完整对象提供 |
 | 强制忽略头 | `proxy_ignore_headers` | 不提供 |
 | 多节点 | 依赖共享存储 | 第一版单实例 |

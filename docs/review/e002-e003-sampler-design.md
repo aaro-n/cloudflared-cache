@@ -14,7 +14,7 @@
 | `Proxy.roundTrip` | `proxy/proxy.go` L71–76；若存在 `cacheEngine`，调用 `cacheEngine.RoundTrip(req, origin)` |
 | `cache.Engine.RoundTrip` | `cache/engine.go` L38；当前是透传骨架；`Enabled=false` 时直接 `origin.RoundTrip` |
 | `ingress.httpService.RoundTrip` | `ingress/origin_proxy.go` L35–58；在 Engine 之后改写 URL.Host、X-Forwarded-Host、Host 与 SNI |
-| Engine 创建 | `cmd/cloudflared/tunnel/configuration.go` L274–298；仅当 `cache.Requested(env)` 为真时创建 |
+| Engine 创建 | `cmd/cloudflared/tunnel/configuration.go` 调用 `cache.SetupWithSources`（主配置节点 + CLI selector）；存在 payload source 或启用请求时创建透传 Engine |
 
 由此确认两个观测点都在 `cache.Engine.RoundTrip` 内：
 
@@ -36,7 +36,7 @@ TUNNEL_CACHE_SAMPLE=both
 TUNNEL_CACHE_SAMPLE_OUT=/var/tmp/cache-sample.json
 ```
 
-不要设置 `TUNNEL_CACHE_ENABLED=false`：`cache.Requested` 会因此拒绝创建 Engine。默认 `Enabled=false` 时 Engine 已是严格透传。
+单独设置 `TUNNEL_CACHE_ENABLED=false` 时不构成 payload source，不请求加载也不会创建 Engine；与 `TUNNEL_CACHE_RULES`/`TUNNEL_CACHE_RULES_FILE` 等 payload source 共存时仍会创建 Engine，但最终配置保持 `Enabled=false`。默认 `Enabled=false` 时 Engine 已是严格透传；Engine 被创建只表示透传 Engine 存在，不等于 Store 已打开或缓存已经启用。
 
 ## 3. 采样器结构
 

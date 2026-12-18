@@ -5,6 +5,8 @@
 - 说明：证据对象有独立身份，记录环境、输入、结果与结论。**未实际运行的实验不得标记为 `completed`。**
 - 当前状态：全部为 `planned`，尚无 `completed`。
 
+> **范围收敛（2026-12-17）：** E-002/E-003 外部采样执行不再属于 0.1.0 工作范围，且不作为 0.1.0 交付阻断；下表与 YAML 中的 `planned` 保留为历史登记值（不得宣称完成，缺失证据未取得）。PD-02/PD-04 保持 `Accepted + evidence_status=needed` 历史事实，缺口已由维护者按 D57 接受；E-001 已由 D50 信息化。实际功能状态、`Pending` 发布验证与范围说明见 [`feature-status.md`](../feature-status.md)。
+
 ## 总表
 
 | ID | 标题 | status | method | informs | validates |

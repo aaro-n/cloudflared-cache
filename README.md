@@ -1,13 +1,14 @@
 # cloudflared-cache
 
-在 cloudflared 的 HTTP 源站请求路径中增加一个**默认关闭、安全优先、资源有界**的本地 HTTP 缓存层。
+在 cloudflared 的 HTTP 源站请求路径中增加一个**默认关闭、安全优先、资源有界**的本地 HTTP 缓存层（当前实际实现范围与验收状态见 [`docs/feature-status.md`](docs/feature-status.md)）。
 
-核心定位：**静态文件 / 指定目录缓存**。参考 nginx `proxy_cache`、Varnish、ATS、Souin、Trickster 等实现，但以 cloudflared 的 RoundTripper、ingress、配置和生命周期为准，不追求 nginx 兼容。只缓存显式配置的路径或目录，未匹配一律旁路；无 Validator 的周期性 SHA-256 主动探测已 Deferred from v1，属于后续可选增强。
+核心定位：**静态文件 / 指定目录缓存**。参考 nginx `proxy_cache`、Varnish、ATS、Souin、Trickster 等实现，但以 cloudflared 的 RoundTripper、ingress、配置和生命周期为准，不追求 nginx 兼容。只缓存显式配置的路径或目录，未匹配一律旁路。周期性 SHA-256 主动探测（PROBE）已从“后续可选增强”进一步收敛为 **Abandoned**，不纳入项目范围。
 
 - 部署形态：本项目仓库不保存上游代码，发布时按 tag + commit 拉取官方 cloudflared，复制 `cache/`、应用 `patches/` 组装后编译成单二进制；缓存模块路径 `github.com/cloudflare/cloudflared/cache`。不引入 Nginx/Traefik/Souin。
-- 当前阶段：成熟项目研究与总体设计已收敛；T1–T3d/D50 已实现，T4 存储设计已由 D52 冻结，T4a–T4e 已实现，T4f 未开始。
-- 当前状态：`Engine.RoundTrip` 仍不 lookup/store/HIT；存储、MISS/HIT、singleflight、304、stale、Admin 与指标尚未实现。
-- 自动化状态：test-image/release-image 工作流已存在；每日上游同步 PR、漏洞扫描和完整发布流程尚未落地。
+- 当前阶段（2026-12-17）：项目范围已收敛。T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链 ACC-2A（方案）/ACC-2B-1/2/3 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）。
+- 当前状态：`Engine.RoundTrip` 已接入存储、MISS/HIT、singleflight 与条件再验证；真实 CI/Registry/Release 验证与 GoToSocial 真实 E2E 均未执行，状态为 `Pending`；外部采样执行不再属于 0.1.0 范围（非交付阻断）。**ACC-2B-4 运行实例身份验证已 `Abandoned`**（0.1.0 不需要验证部署后的 Docker 容器/文件系统；历史设计保留）。
+- 自动化状态：test-image/release-image 工作流与本地身份工具已实现并随 ACC-2B-1/2/3 接受；每日自动上游同步 PR 已 `Abandoned`；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行）。
+- 0.1.0 准入：`Blocked`（功能验收已完成；待完成发布交付验证（真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Release 流程）与 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件）；完整范围、状态定义与证据见 [`docs/feature-status.md`](docs/feature-status.md)。
 - 上游基线（D51）：`cloudflared 2026.12.0`（commit `735442ba3f83806cb7e9c350d94b1b3904de1638`，Go `1.27.4`）
 
 ## 文档导航
@@ -16,6 +17,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [`docs/feature-status.md`](docs/feature-status.md) | **当前功能状态总表、Abandoned 范围收敛与 0.1.0 阻断**（权威状态汇总） |
 | [`docs/ai-development.md`](docs/ai-development.md) | AI 辅助开发方法：TDD、详细日志、多 agent review、plan/goal、完成定义 |
 | [`docs/cloudflared-cache-ai-agent-spec-v0.1.0.md`](docs/cloudflared-cache-ai-agent-spec-v0.1.0.md) | 缓存功能汇总执行草案；与 Accepted 决策冲突时以 requirements/decisions 为准 |
 | [`docs/requirements.md`](docs/requirements.md) | 合并规范、讨论增量、GTS 实测后的需求基线与验收条件 |
@@ -41,7 +43,7 @@
 
 - `/assets/*`：`Cache-Control: no-cache` + `ETag`，支持 `If-None-Match`/304。可安全缓存，但默认每次需验证；要获得 TTL 命中需显式 `ignore_origin_no_cache`。
 - `/fileserver/*` 本地存储：**没有 Cache-Control、没有 ETag、没有 Last-Modified**，只有 Content-Type/Content-Length/Accept-Ranges。
-  - 主动 GET + SHA-256 探测曾作为一致性增强方案，但已 Deferred from v1；v1 不承诺 TTL 内提前发现同长度变化。
+  - 主动 GET + SHA-256 探测曾作为一致性增强方案，但已 Deferred from v1 并于 2026-12-17 标记 Abandoned；不再实现，也不承诺 TTL 内提前发现同长度变化。
   - 但 GoToSocial 官方文档把该路径视为 `private`，且 `GetFile` 只校验账号/域名，不校验帖子可见性。共享缓存它需要用户明确接受隐私取舍。
   - 第一版默认**不缓存** `/fileserver`；可选的“匿名只读缓存”见 [`docs/gotosocial.md`](docs/gotosocial.md)。
 - `/fileserver/*` S3 模式：返回 `302` + 预签名 URL + `Cache-Control: private`，第一版必须旁路。
@@ -57,9 +59,9 @@
 | 配置方式 | 环境变量优先：简单目录用 `TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`EXTENSIONS`/`TTL`；复杂规则用 `TUNNEL_CACHE_RULES` JSON；10+ 站点用挂载文件；YAML 兼容 |
 | 规则模型 | 参考 Cloudflare Cache Rules 和 CloudFront cache policies，但采用第一条匹配生效、结构化字段、默认安全 |
 | 初始目标 | GoToSocial：`/assets/*` 缓存；`/api/*` 等绕过；`/fileserver/*` 默认关闭 |
-| Cloudflare 头 | 可选注入 `Cloudflare-CDN-Cache-Control`，默认关闭 |
+| Cloudflare 头 | 可选注入 `Cloudflare-CDN-Cache-Control`，默认关闭（已 Abandoned，不实现） |
 | 资源预算 | 先按 128 MB 总 RSS 设计；32 MB 不作为稳定目标 |
-| 上游维护 | 独立缓存引擎 + 薄补丁层 + 组装脚本 + 每日自动检测 |
+| 上游维护 | 独立缓存引擎 + 薄补丁层 + 组装脚本；自动上游同步 PR 已 Abandoned；漏洞扫描与真实 CI/GHCR/Release 验证为 Pending |
 | 接入方式 | 仓库不保存上游代码；CI 按 tag+commit 拉取 + 复制 `cache/` + 应用 `patches/`（D40） |
 | 发布形态 | 独立组装仓库；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 二进制（D41） |
 
@@ -86,18 +88,18 @@
 ```
 cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── cache/                    # 缓存引擎源码（组装时复制进上游模块）
-├── patches/                  # 4 个补丁文件（0002 预留）
-├── scripts/                  # 上游检测/组装/门禁（发布流程待落地）
-├── .github/                  # test-image/release-image 工作流；上游同步/漏洞扫描待落地
-├── docs/                     # 需求、决策、架构、配置、测试、运维、上游维护
+├── patches/                  # 6 个补丁文件（0001–0006）与 series
+├── scripts/                  # 上游检测/组装/门禁、buildmanifest、imageidentity
+├── .github/                  # test-image/release-image 工作流（真实 CI/GHCR/Release 验证 Pending）
+├── docs/                     # 需求、决策、架构、配置、测试、运维、功能状态与上游维护
 ├── upstream.lock             # 上游 tag + commit + go 版本
 ├── .build/                   # 组装产物与上游代码（git 忽略）
 └── README.md
 ```
 
-`cache/` 是本仓库的自有包；组装时复制到上游模块内，成为 `github.com/cloudflare/cloudflared/cache`，因此 `go build ./...`、`go test ./...` 按普通包工作，不需要 `replace`/`go.work`/overlay。当前仓库有 4 个补丁文件（0001、0003、0004、0005）；0002 仍预留，且每次组装都必须重新验证补丁。
+`cache/` 是本仓库的自有包；组装时复制到上游模块内，成为 `github.com/cloudflare/cloudflared/cache`，因此 `go build ./...`、`go test ./...` 按普通包工作，不需要 `replace`/`go.work`/overlay。当前仓库有 6 个补丁文件（0001–0006）与 `patches/series`，每次组装都必须重新验证补丁。
 
-上游代码不进入本仓库：目标流程是按 `upstream.lock` 的 tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41）。test-image/release-image 工作流已存在；上游同步 PR、漏洞扫描和完整发布流程尚未落地。
+上游代码不进入本仓库：目标流程是按 `upstream.lock` 的 tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41）。test-image/release-image 工作流已存在；自动上游同步 PR 已 `Abandoned`；真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行，不得宣称已验证）。
 
 ## 构建与测试
 
@@ -114,7 +116,8 @@ GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 
 ## 下一步
 
-1. 决策状态见 [`docs/decisions.md`](docs/decisions.md)：D42/D43/D44/D50/D51/D52 已 Accepted；PD-01 B（AE-only）已 Accepted；PD-02/12/17 等在对应后续阶段决定。
-2. 代码现状：T1–T3d/D50 已实现；`Engine.RoundTrip` 仍不 lookup/store/HIT。T4 设计已冻结，下一步是 T4a。
-3. 按 [`docs/review/t4-implementation-plan.md`](docs/review/t4-implementation-plan.md) 与 [`docs/review/t4-test-matrix.md`](docs/review/t4-test-matrix.md) 实施 T4a–T4f；T4 完成不等于开放 HIT/MISS。
-   - 默认只启用 `/assets` 安全配置，`/fileserver` 保持关闭；周期性主动 PROBE 属于 v1 后可选增强。
+1. **当前功能状态以 [`docs/feature-status.md`](docs/feature-status.md) 为准**：已实现、已 Accepted、`Implemented / Pending Review` 与 `Abandoned` 均有清单和证据。
+2. 0.1.0（M0 受控试点）范围只包括已实现功能；未实现的 T8/T9/T10/T14、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等已 `Abandoned`；T11/T13、漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（验收/发布验证工作，不是产品功能，不标 Abandoned）。其中：T13 的最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）属于 0.1.0 准入；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件；完整 T13 E2E 不因 0.1.0 恢复。E-002/E-003 外部采样执行不在 0.1.0 范围且非交付阻断；PD-02/PD-04 仍为 `Accepted + evidence_status=needed` 历史事实，不得声称缺失证据已取得。
+3. 0.1.0 准入仍为 `Blocked`：功能验收已完成（T5b/T6/T7/F8/D55-F1/CFG-006 均 `Accepted`），待完成 T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）及真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证（均 `Pending`，未执行）；不将未执行验证或 Abandoned 项冒充完成。
+4. 决策状态见 [`docs/decisions.md`](docs/decisions.md) 与 [`docs/review/decision-register.md`](docs/review/decision-register.md)；历史 Accepted/Proposed 记录保留，但对应未实现的 `Abandoned` 功能不再实施。
+   - 默认只启用 `/assets` 安全配置，`/fileserver` 保持关闭；周期性主动 PROBE 不再计划实现。

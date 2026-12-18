@@ -55,7 +55,7 @@
 - 无法安全解析的请求字段：BYPASS。
 - 缓存状态不一致或校验失败：BYPASS 或 MISS。
 - 持久化数据无法验证：BYPASS 或重新获取。
-- 配置显式启用了未实现功能：启动失败（fail-fast），不是 BYPASS。
+- 配置显式启用了未实现功能：D55 下禁用 Cache + Warn，Tunnel 继续（不是 BYPASS，也不 fail-fast）。
 
 ### 2.3 测试先于实现（TDD seam）
 

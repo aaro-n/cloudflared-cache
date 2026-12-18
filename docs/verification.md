@@ -2,6 +2,72 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-17：T7 / D55-F1 批次 A/B 最终独立只读复审结论
+
+- 复审范围：批次 A（Store 生产维护闭环：普通 `bodyRetry`、`trashRetry`、ENOSPC/EDQUOT `writable` 恢复与生产触发路径）与批次 B（Sampler 停止等待、`Engine.Close` 生命周期）；只读复审，未修改文件。
+- 结论：**T7 `Accepted`；D55/F1 `Accepted`**；未发现 P0/P1 运行时缺陷。已 Accepted 的 T5b、T6、F8、CFG-006 不在本轮复审范围。
+- 保留的非阻断项（P3/证据边界）：
+  - T7 阶段 7 TDD 红灯证据缺失保留为过程偏差，不改变验收结论；
+  - D55/F1 Orchestrator `CloseBounded`/`WaitForShutdown` 集成测试受 CFG6 B-4（不新增上游测试文件）约束，保留为证据边界；
+  - 缓存暂时无法写入属于 Cache Best-Effort 能力退化，仅当存在容量安全、资源泄漏、正常转发或关闭安全影响时才提高严重性。
+- 验证基线：批次 A/B 的本地测试、`-race`、`vet`、构建、补丁边界、决策检查与文件规模门禁结果见下一节记录；本轮未执行真实 GitHub Actions、GHCR/Registry、Release、Docker 部署或真实采样。
+
+## 2026-12-17：批次 A/B 定点修复验证（Store 生产维护 + Sampler 关闭）
+
+- 项目基线：分支 `t6-integration`，HEAD `f7a0c0a` + 未提交工作区；本轮修改 `cache/store_capacity.go`、`cache/store_lifecycle.go`、`cache/sample_observe.go`、`cache/sample_lifecycle.go`、`cache/engine_store.go`、`cache/maintenance_production_test.go`、`cache/d55_sampler_test.go` 与必要文档；未修改上游文件/补丁/workflow/脚本。
+- 上游/工具链：`.build/2026.12.0` 模块 + Go `1.27.4`；把当前 `cache/` 复制到 `/tmp/cfc-batch-review` 临时副本执行，不修改仓库 `.build/`。
+- 执行命令与结果：
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go test -race -count=1 ./cache/...`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go vet ./cache/...`：PASS（无输出）
+  - `GOTOOLCHAIN=go1.27.4 go build ./...`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 ./config/... ./proxy/... ./orchestration/... ./cmd/cloudflared/tunnel/...`：PASS
+  - 定向 `go test -count=1 -v -run '^(TestT4EBodyRetryFromProductionWrite|TestT4ETrashRetryFromProductionWrite|TestT4EENOSPCRecoveryFromProductionWrite|TestT4EEDQUOTRecoveryFromProductionWrite|TestD55SamplerTickAfterStopDoesNotWrite|TestD55EngineCloseWaitsForBlockedTickAndSkipsWrite|TestD55EngineCloseSamplerWaitHonorsContextTimeout|TestD55EngineCloseStopsSampler|TestD55SamplerInvalidConfigLogsNoRawValues)$' ./cache/`：全部 PASS
+  - `./scripts/check-patch-boundary.sh 2026.12.0`：patch boundary OK
+  - `sh ./scripts/check-decisions.sh`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go run ./scripts/filesize/main.go`：file-size OK（20 个 warning，无 FAIL；`sample_observe.go` 拆分生命周期到 `sample_lifecycle.go` 后低于 800 行硬上限）
+  - `git diff --check`：通过；`gofmt -l cache`：无输出
+- 修复内容：
+  - 批次 A：`tryProductionMaintenance` 在退休完成、reader 释放、下一次写容量预留时检查待处理工作，复用 `maintainMu`（`TryLock`，避免 shutdown 等待环）、`drainPendingMaintenance`、`recoverWritable` 与现有 ledger claim；覆盖普通 `bodyRetry`、`trashRetry` 与 ENOSPC/EDQUOT 后 `writable` 恢复；不新增后台 goroutine，无待处理工作时不执行全量扫描。`shutdown` 先设置 `closing` 再等待 `maintainMu`，避免生命周期清理与 drain 的等待环。
+  - 批次 B：sampler `stop()` 幂等并在停止后阻止 tick 写快照；tick 在快照写入前/重命名前检查停止状态；`Engine.Close` 先摘除 store，再等待 sampler `doneCh`（遵循 ctx deadline；无 deadline 时 5s 上限），返回组合错误；测试证明 Close 返回时 sampler 已退出及阻塞 tick 的超时语义。
+- 证据边界：未执行真实 GitHub Actions、Registry/镜像构建推送/Release、GoToSocial、Docker/daemon 或真实采样；Orchestrator 关闭集成测试仍受 CFG6 B-4 约束保留为证据限制。T7 与 D55/F1 的最终独立只读复审结论为 `Accepted`（见本文顶部记录）；本节仅记录批次 A/B 本地验证结果。
+
+## 2026-12-17：T5b–CFG-006 定点修复验证（复审后）
+
+- 项目基线：分支 `t6-integration`，HEAD `f7a0c0a` + 未提交工作区；本轮修改 `cache/`（T7 退休生产回收、T6 panic/短读日志、F8 缺失 Body/metadata 损坏处理、D55/F1 sampler 日志与关闭、CFG-006 补测）与必要文档；未修改上游文件/补丁/workflow/脚本。
+- 上游/工具链：`.build/2026.12.0` 模块 + Go `1.27.4`；当前 `cache/` 复制到 `/tmp/cfc-review/cache` 临时副本执行。
+- 执行命令与结果：
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`：PASS（643 个顶层测试 PASS，0 FAIL）
+  - `GOTOOLCHAIN=go1.27.4 go test -race -count=1 ./cache/...`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go vet ./cache/...`：PASS（无输出）
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 -cover ./cache/...`：PASS，coverage 85.8%
+  - `GOTOOLCHAIN=go1.27.4 go build ./...`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 ./config/... ./proxy/... ./orchestration/... ./cmd/cloudflared/tunnel/...`：PASS
+  - `./scripts/check-patch-boundary.sh 2026.12.0`：patch boundary OK
+  - `./scripts/check-decisions.sh`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go run ./scripts/filesize/main.go`：file-size OK（20 warnings，无 FAIL）
+  - `git diff --check`：通过（无输出）
+  - `gofmt -l cache`：无输出
+- 真实二进制启动前校验（在 `/tmp/cfc-review` 构建 `dist/cloudflared`，不改仓库）：
+  - 非法主配置 YAML（`cache: [`）：输出 `error parsing YAML in config file at ...: yaml: line 2: did not find expected node content`，未进入 Tunnel 启动；
+  - 主配置顶层重复 `cache:`：输出 `error parsing YAML in config file at ...: yaml: unmarshal errors: line 4: mapping key "cache" already defined at line 2`，未进入 Tunnel 启动（C6-MC-10 真实配置解码证据）。
+- 证据边界：CFG6 B-4 仍禁止新增/修改上游测试文件，因此 `ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` 的 in-process Go 端到端测试与 Orchestrator `WaitForShutdown` 阻塞集成测试未加入仓库；已在 `cache/cfg6_wiring_test.go` 补 C6-MC-10 解码镜像与 `SetupWithSources → Engine.Config/StoreReady` 优先级接线测试，并以二进制校验 fail-fast/重复键；D55/F1 的 Cloudflared 自身配置 fail-fast 以二进制证据补充。是否新增上游测试接缝由维护者决定。
+- 未执行：真实 GitHub Actions、Registry/镜像构建推送/Release、GoToSocial 真实环境、Docker/daemon、外部采样；不得声称外部环境已验证。
+
+## 2026-12-17：功能盘点本地验证（范围收敛基线）
+
+- 项目基线：分支 `t6-integration`，HEAD `f7a0c0a` + 未提交工作区；仅只读盘点与文档修改，无产品代码修改。
+- 上游/工具链：`.build/2026.12.0` 模块 + Go `1.27.4`（`GOTOOLCHAIN=go1.27.4`）；当前 `cache/` 复制到 `/tmp/cfc-inventory` 临时副本执行，不修改 `.build/`。
+- 执行命令与结果：
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/main_test.go`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go test -count=1 scripts/imageidentity/main.go scripts/imageidentity/main_test.go`：PASS
+  - `GOTOOLCHAIN=go1.27.4 sh ./scripts/test-ci-scripts.sh`：PASS（CI helper script tests OK）
+  - `./scripts/check-decisions.sh`：PASS
+  - `GOTOOLCHAIN=go1.27.4 go run ./scripts/filesize/main.go`：OK（20 个 warning，无 FAIL）
+- 未执行：真实 GitHub Actions、Registry、镜像构建/推送/Release、GoToSocial 真实环境、Docker/daemon 访问、真实采样；不得据此宣称外部环境已验证。上述发布验证工作状态为 `Pending`，不是产品功能，不得标 Abandoned；E-002/E-003 采样执行不在 0.1.0 范围且非交付阻断。
+- 结果说明：此记录仅证明当前代码的本地测试/脚本检查状态；功能状态、`Pending` 发布验证与 `Abandoned` 清单见 `docs/feature-status.md`。T7 专项复核：`GOTOOLCHAIN=go1.27.4 go test -count=1 -run '^TestT7' -v ./cache/` 于 2026-12-17 全部 PASS（5 个测试文件、59 个顶层测试函数）；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3），T7 最终独立复审结论为 `Accepted`（见本文顶部记录）。
+
 ## 2026-12-12：T6 HIT + MISS singleflight（已实现，待验收）
 
 - 项目工作区：`HEAD cf55a72` + T6 代码/文档改动；**未提交**，不是 CI artifact。

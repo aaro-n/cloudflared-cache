@@ -9,16 +9,19 @@
 | Accepted | 已确定，可以直接实现 |
 | Proposed | 有推荐方案，但需要用户/维护者确认 |
 | Deferred | 明确不在第一版实现 |
-| Superseded | 被新决策取代，仅保留历史 |
+| Abandoned | 已放弃，不纳入项目范围，保留历史记录 |
+| Pending | 已规划的验收/发布验证工作尚未执行（不是未实现产品功能） |
+| `Superseded` | 被新决策取代，仅保留历史 |
 
 ## 文档地图
 
 | 文档 | 作用 | 权威性 |
 | --- | --- | --- |
+| `feature-status.md` | **当前功能状态总表、Abandoned 范围收敛与 0.1.0 阻断（含证据清单）** | **状态汇总（当前权威）** |
 | `ai-development.md` | AI 协作方法与边界：TDD、详细日志、多 agent review、风险分级、验证和 DoD | 方法基线 |
 | `cloudflared-cache-ai-agent-spec-v0.1.0.md` | 缓存功能的汇总执行草案；与 Accepted 决策冲突时不具权威性 | 补充草案，待一致性核对 |
 | `requirements.md` | 合并规范 v0.1.0、讨论增量和 GTS 实测后的需求目录 | 需求基线 |
-| `decisions.md` | 架构决策记录（D1-D54），含状态和理由 | 决策基线 |
+| `decisions.md` | 架构决策记录（D1-D57），含状态和理由 | 决策基线 |
 | `architecture.md` | 组件、数据流、状态机、接口、存储、并发、依赖白名单 | 设计基线 |
 | `static-cache.md` | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 | 产品定位基线 |
 | `rule-model.md` | Cloudflare Cache Rules、CloudFront cache policies/behaviors 的对比与规则模型 | 规则设计参考 |
@@ -70,6 +73,7 @@
 - v0.23.0（2026-12-06）：按维护者评审细化 D42/D43：D42 拆分为 D42a（Transport 事实调查，已于当日用真实 `newHTTPTransport` + `httptest` 完成并记录于 `phase0-recon.md` §4.4）与 D42b（缓存契约决策）；加入表示边界三协商点、存储表示/响应头重建问题与分层测试要求。D43 加入 ConfigLayer 方向（不指针化运行时 Config）与未决问题（CLI 覆盖范围、null/空值语义、字段同步防漂移）。D34–D36 补充延期与专项安全评审要求。
 - v0.24.0（2026-12-06）：D42b 契约结构定稿：五项契约（请求准入/变体 Key/响应准入/存储表示/HIT 回放）必须整体评审；登记保守候选基线（缺失/空 AE 先旁路）；区分响应编码校验与变体 Key 两个独立判断；要求 CE 可接受性为独立纯函数 + 表驱动测试。D43 解析器探针完成（YAML/JSON 字段显式状态/null/重复键/大小写行为实测，见 verification.md），探针不修改正式 Config。
 - v0.25.0（2026-12-06）：维护者裁决入库：D42 Accepted（含 D42b 缓存表示契约；变体 Key 修正为保留 q 值与 wildcard 的规范化完整协商指令，集合归并方案否决；CE 可接受性按 RFC 9110 §12.5.3 并区分协议可接受性与实现支持范围；HIT 二次校验失败回源；CL 一致性检查；representation 属 schema 版本）；D43 Accepted（ConfigLayer + 前置严格校验：JSON 重复键/严格小写键名/null 拒绝、严格校验限定在缓存配置子树、空缓存配置文件视为 {}、CLI 仅显式 flag、反射同步测试）。当前待决仅剩 D34-D36（后续增强）。
+- v0.26.0（2026-12-13）：D55 Accepted（Cache Best-Effort 失败策略）：所有 Cache 专属配置/规则/Engine/Store 初始化错误改为“禁用 Cache + Warn，Tunnel 继续”，不保留 fail-fast 例外；解析器保持严格，Cloudflared 自身配置校验不变；`Metrics` 采用显式设置标记，不改默认值。同步 requirements（CFG-003/004/005/007/008/009、LIFE-002 补注、新增 LIFE-005）、implementation-plan、architecture-review/03、config-reference、operations/security/static-cache/architecture/testing。
 - 待代码实现后回填：真实指标名、错误码、测试文件路径、性能实测数据。
 - 已确认：`decisions.md` 第 3 节的 6 项决策于 2026-12-05 按推荐改为 Accepted。
 - `file-size-gate.md` 已定稿：单文件门禁 Accepted；接入方式采用 patches + CI 组装（D40），`-overlay` 全文件副本方案已否决。
@@ -120,7 +124,24 @@
 - 未确认的决策不得由 AI 代理自行拍板；必须标记为 Proposed 并请求确认。
 - 如果上游代码与勘察报告不符，先更新 `phase0-recon.md`，再改实现。
 
-## 当前状态（2026-12-12）
+## 当前状态（2026-12-17，范围收敛）
+
+- **功能状态与能否交付以 [`feature-status.md`](feature-status.md) 为准**。项目已完成范围收敛：只保留已实现功能及其验收证据，未实现的计划功能全部标记 `Abandoned`，不再作为 Pending / Planned / Required 工作。
+- 已实现/已验收：配置与引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006；已 Accepted：ACC-2A（仅方案）、ACC-2B-1、ACC-2B-2、ACC-2B-3（含 imageidentity、build manifest、image identity record、identity bundle、workflow 绑定）。本地测试（`go test ./cache/...`、buildmanifest/imageidentity 测试、`scripts/test-ci-scripts.sh`、`check-decisions.sh`、file-size）于 2026-12-17 验证通过；没有执行真实 Docker/CI/Registry/Release/GoToSocial 环境。
+- 已 Accepted 的功能：T5b、T6、F8、CFG-006、T7、D55/F1（2026-12-17 独立复审/最终独立复审；F8/CFG-006/D55-F1 保留 P3 证据边界；T7 阶段 7 TDD 红灯证据缺失保留为过程偏差 P3）。
+- 已放弃（`Abandoned`，详见 `feature-status.md` §4）：ACC-2B-4 运行时容器身份验证（保留 v1–v16 历史设计，不冻结、不实施、不采集 fixture、不解决 §5.4）；ACC-2C/ACC-2D；T8（Grace/Keep/stale/后台刷新）、T9（PROBE/EDF）、T10（Admin/PURGE/BAN/完整指标/X-Cache）、T14（Cloudflare-CDN-Cache-Control 注入）、T15/D30/D34–D36；SBOM 自动生成、cosign、SLSA、多架构。
+- 验收/发布验证工作（`Pending`，非产品功能，不标 Abandoned）：T11 完整 v1 强化/性能门禁、T13 真实 GoToSocial E2E、漏洞扫描、GitHub Actions 实际运行验证、GHCR 镜像构建/推送/Digest 验证、Release 流程验证。
+- E-003 / PD-02 / PD-04：PD-02/PD-04 决策保持 `Accepted`，`evidence_status` 历史事实仍为 `needed`（未取得，不得声称已取得）；E-002/E-003 外部采样执行不再属于 0.1.0 工作范围，不作为 0.1.0 交付阻断。
+- 0.1.0（M0 受控试点）准入为 `Blocked`：功能验收已完成；待完成 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）与真实 CI/GHCR/Release 验证等 `Pending` 发布验证（T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件；完整 T13 E2E 属于后续范围）；不将已 Abandoned 项或未执行的验证当作已完成门禁。
+- 以下 2026-12-15 / 2026-12-12 “当前状态”段为历史快照，保留原文；若与本节或 `feature-status.md` 冲突，以本节与 `feature-status.md` 为准。
+
+## 当前状态（2026-12-15，历史快照）
+
+- 配置接入（T-CFG6-1..7-LG 已验收）：`SetupWithSources` 接入主配置 `cache:`、CLI `--cache-config`/env 文件选择、独立文件与环境变量来源；实现跨来源 `CFG-004`、派生显式 Set 标记与 `TUNNEL_CACHE_*` 日志脱敏；独立文件空内容按 D43 视为 `{}`；`patches/0002-config.patch` 已生成并应用。
+- 配置接入完成不代表缓存运行时已开放：真实 `ReadConfigFile → Configuration.Cache → SetupWithSources` 与 `prepareTunnelConfig` 端到端集成测试仍待 M0 集成验证；C6-MC-10 等集成证据待补；HIT/MISS 仍关闭。
+- 日志脱敏按 B-4 边界验收：纯函数测试、委托代码审查与现有 tunnel 测试；未新增真实 `zerolog` 输出端到端回归测试。
+
+## 当前状态（2026-12-12，历史快照）
 
 - 基线（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4，使用 `GOTOOLCHAIN=go1.27.4`。
 - 已完成（代码）：配置/引擎骨架、D43 配置层机制（未接线）、T2 请求 Base Key/规则/请求准入、T2b Vary 运行时身份、T3a 响应准入、T3b Freshness/Age、T3c 响应头过滤与快照、T3d Engine 管线接线（纯 passthrough）、D50 固定 scheme 身份。

@@ -65,7 +65,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 
 | 威胁 | 缓解 |
 | --- | --- |
-| 公网暴露 PURGE/BAN | 默认关闭；默认 loopback；非 loopback 必须 token，否则启动失败 |
+| 公网暴露 PURGE/BAN | 默认关闭；默认 loopback；非 loopback 必须 token，否则按 D55 禁用 Cache 并 Warn（不阻止 Tunnel 启动） |
 | token 泄漏 | 常量时间比较；不写日志；token 文件 0600；不回显 |
 | 暴力尝试 | 只监听 loopback/受信网络；可加反向代理限流；失败不泄漏细节 |
 | 管理请求阻塞业务 | PURGE/BAN 在后台执行，有工作上限；不阻塞请求路径 |

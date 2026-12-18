@@ -63,7 +63,7 @@
 | T4-050 | Headers | 持久化 metadata/回放不含 hop-by-hop 头 | 不存储/重放连接专属字段（HTTP-004） | P0 |
 | T4-051 | Recovery | last access time 持久化与恢复 | STORE-004 访问时间可恢复；损坏时有 mtime 回退 | P0 |
 | T4-052 | Layout | 按需 hash 校验与目录规模边界 | 大规模目录可扫描、按需校验（STORE-001/004） | P1 |
-| T4-053 | Config | `MinFreeBytes` 默认/非法值 | 默认 `0` 不启用；负数启动失败（CFG-005） | P0 |
+| T4-053 | Config | `MinFreeBytes` 默认/非法值 | 默认 `0` 不启用；负数按 D55 禁用 Cache + Warn（CFG-005 错误） | P0 |
 | T4-054 | Capacity | `MinFreeBytes > 0` 且空间充足 | 正常允许写入 | P0 |
 | T4-055 | Capacity | `MinFreeBytes = 0` | 不执行主动剩余空间检查 | P0 |
 | T4-056 | Capacity | 可用空间低于阈值 | 拒绝新写入，不发布对象 | P0 |

@@ -3,7 +3,7 @@
 > 需求见 `requirements.md`；架构见 `architecture.md`。
 > 原则：先写失败测试，再实现；不得为通过测试删除安全规则。
 >
-> 本文的需求映射是**目标测试规格**，列出用例不代表代码已实现或已通过。当前可执行测试主要覆盖配置解析、校验和透传骨架；缓存读写、规则运行时匹配、存储、探测、Admin 等仍未实现。当前阶段和最近一次验证结果见 `docs/README.md`。
+> 本文的需求映射是**目标测试规格**，列出用例不代表代码已实现或已通过。当前已实现功能与测试证据见 [`feature-status.md`](feature-status.md)：T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链已实现（部分待验收）；T8/T9/T10/T14 等未实现产品功能已 `Abandoned`；T11/T13、真实 GoToSocial/CI/GHCR/Release 验证、漏洞扫描等验收/发布验证工作为 `Pending`（不是产品功能，不标 Abandoned）；E-002/E-003 采样不在 0.1.0 范围且非交付阻断，ACC-2B-4 已 `Abandoned`。
 
 ## 1. 测试层次
 
@@ -81,7 +81,7 @@ T4 的冻结测试规格见 `docs/review/t4-test-matrix.md`（T4a–T4f）；本
 
 | 需求 | 测试重点 |
 | --- | --- |
-| FRESH-001 | ETag/Last-Modified；304 合并头；200 替换；404/410；5xx 保留 |
+| FRESH-001 | ETag/Last-Modified；内部 304 合并头并重新准入、客户端收到原 200/203 及 Body；200 expected-generation 替换；404/410 立即逻辑注销且无负缓存；5xx/超时保留旧对象不 stale；映射见 §3.29 与 `docs/review/t7-test-matrix.md` |
 | PROBE-001（Deferred） | 同长度变化；相同内容不重写；超 max bytes；探测绕过缓存 |
 | PROBE-002（Deferred） | EDF 顺序；重启恢复；SLA 风险；冷门不饿死；并发/速率上限 |
 | PROBE-003（Deferred） | 失败退避；成功清零；min/max 边界 |
@@ -133,13 +133,13 @@ T4 的冻结测试规格见 `docs/review/t4-test-matrix.md`（T4a–T4f）；本
 | --- | --- |
 | CFG-001 | 不依赖 YAML，仅用环境变量完成目录缓存；未显式启用时默认关闭 |
 | CFG-002 | 简单模式生成 `env-static`；未配置路径旁路；多目录/多扩展名 |
-| CFG-003 | JSON 多规则；非法 JSON/未知字段/超限规则失败 |
-| CFG-004 | 简单变量与 JSON 同时设置 → 启动失败；全局变量两种模式生效 |
-| CFG-005 | 缺失路径/非法时长/非法大小/非法 Host 的字段级报错；覆盖 DNS/IP/IPv6、端口 1/65535、空/非数字/越界端口、URL、路径和部分通配符 |
-| CFG-006 | 优先级 CLI > env > 独立文件 > 主配置 > 默认；逐对来源覆盖；D43 确认字段级/整对象合并粒度和规则列表语义；显式 `TUNNEL_CACHE_ENABLED=false` 优先；断言传给 Engine 的最终 Config；日志无敏感值。D43/CLI/主配置接线未完成前不得报告通过 |
+| CFG-003 | JSON 多规则；非法 JSON/未知字段/超限规则时 Cache 禁用 + Warn（D55） |
+| CFG-004 | 规则来源互斥按来源存在判定（与文件内容无关）：simple 变量 vs `TUNNEL_CACHE_RULES`/`TUNNEL_CACHE_RULES_FILE`；`RULES` vs `RULES_FILE`；独立文件来源 vs 上述三种（含文件不含 `rules` 的情形）→ Cache 禁用 + Warn（D55）；独立文件 + 标量 env 允许合并（env 覆盖）；全局变量两种模式生效 |
+| CFG-005 | 缺失路径/非法时长/非法大小/非法 Host 的字段级报错；覆盖 DNS/IP/IPv6、端口 1/65535、空/非数字/越界端口、URL、路径和部分通配符；解析器保持字段级错误，集成层按 D55 降级 |
+| CFG-006 | 字段层优先级按 D43：CLI（当前无逐字段 cache flag，层为空）→ env → 独立文件 → 主配置 → 默认；文件选择优先级：`--cache-config` > `CLOUDFLARED_CACHE_CONFIG`；逐对来源覆盖；D43 确认字段级/整对象合并粒度和规则列表语义；当存在其他 Cache payload source 时，env 显式 `false` 按字段层顺序覆盖独立文件、主配置与默认值（不赋予 `false` 额外优先级）；单独设置 `TUNNEL_CACHE_ENABLED=false` 不构成 payload source，也不会单独请求 Cache；断言传给 Engine 的最终 Config；日志无敏感值。接线已实现（T-CFG6-6）；真实启动链路集成测试仍待补，补齐前不得报告该需求组整体通过 |
 | CFG-007 | 挂载 JSON/YAML 文件启动；只有文件来源时也能触发加载；YAML 的 `cache.enabled: true` 不依赖 `TUNNEL_CACHE_ENABLED`；显式环境变量 `false` 优先；文件变更重启生效；10+ 规则 |
-| CFG-008 | 64 KiB 内联上限/8 KiB 警告/4 MiB 文件/1000 规则/单规则 8 KiB 边界测试 |
-| CFG-009 | 可选 rules/reload 端点；默认关闭；非法文件不切换；无远程下发 |
+| CFG-008 | 64 KiB 内联上限/8 KiB 警告/4 MiB 文件/1000 规则/单规则 8 KiB 边界测试；超限按 D55 降级 |
+| CFG-009 | 可选 rules/reload 端点；默认关闭；非法文件不切换；无远程下发；显式启用未实现能力按 D55 降级 |
 
 ### 3.10 当前已有的可执行配置回归用例
 
@@ -149,15 +149,19 @@ T4 的冻结测试规格见 `docs/review/t4-test-matrix.md`（T4a–T4f）；本
 | --- | --- | --- |
 | `TestFromEnvDefaultDisabled` | 无配置时配置默认关闭（不验证请求路径透传） | CFG-001（默认值部分） |
 | `TestRequestedStandaloneYAMLWithoutEnableEnv` | 单独 YAML 来源会触发加载，保留 `cache.enabled: true` | CFG-007 |
-| `TestRequestedExplicitFalseOverridesConfigSource` | 显式 false 不因文件来源触发启动加载 | CFG-006 / CFG-007（仅启动门控） |
+| `TestRequestedExplicitFalseOverridesConfigSource` | 存在 payload source（已选独立文件）时，显式 false 仍触发加载请求，仅使最终配置 disabled（测试名保留为历史名称） | CFG-006 / CFG-007（仅启动门控） |
 | `TestRequestedInvalidEnableStillRequestsLoad`、`TestRequestedInvalidEnableThenFromEnvFails` | 非法总开关不会被预先判为“未启用”，并在解析阶段返回字段错误 | CFG-005 |
 | `TestFromEnvEnvOverridesYAML`、`TestFromEnvEnvDisabledOverridesYAML` | 环境变量覆盖 YAML 全局值，包括显式关闭 | CFG-006（部分优先级） |
-| `TestValidateProbeSchedulerEnum` | `probe.scheduler` 只接受 `edf`，其他值启动失败 | CFG-005 |
+| `TestValidateProbeSchedulerEnum` | `probe.scheduler` 只接受 `edf`，其他值返回错误；集成层按 D55 降级 | CFG-005 |
 | `TestValidateRuleHosts` | 支持 Host 与拒绝非法格式/端口 | CFG-005 |
 | `TestFromEnvJSONRules`、`TestFromEnvFileRules`、`TestFromEnvYAMLRules`、`TestRequestedJSONSourcesWithoutEnableEnv` | JSON、JSON 文件和独立 YAML 的解析路径与请求门控 | CFG-003 / CFG-007 |
 | `TestFromEnvJSONUnknownField`、`TestParseYAMLConfigUnknownField` | 严格拒绝未知配置字段 | CFG-003 / CFG-007 |
+| `cfg6_pr_test.go`（`TestC6PR*`、`TestC6RequestedFormula`、`TestC6SourcesLog`、`TestC6ApplyLayerDerivedMarkers` 等） | 来源合并优先级、Requested 公式、显式 Set 标记、三态与 D55 降级、静态 `sources` 日志 | CFG-006 / CFG-005 |
+| `cfg6_cf_test.go`（`TestC6CF*`） | env 内部与跨来源 `CFG-004` 冲突判定 | CFG-004 |
+| `cfg6_env_test.go`、`cfg6_fs_test.go`、`cfg6_yb_test.go`、`cfg6_mc_test.go`、`cfg6_pr_test.go`（C6-ST/FS/YB/MC/EQ/ST 用例） | env 层字段与冲突、文件选择/读取、空文件与 YAML 层边界、主配置节点与字段等价性 | CFG-003 / CFG-004 / CFG-005 / CFG-007 |
+| `cfg6_lg_test.go`（`TestC6LGRedactLogValue*` 等） | `RedactLogValue` 纯函数契约：`TUNNEL_CACHE_*` 前缀脱敏、非 Cache 键不处理、无敏感值泄漏；`--cache-config` 由既有 `secretFlags` 处理 | CFG 日志脱敏（C6-LG-01..05） |
 
-**尚缺的对应测试：** 通过真实 `prepareTunnelConfig` 验证 YAML-only 启动接线；CLI/主配置优先级；Host 校验错误经过 JSON/YAML 加载后能指出规则和字段。`FromEnv` 层显式环境变量关闭覆盖 YAML 的解析结果已有单元测试，但不能替代上游启动接线集成测试。补齐前不得仅凭这些单元测试宣称整个 CFG 需求组通过。
+**尚缺的对应测试：** 通过真实 `prepareTunnelConfig` 验证 YAML-only 启动接线；真实 `ReadConfigFile → Configuration.Cache → SetupWithSources` 集成验证；CLI/主配置优先级的端到端断言；Host 校验错误经过 JSON/YAML 加载后能指出规则和字段；C6-MC-10（主配置顶层重复 `cache:` 由 Cloudflared 主配置 fail-fast）尚缺测试证据。`FromEnv`/`SetupWithSources` 层已有单元测试，但不能替代上游启动接线集成测试。日志脱敏按 B-4 保持边界：已有纯函数测试、委托代码审查与现有 tunnel 测试，**未新增真实 `zerolog` 输出端到端回归测试**。补齐前不得仅凭这些单元测试宣称整个 CFG 需求组通过。
 
 ### 3.11 配置启动门控的补充用例
 
@@ -171,27 +175,37 @@ T4 的冻结测试规格见 `docs/review/t4-test-matrix.md`（T4a–T4f）；本
 | CFG-GATE-004 | 总开关值非法 | 不得当作“未启用”跳过加载；`FromEnv` 必须返回带字段名的错误 | 已有单元：`TestRequestedInvalidEnableThenFromEnvFails` 同时断言加载请求和字段级错误 |
 | CFG-GATE-005 | 单独 JSON / JSON 文件规则来源，未设置总开关 | 规则来源触发解析；JSON 规则本身不启用全局缓存，最终保持关闭 | 已有单元：`TestRequestedJSONSourcesWithoutEnableEnv` 覆盖内联与文件来源的请求门控和默认关闭 |
 
-上述三个配置门控单元用例已加入代码树；仍建议新增组装后的 `prepareTunnelConfig` 集成测试，验证真实上游启动接线。测试未实现或未执行前，表中“待补”不得改成“通过”。
+上述配置门控单测已加入代码树；`SetupWithSources` 层另有 `cfg6_pr_test.go` 覆盖请求公式与三态，但仍需新增组装后的 `prepareTunnelConfig` 集成测试验证真实上游启动接线。测试未实现或未执行前，表中“待补”不得改成“通过”。
 
-### 3.12 配置来源合并 D43（Proposed）
+### 3.12 配置来源合并 D43 / CFG-006 接线（D43 Accepted；实现已接入）
 
-> CFG-006 已确定来源顺序；D43 尚未确定部分来源如何合并。以下测试不得把某一种合并模型预先写成通过标准。D43 确认前可做独立解析和启动加载路径测试；跨来源的最终 Config 断言暂缓，但 CFG-GATE-003 的显式 `TUNNEL_CACHE_ENABLED=false` 优先行为已被 Accepted，继续按固定要求测试。
+> D43（Accepted 2026-12-06）已确定合并粒度（字段级覆盖 + rules 整体替换 + 显式空清空）；CFG-006 接线设计（D56，Accepted 2026-12-15）已确定两阶段来源、空文件语义与来源级 CFG-004。配置接入已由 T-CFG6-1..7-LG 实现并验收；这不等于原 CFG-006 测试计划中的每个用例都已完成。
+>
+> 状态口径：
+> - **实现完成**：对应生产代码已经接入；
+> - **单元测试通过**：已有对应测试并通过；
+> - **集成证据待补**：真实上游配置解码或启动链路尚未验证；
+> - **测试计划未完成**：原计划中的具体用例尚未实现。
+>
+> 配置接入完成不代表 HIT/完整缓存运行时已开放。
 
 | 用例 | 输入 / 动作 | 断言 | 当前状态 |
 | --- | --- | --- | --- |
-| D43-PARSE-001 | 分别只提供 CLI、env、JSON 文件、独立 YAML、main `cache:` 来源 | 每个来源独立解析成功或返回来源/字段错误 | 可先写，预期不依赖 merge 策略 |
-| D43-GATE-001 | 各来源单独经过 `prepareTunnelConfig` 启动门控 | 应请求加载的来源会加载；非法配置 fail-fast；不只测试 `Requested` helper | 可先写；最终合并结果除已 Accepted 项外待定 |
-| CFG-GATE-003 | YAML `enabled: true` + 显式 `TUNNEL_CACHE_ENABLED=false` | 最终总开关为 false | 已 Accepted，不属于 D43 可重新选择的事项 |
-| D43-MERGE-001 | 低优先级配置含多个字段，高优先级来源只设置其中一个 | 未覆盖字段保留还是重置，按 D43 决定后断言 | 等 D43 确认 |
-| D43-LAYER-001 | 各来源解析为 `ConfigLayer`，逐字段断言 Set 状态（未设置/显式 false/零/空串/空列表） | 每来源独立解析；Set 状态正确；运行时 Config 保持值字段 | 机制已实现（`cache/layer.go`，YAML 层已测）；env/CLI/主配置来源接线属 T1b |
+| D43-PARSE-001 | 分别只提供 CLI、env、JSON 文件、独立 YAML、main `cache:` 来源 | 每个来源独立解析成功或返回来源/字段错误 | 单元测试已有（env/文件/主配置节点）；真实启动链路集成待补 |
+| D43-GATE-001 | 各来源单独经过 `prepareTunnelConfig` 启动门控 | 应请求加载的来源会加载；非法配置按 D55 降级（Cache 禁用 + Warn）；不只测试 `Requested` helper | `SetupWithSources` 层已有单元测试；真实 `prepareTunnelConfig` 集成待补 |
+| CFG-GATE-003 | YAML `enabled: true` + 显式 `TUNNEL_CACHE_ENABLED=false` | 最终总开关为 false | 已 Accepted；合并语义已有单元测试，真实启动链路集成待补 |
+| D43-MERGE-001 | 低优先级配置含多个字段，高优先级来源只设置其中一个 | 未覆盖字段保留，被设置字段覆盖（D43 字段级覆盖） | 单元测试通过（`cfg6_pr_test.go`）；真实启动链路集成待补 |
+| D43-LAYER-001 | 各来源解析为 `ConfigLayer`，逐字段断言 Set 状态（未设置/显式 false/零/空串/空列表） | 每来源独立解析；Set 状态正确；运行时 Config 保持值字段 | 机制与 env/YAML 来源已实现并有单元测试；CLI 字段层为空；主配置节点解析已实现；真实启动链路集成待补 |
 | D43-LAYER-002 | `rules: null`、`rules: [null]`、`rules: []`、缺省 `rules` 四种输入 | `null`/`[null]` 报配置错误；`[]` 清空；缺省继承 | 已实现并通过（`TestParseYAMLLayerCases`/`TestApplyLayerRulesSemantics`） |
-| D43-LAYER-003 | CLI 显式传入 flag 与 CLI 内置默认值的覆盖范围 | 只覆盖显式传入项，内置默认不覆盖文件 | 已裁决；随 T1b 接线实施 |
-| D43-LAYER-004 | JSON 重复键、键名大小写（`Max_Size`）、null 全位置、嵌套对象/数组/别名边界 | 全部拒绝；校验限定在缓存配置子树，不影响主配置其他部分 | YAML 层已实现（小写/null/重复/别名拒绝）；JSON 规则（`TUNNEL_CACHE_RULES`）的重复键/大小写严格化待 T1b |
+| D43-LAYER-003 | CLI 显式传入 flag 与 CLI 内置默认值的覆盖范围 | 只覆盖显式传入项，内置默认不覆盖文件 | 已裁决；当前无逐字段 Cache CLI flag，该层保持为空（D56）；文件选择由 `SelectConfigFile` 覆盖 |
+| D43-LAYER-004 | JSON 重复键、键名大小写（`Max_Size`）、null 全位置、嵌套对象/数组/别名边界 | 全部拒绝；校验限定在缓存配置子树，不影响主配置其他部分 | YAML 层已实现（小写/null/重复/别名拒绝）；JSON 规则（`TUNNEL_CACHE_RULES`）的重复键/大小写严格化仍待后续实施 |
 | D43-LAYER-005 | ConfigLayer 与 Config 字段反射同步 | 两结构字段一一对应，新增字段漂移时测试失败 | 已实现（`TestLayerConfigFieldSync`） |
-| D43-LAYER-006 | 空缓存配置文件 | 视为 `{}`，不报错、不启用 | 已实现并通过 |
-| D43-MERGE-002 | 低/高优先级都包含 rules，或高优先级省略/显式提供空 rules | 整体替换/其他获批规则语义；保持 D33 第一条匹配顺序 | 等 D43 确认；禁止默认追加或静默拼接 |
-| D43-MERGE-003 | 低优先级含有被高优先级覆盖的非法值 | 定义各来源解析、合并后校验顺序；最终仍保留 CFG-005 字段级错误和 fail-fast | 等 D43 确认；不得静默吞掉配置错误 |
-| D43-ENGINE-001 | 多来源合并完成后调用真实启动链路 | Engine 收到的 Config 与获批 merge 结果逐字段一致 | 等 D43 确认后编写最终期望 |
+| D43-LAYER-006 | 空缓存配置文件（0 字节/仅空格、LF、CR） | 视为 `{}`，不报错、不启用（D43 第 4 条） | 已实现（`TestC6YB0102EmptyContent` 等）；`ParseYAMLLayer` 空层行为已测 |
+| D43-MERGE-002 | 低/高优先级都包含 rules，或高优先级省略/显式提供空 rules | 整体替换（显式空列表清空）；保持 D33 第一条匹配顺序；不得默认追加或静默拼接 | 单元测试通过（`TestC6PR05ExplicitEmptyRulesClear`、`TestC6PR06RulesReplace`、`TestC6PR07EnvRulesReplace`）；真实启动链路集成待补 |
+| D43-MERGE-003 | 低优先级含有被高优先级覆盖的非法值 | 先解析全部应加载来源，首个失败停止（main → standalone → env）；保留 CFG-005 字段级错误；集成层按 D55 禁用 Cache 并 Warn | 来源顺序与错误优先级单元测试通过（`cfg6_cf_test.go`、`cfg6_pr_test.go`）；真实启动链路集成待补 |
+| D43-ENGINE-001 | 多来源合并完成后调用真实启动链路 | Engine 收到的 Config 与 D43/D56 合并结果逐字段一致 | `SetupWithSources` 返回最终 Config 已有单元测试；真实 `prepareTunnelConfig` 端到端断言待补 |
+
+> 完整测试矩阵（C6-FS / C6-PR / C6-YB / C6-CF / C6-D55 / C6-LG / C6-ST / C6-EQ / C6-MC / C6-CP）与任务拆分 T-CFG6-1..8 见 `docs/review/cfg006-test-plan.md`（B 阶段，Draft）。本节保留需求级用例编号；新计划只细化用例与依赖，不改变本表已 Accepted 的断言。
 
 ### 3.13 T2 键与请求准入（已实现，仍无读写）
 
@@ -207,7 +221,7 @@ T4 的冻结测试规格见 `docs/review/t4-test-matrix.md`（T4a–T4f）；本
 | `TestRuleHostMatching` / `TestPathPrefixBoundary` / `TestRuleExactPath` / `TestRuleExtensionsAreAdditionalFilter` / `TestRuleMethods` | host/port、路径边界、精确路径、扩展名附加过滤、方法 | `/media` 不匹配 `/mediator`；扩展名不能单独命中 |
 | `TestRuleRequestHeaders` / `TestRuleRequestHeaderMultiValue` / `TestRuleRequestHeaderEmptyValue` | 请求头缺失/相等/不等/多条件/多值/空值 | 所有值必须匹配；缺失与空值不同 |
 | `TestRequestHeadersJSONYAMLParity` | JSON/YAML `request_headers` | 解析结果一致 |
-| `TestCompileMatcherRejectsInvalidHeaderCondition` / `TestValidateRuleRequestHeaders` | 非法头名、大小写重复 | 启动失败（CFG-005） |
+| `TestCompileMatcherRejectsInvalidHeaderCondition` / `TestValidateRuleRequestHeaders` | 非法头名、大小写重复 | 解析器返回错误（CFG-005）；集成层按 D55 降级 |
 | `TestEvaluateRequestAdmissionBypasses` / `TestEvaluateRequestConnectionKeepAliveIsAllowed` | 方法、Upgrade、Range、身份头、请求 no-store、非法 Cache-Control、GET/HEAD Body、URL userinfo、dot-segment/编码分隔符 | 逐项 BYPASS；keep-alive 不旁路 |
 | `TestEvaluateRequestEncodedSpaceAllowed` | 普通 `%20` 文件名 | 仍可 eligible |
 | `TestEvaluateRequestAcceptEncodingAdmission` | AE 缺失/空/多字段/非法/重复/超预算；正常值与 q 值 | 逐项 BYPASS；规范化结果保留给变体 Key |
@@ -518,6 +532,29 @@ T5 新增 `store_stream.go`（推送式流写入）、`store_staged.go`（`publi
 | CE 纯函数 | `TestT6CeAcceptable` | CE 与 AE 兼容性表 |
 
 **验证：** `go test ./cache/`、`-race`（含 T6 重复 10 次）、`vet`、`-cover`（84.7%）、`verify.sh`、`check-decisions.sh`、`file-size`、`git diff --check` 均通过。注意：T3c 拒绝任何 `Content-Encoding`（PD-02 未决），因此 v1 只存储 identity 表示；`ceAcceptable` 为防御性纯函数。
+
+### 3.29 T7 条件再验证（已实现，待最终验收）
+
+按 D57 与 T7 Accepted / Frozen 契约实现同步条件再验证：仅 GET、仅过期或要求再验证的现存 200/203（204 不参与）；validator 优先 ETag 其次 Last-Modified；请求从原始 ingress 快照重建、无条件回退最多一次；客户端条件请求读写全旁路；源站 304 为内部验证响应，不直接返回客户端，客户端收到原缓存对象对应的正常 200/203 响应及 Body；304 合并后重新准入、Vary/freshness/完整性/头过滤；非 AE 的 Vary 变化逻辑退休旧对象而不创建新 variant；200/203 expected-generation 原子替换，不可缓存或不完整 Body 逻辑退休旧对象；404/410 立即逻辑注销且无负缓存；5xx/网络错误保留旧对象且不 stale。存储层使用统一 retired-body ledger、`claimKind` + `claimToken`、两阶段容量账目、双 reader 生命周期与锁外 metadata 删除复核；详见 `docs/review/t7-implementation-plan.md` 与 `docs/architecture.md` §8.4。
+
+**测试文件与映射：**
+
+- `cache/t7_request_test.go`：请求构造/旁路/再验证编排、304 成功刷新与最终响应、200 替换/退休、404/410、零缓存、验证失败回退、generation stale、客户端取消、已验证提交失败退休。
+- `cache/t7_304_test.go`：304 合并/Header/Date、独立失败原因、最终响应头校验、FIX-1 两个测试与 FIX-3 缺失 Body 测试。
+- `cache/t7_generation_test.go`：统一 ledger 阶段账目、retry token 与迟到回调、metadata retry claim/溢出、rollback、expected-generation lease、退休成功/NotExist/错误回滚/不确定修复/身份不匹配禁止删除、重启 orphan 清理、同 Key 不同 generation 并存。
+- `cache/t7_error_test.go`：双 reader 与最后释放清理、旧 generation 清理隔离、retired Body retry token、maintain 清理、shutdown 行为、刷新校验与容量排除、FIX-2 与 FIX-3 其余测试。
+- `cache/t7_lock_test.go`：M0-ACC-1 锁门禁补证，四个测试覆盖场景 A/B/C1/C2——同步 retirement 与 maintenance retry 的 metadata 删除/复核 I/O 阻塞期间 `s.mu.TryRLock()` 可获取、retiring 状态与账目一致、失败复核保持 fail-closed；首次运行 `baseline pass`，未伪造红灯。
+- 完整用例名与 FIX-1/2/3 红/绿灯记录见 `docs/review/t7-test-matrix.md`；FIX-1/2/3 的红灯与绿灯证据分别记录，不用于补齐或倒推 T7 阶段 7。
+
+**三个实现门禁与遗留事实：**
+
+- 双 reader：已通过测试证据覆盖（copy reader EOF 释放 pin、response reader 独立保持 pin、退休不影响已打开 reader、generation 变化不使用旧 reader、最后 reader 释放后清理）。
+- 容量账本：已通过测试证据覆盖（各阶段占用互斥、清理失败保留占用、清理成功只扣一次、刷新排除当前 Key、排除后不足不自淘汰）。
+- 锁与文件 I/O：**已通过测试证据覆盖并关闭**。`cache/t7_lock_test.go` 的四个测试覆盖同步 retirement（`retireObjectWithLease`）与 maintenance retry（`retryOneLedgerMetadata`）的 metadata 删除和复核 I/O；阻塞期间验证 `s.mu.TryRLock()` 成功、状态与账目一致以及失败复核 fail-closed。首次运行 `baseline pass`，未伪造红灯。覆盖范围仅限上述 retirement 路径的 metadata 删除/复核，不包含普通 `invalidate`/`evict` 的 `removeObjectGeneration`。
+- 保留偏差：T7 阶段 7 测试在实现前编写但未保留独立红灯输出，继续作为 TDD 验收偏差保留。T7 整体最终验收尚未完全关闭；锁门禁关闭不代表 M0 已具备发布准入。
+- `PD-02` / `PD-04` 保持 `Accepted + evidence_status=needed`；E-003 / GTS 304 真实环境采样尚未完成，本节本地测试与回归结果不构成外部采样证据。T3c 当前按 PD-02 方案 A 仅允许无 CE；§3.28 中“PD-02 未决”为当时历史描述。
+- 最终回归依据实施报告记录：`go test ./cache/... -count=1`、`-race`、`go vet ./cache/...`、`go build ./...`、coverage 85.6%、filesize（OK，13 warnings）、patch boundary（OK）、`.build` 同步一致、`git diff --check` 通过；本节不代表在文档修改时重跑这些命令。
+- M0-ACC-1 补证执行记录：`go test -run 'TestT7.*Metadata.*Lock' -v -count=1 ./cache` 四个测试首次运行全部 `PASS`（`baseline pass`）；随后 `go test ./cache/... -count=1`、`go test -race ./cache/... -count=1`、`go vet ./cache/...` 通过，`go run ./scripts/filesize/main.go` 为 file-size OK（13 warnings，`t7_lock_test.go` 585 行无告警），`.build/2026.12.0/cache/t7_lock_test.go` 与源文件一致。详见 `docs/review/t7-test-matrix.md`。
 
 ## 4. 集成测试场景
 

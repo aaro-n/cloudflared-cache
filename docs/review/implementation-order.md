@@ -5,6 +5,7 @@
 - 依据：`docs/review/findings.md` + `docs/review/adjudication.md` + `docs/review/pending-decisions.md`
 - 性质：**建议顺序，不是实施授权。** 每个任务开始前必须确认关联决策已批准（见任务卡的“门”列）
 - **2026-12-12 说明：** 本文件是 2026-12-08 的任务卡快照；基线已由 D51 切到 `2026.12.0` / Go `1.27.4`。T4 的当前计划以 `docs/review/t4-implementation-plan.md` 和 D52 为准；PD-01 已 Accepted B。
+- **2026-12-17 范围收敛：** 本文件是历史任务卡。已 `Abandoned` 的只有尚未实现的产品功能/扩展（T8/T9/T10/T14、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）；E-002/E-003 采样执行不在 0.1.0 范围且非交付阻断；T11、T13、真实 CI/GHCR/Release 验证、漏洞扫描等验收/发布验证工作为 `Pending`，不标 Abandoned，不再按旧任务卡直接执行；当前功能状态见 [`docs/feature-status.md`](../feature-status.md)。
 
 ## 0. 总原则
 
@@ -120,14 +121,14 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off go vet ./cache/...
 - **实现要求**：`Cache *cache.ConfigLayer`（或等价 presence 结构）；CLI 仅显式 flag 置 Set；合并后统一 `Validate`；反射同步测试防字段漂移。
 - **验收**：组装后 `go test ./cache/...` + 相关上游包；`check-patch-boundary.sh` 通过；补丁只做字段+接线。
 
-### T-B4 未实现功能 fail-fast
+### T-B4 未实现功能配置（D55：禁用 Cache + Warn）
 
 - **关联**：F-053、F-054；PD-07
 - **允许修改**：`cache/config.go`、`cache/config_test.go`、`docs/config-reference.md`
-- **禁止**：静默接受显式启用的未实现功能；对安全项用 warning 代替失败（除非 PD-07 明确选择 warning）
-- **先写失败测试**：`TestUnimplementedFeaturesRejected`、`TestAllowCookiePublicRejected`、`TestMetricsDefaultDisabled`
-- **实现要求**：`probe.enabled`/`admin.enabled`/`metrics.enabled`/`cloudflare_ttl`/`assume_public_media`/`allow_cookie_public` 显式启用即启动失败；默认 false/空；错误含字段名与 CFG-005。
-- **验收**：默认配置可启动；显式启用失败；JSON/YAML 一致；`go test ./cache/...`。
+- **禁止**：静默接受显式启用的未实现功能；D55 要求禁用 Cache + Warn（不得 fail-fast，也不得静默）
+- **先写测试**：`TestD55SetupCacheConfigUnsupportedExplicit`、`TestD55DefaultMetricsDoesNotDisableCache`
+- **实现要求**：D55 下上述字段显式启用即禁用 Cache + Warn（Tunnel 继续）；解析器仍返回带字段名的错误；`metrics` 采用显式设置标记，不改默认值。
+- **验收**：默认配置可启动；显式启用 → Cache 禁用 + Warn；JSON/YAML 一致；`go test ./cache/...`。
 
 ### T-B5 环境变量与 Validate 纯净性
 
@@ -303,7 +304,7 @@ GOPROXY=https://goproxy.cn,direct GOSUMDB=off go vet ./cache/...
 | 里程碑 | 完成条件 | 阻塞 |
 | --- | --- | --- |
 | M-A 契约冻结 | T-A1/T-A2/T-A3 完成；PD-01～PD-20 有状态 | 无 |
-| M-B 配置基线 | T-B1～T-B7 完成；干净组装可复现；严格 JSON/YAML；未实现功能 fail-fast | M-A |
+| M-B 配置基线 | T-B1～T-B7 完成；干净组装可复现；严格 JSON/YAML；未实现功能禁用 Cache + Warn | M-A |
 | M-C 协议纯函数 | T-C1～T-C6 完成；表驱动/httptest 通过；不接磁盘 | M-A（T-C2 需 PD-01） |
 | M-D 最小闭环 | T-D1～T-D5 完成；MISS/store/HIT/revalidate/invalidate；race/vet/故障注入 | M-B + M-C |
 | M-E 发布候选 | T-D6/T-D7；GTS E2E；性能基线；独立 review High 清零；补丁边界/文件门禁 | M-D |

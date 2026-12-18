@@ -1,6 +1,6 @@
 # T6 HIT + MISS singleflight 实施计划（待冻结）
 
-- 状态：**已实现（2026-12-12，待验收）。** 依据 D54 冻结实现；T4/T5 未改动。
+- 状态：**已实现（2026-12-12）并验收（`Accepted`，独立复审 2026-12-17；P3 留档）。** 依据 D54 冻结实现；T4/T5 未改动。
 - 设计基线：`cf55a72` + D50/D51/D52/D53/D54；构建基线 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。
 - 关联：`docs/implementation-plan.md` §13 T6、§23.4 第 7 项；`docs/requirements.md` CACHE-001、CONC-001、OBS-001、STATIC-002/003；`docs/architecture.md` §3、§5、§7、§10；`docs/review/implementation-order.md` T-D3；测试矩阵 `docs/review/t6-test-matrix.md`。
 - 前置：T4（存储层）、T5（单请求 MISS 写入）、T5b（生产 Store 生命周期）均已关闭并验收。
@@ -155,12 +155,12 @@ type flight struct { done chan struct{}; leader bool; waiters int }
 - `go test -count=1 ./cache/...`、`-race`、`vet`、`cover`（≥70%）、`verify.sh`、`check-decisions.sh`、`file-size`、`git diff --check` 全部通过。
 - 交付阶段报告（HEAD、文件、命令、结果、已知限制）后停止，等待验收。
 
-### 5.1 实现结果（2026-12-12，待验收）
+### 5.1 实现结果（2026-12-12；2026-12-17 独立复审 `Accepted`）
 
 - 新增 `cache/hit.go`（`lookupIdentity`/`serveHit`/`cacheCurrentAge`/`ceAcceptable`/`hasClientConditional`）、`cache/flight.go`（`flightGroup`：`enter`/`leaderDone`/`waiterDone`、`defaultMaxFlightWaiters`、`flightWaitCap`）。
 - 修改 `cache/engine.go`：`roundTrip` 接入 HIT 与 `flightMiss`/`forwardMiss`；`maybeTee` 返回 bool 并携带 leader `onDone`；`Engine.flight`。`cache/tee.go`：`onDone` 在 commit/abort/读错/关闭时恰好触发一次。`cache/store_reader.go`：`openObjectEntry`、`readMetadata`、`peekEntry`。`cache/policy.go`：`reasonHit`/`reasonMiss`。
 - 测试：`cache/t6_test.go`、`cache/t6_unit_test.go`、`cache/t6_edge_test.go`；更新 `cache/store_scope_test.go`（改为禁未来阶段符号）、`cache/engine_test.go`。
-- 独立 review：无 High；已修正 Medium：`waiterDone` 按 flight 实例计数；补充 T6-032/033/035/012 等集成测试。Low：`peekEntry` 先过滤；`time.NewTimer` 停止计时器。
+- 独立 review：无 High；已修正 Medium：`waiterDone` 按 flight 实例计数；补充 T6-032/033/035/012 等集成测试（2026-12-17 已在 `cache/t6_matrix_test.go` 核实/补齐，见 T6 测试矩阵 §7.1）。Low：`peekEntry` 先过滤；`time.NewTimer` 停止计时器。
 - 已知限制：T3c 拒绝任何 `Content-Encoding`（PD-02 未决），v1 仅存 identity 表示；`ceAcceptable` 为防御性纯函数。HIT/MISS 结构化日志的 `status/duration/bytes/generation` 留给 T10。
 - 验证：`go test`/`-race`/`vet`/`cover`（84.7%）、`verify.sh`、`check-decisions.sh`、`file-size`（2 个既有 warning）、`git diff --check`、`gofmt` 均通过。
 

@@ -2,6 +2,8 @@
 
 > 本文合并：原始规范 v0.1.0、讨论对话增量、GoToSocial 源码实测。
 > 决策细节见 `decisions.md`；实现细节见 `architecture.md`；配置见 `config-reference.md`。
+>
+> **范围收敛（2026-12-17）：** 当前实际功能、验收状态与 `Abandoned` 清单以 [`feature-status.md`](feature-status.md) 为准。本文包含的历史目标中尚未实现的部分（Grace/Keep/后台刷新、PROBE/EDF、PURGE/BAN、Admin/完整指标、Cloudflare 响应头、多架构、ACC-2B-4/ACC-2C/ACC-2D、SBOM/cosign/SLSA 等）已 `Abandoned`，不再作为 0.1.0 需求或发布门禁；需求正文保留作为历史基线。
 
 ## 1. 不可违反的原则
 
@@ -13,7 +15,7 @@
 6. 若未来实现后台 PROBE，探测请求必须绕过本地缓存、直达原始 origin，且不得递归进入缓存层。
 7. 所有后台任务必须有并发、速率、超时、队列和带宽上限。
 8. 缓存写入必须原子化；崩溃不得留下被误认为完整对象的缓存。
-9. 仅在可选 PROBE 获批实现时，无 Validator 资源使用受限 GET + SHA-256；不得用 Content-Length 相同证明内容未变。该能力 Deferred from v1。
+9. 仅在可选 PROBE 获批实现时，无 Validator 资源使用受限 GET + SHA-256；不得用 Content-Length 相同证明内容未变。该能力 Deferred from v1 并已于 2026-12-17 标记 Abandoned，不再计划实现。
 10. 日志、指标、调试接口不得泄漏 Cookie、Authorization、签名 URL 参数或 Body。
 11. 若实现可选 PROBE，临时探测失败不得解释为资源已删除或内容已变化。
 12. 新增功能必须有单元测试；协议行为必须有集成测试；核心状态转换必须有故障注入测试。
@@ -28,14 +30,14 @@
 - 磁盘 Body + 内存元数据索引；
 - TTL、新鲜度、ETag/Last-Modified 验证；
 - Grace/Keep 与后台刷新；
-- 无 Validator 的 SHA-256 周期性主动变化检测：可选增强，**Deferred from v1**；
+- 无 Validator 的 SHA-256 周期性主动变化检测：原 Deferred from v1，2026-12-17 标记 **Abandoned**；
 - singleflight、限速、退避等并发控制属于缓存核心；PROBE 专用 EDF 调度和后台探测限速延后到该增强实现；
 - PURGE/BAN；
 - 指标、日志、健康检查；
 - 可关闭、可恢复、可测试；
 - 单个组装后的 cloudflared 二进制/单容器部署。
 
-v1 范围说明：缓存过期后，正常用户请求仍可回源并获取完整响应；但无 Validator 资源的周期性后台扫描、同长度内容变化主动发现、EDF PROBE scheduler 均不属于 v1 发布门槛。未实现 PROBE 时不得声称可在 15--60 分钟内发现无 Validator 资源变化。
+v1 范围说明：缓存过期后，正常用户请求仍可回源并获取完整响应；无 Validator 资源的周期性后台扫描、同长度内容变化主动发现、EDF PROBE scheduler 均不属于 v1，且已于 2026-12-17 标记 Abandoned（不再计划实现）。未实现 PROBE 时不得声称可在 15--60 分钟内发现无 Validator 资源变化。
 
 ### 2.2 非目标
 
@@ -114,7 +116,7 @@ ANY -- explicit purge ------> INVALID
 
 ### 4.5 无 Validator 主动探测（PROBE）
 
-> **状态：可选增强，Deferred from v1，不是 v1 发布门槛。** D18 约束未来实现的探测方法，但不代表 v1 必须交付调度器。v1 对无 Validator 的对象依靠 TTL；对象过期后由正常请求回源获取完整响应，不承诺在 TTL 内主动发现变化。实现 PROBE 前不得宣称具备 15--60 分钟变化发现能力。
+> **状态：Abandoned（2026-12-17 范围收敛；原 Deferred from v1）。** D18 约束未来实现的探测方法，但该能力已不纳入项目范围，不再计划实现；v1 对无 Validator 的对象依靠 TTL；对象过期后由正常请求回源获取完整响应，不承诺在 TTL 内主动发现变化。实现前不得宣称具备 15--60 分钟变化发现能力。
 
 | 编号 | 要求 | 验收 |
 | --- | --- | --- |
@@ -169,9 +171,10 @@ ANY -- explicit purge ------> INVALID
 | 编号 | 要求 | 验收 |
 | --- | --- | --- |
 | LIFE-001 | 关闭时不 lookup、不写入、不启动探测、不启动 admin；直接使用原 RoundTripper | 与原版代理行为逐字段一致 |
-| LIFE-002 | 目录不可用/元数据损坏/恢复失败时默认禁用缓存并记录错误，Tunnel 继续；不得半初始化 | 只读目录、磁盘满、损坏元数据故障注入通过 |
+| LIFE-002 | 目录不可用/元数据损坏/恢复失败时默认禁用缓存并记录错误，Tunnel 继续；不得半初始化（配置/规则类错误由 LIFE-005 覆盖） | 只读目录、磁盘满、损坏元数据故障注入通过 |
 | LIFE-003 | 优雅关闭：停止新任务、有界等待写入、清理临时文件、不无限等待探测；重启可恢复 | SIGTERM 退出时间有上限；重启无半成品命中 |
 | LIFE-004 | 缓存实现隔离在独立 package；上游接入最小化；记录上游 commit；关闭时不影响上游 | 上游升级后通过固定代理回归测试 |
+| LIFE-005 | Cache 专属配置/规则/Engine/Store 初始化错误一律禁用 Cache 并记录静态 Warn，Tunnel 继续启动；不保留 fail-fast 例外；解析器保持严格；Cloudflared 自身配置错误不受影响（D55） | 每类错误均可启动 Tunnel；Warn 含 `component=cache event=cache_disabled reason=<枚举>` 且无敏感值；三态（未请求/有效但关闭/初始化失败）行为正确；CF 自身配置错误仍启动失败；Close 超时有界；日志 writer 失败不影响请求 |
 
 ### 4.12 GoToSocial 适配（GTS）
 
@@ -225,13 +228,13 @@ ANY -- explicit purge ------> INVALID
 | --- | --- | --- |
 | CFG-001 | 所有静态缓存选项可通过环境变量配置，不依赖 YAML | 只用环境变量可完成目录缓存 |
 | CFG-002 | 简单目录模式：`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`PATHS`/`EXTENSIONS`/`TTL`/`GRACE`/`KEEP` 生成一条 `env-static` 规则 | 设置目录变量即可命中；未配置路径旁路 |
-| CFG-003 | 复杂规则用 `TUNNEL_CACHE_RULES` JSON；严格解析、未知字段失败、规则数量/大小有上限 | 多规则生效；非法 JSON 启动失败 |
-| CFG-004 | 简单规则变量与 `TUNNEL_CACHE_RULES` 同时设置时启动失败；全局存储/观测变量对两者都生效 | 冲突配置被拒绝；全局变量在两种模式下生效 |
-| CFG-005 | 校验：简单模式至少提供路径前缀或精确路径；主机/时长/大小格式正确；`PATH_PREFIXES` 按边界匹配 | 缺失/非法值启动失败并指出字段 |
-| CFG-006 | 环境变量优先级：CLI > 环境变量 > 独立缓存文件 > 主配置 `cache:` > 默认值；合并粒度按 D43：标量字段级覆盖、rules 整体替换（显式空=清空）、CLI 仅显式传入 flag 生效、合并后统一校验；不得记录敏感值 | 优先级测试通过；日志无敏感值 |
-| CFG-007 | 支持文件配置：`TUNNEL_CACHE_RULES_FILE`（JSON）和 `CLOUDFLARED_CACHE_CONFIG`（YAML），用于 10+ 站点或复杂规则 | 挂载文件可启动；文件变更重启后生效 |
-| CFG-008 | 配置大小保护：内联 JSON 硬上限 64 KiB、警告 8 KiB；配置文件 4 MiB；规则数 1000；单规则 8 KiB | 超限启动失败并提示改用文件；警告日志存在 |
-| CFG-009 | 可选的本地规则查看/校验/reload API，默认关闭；不接受远程配置下发 | 关闭时无端点；开启时只能读取本地文件；非法文件不切换 |
+| CFG-003 | 复杂规则用 `TUNNEL_CACHE_RULES` JSON；严格解析、未知字段返回错误、规则数量/大小有上限（解析器保持严格） | 多规则生效；非法 JSON 时 Tunnel 启动、Cache 禁用，Warn `reason=config_invalid`（D55） |
+| CFG-004 | 规则来源互斥，按来源存在判定（与文件内容无关）：simple 规则变量与 `TUNNEL_CACHE_RULES`、`TUNNEL_CACHE_RULES_FILE` 互斥；`TUNNEL_CACHE_RULES` 与 `TUNNEL_CACHE_RULES_FILE` 互斥；独立缓存文件来源（无论是否含 `rules`）与上述三种 env 规则来源互斥；`TUNNEL_CACHE_TTL`/`GRACE`/`KEEP` 维持 simple 规则变量身份；全局存储/观测变量对两者都生效 | 冲突时 Tunnel 启动、Cache 禁用，Warn `reason=config_conflict`（D55）；独立文件 + 标量 env 不报冲突且 env 覆盖；全局变量在两种模式下生效 |
+| CFG-005 | 校验：简单模式至少提供路径前缀或精确路径；主机/时长/大小格式正确；`PATH_PREFIXES` 按边界匹配（校验逻辑不变，仍返回字段级错误） | 缺失/非法值时 Tunnel 启动、Cache 禁用，Warn `reason=config_invalid` 并指出字段名（不输出值）（D55） |
+| CFG-006 | 配置来源分两层描述（D56）。文件选择优先级：`--cache-config` > `CLOUDFLARED_CACHE_CONFIG` > 不加载独立文件；CLI 只选择文件，不是字段层。字段合并优先级（低到高）：Default < 主配置 `cache:` < 独立缓存文件 < `TUNNEL_CACHE_*` 字段。D43 的 CLI 字段层保留：当前无逐字段 cache flag，该层为空；未来若新增逐字段 CLI flag，仍位于最高优先级。合并粒度按 D43：标量字段级覆盖（含 `enabled`）、rules 整体替换（显式空=清空）、合并后统一校验；配置非法按 D55 禁用 Cache 并 Warn，不阻断 Tunnel；不得记录敏感值 | 两层优先级分别测试通过（含独立文件 `enabled: false` + 环境变量 `true` → 开启）；日志无敏感值 |
+| CFG-007 | 支持文件配置：`TUNNEL_CACHE_RULES_FILE`（JSON）和 `CLOUDFLARED_CACHE_CONFIG`（YAML），用于 10+ 站点或复杂规则 | 挂载文件可启动；文件变更重启后生效；文件缺失/不可读/解析失败按 D55 禁用 Cache 并 Warn（不阻止启动） |
+| CFG-008 | 配置大小保护：内联 JSON 硬上限 64 KiB、警告 8 KiB；配置文件 4 MiB；规则数 1000；单规则 8 KiB | 超限时 Tunnel 启动、Cache 禁用，Warn `reason=config_too_large` 并提示改用文件；警告日志存在（D55） |
+| CFG-009 | 可选的本地规则查看/校验/reload API，默认关闭；不接受远程配置下发 | 关闭时无端点；开启时只能读取本地文件；非法文件不切换；显式启用未实现能力按 D55 `config_unsupported` 禁用 Cache 并 Warn |
 
 ## 5. 发布验收门槛
 

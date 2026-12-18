@@ -16,7 +16,7 @@
 | `ingress/origin_proxy.go:35-59` | `httpService.RoundTrip` 原地改写 `req.URL.Host`/`Scheme`、可能改写 `req.Host`/`X-Forwarded-Host` | **缓存键必须在调用 origin 之前计算**；再验证/探测必须构造新请求，不能复用已被改写的请求 |
 | `ingress/origin_service.go:346-361` | `newHTTPTransport` 未设置 `DisableCompression` | D42a 的自动 gzip/透明解压行为成立 |
 | `orchestration/orchestrator.go`（补丁 0004） | 配置热更新重建 `httpService`/`Transport`/`Proxy` | 引擎是进程级单例；不能挂在 Proxy/Ingress 上 |
-| `cmd/cloudflared/tunnel/configuration.go`（补丁 0005） | `cache.Requested` + `cache.Load` + `cache.New`；配置错误失败启动，非配置错误禁用缓存 | 与 CFG-005/LIFE-002 一致 |
+| `cmd/cloudflared/tunnel/configuration.go`（补丁 0005） | `cache.Requested` + `cache.Load` + `cache.New`；所有 Cache 专属配置/规则/Store 初始化错误降级（D55/LIFE-005），不注入半初始化 Engine | 与 D55/LIFE-005 一致；CF 自身配置仍 fail-fast |
 
 ## 2. 补丁审查
 
@@ -25,9 +25,11 @@
 | `0001-proxy.patch` | `proxy.Proxy` 增加 `cacheEngine` 字段、`SetCache`、`roundTrip` 方法；调用点替换 | 最小；不改变请求/响应语义 |
 | `0003-orchestration-config.patch` | `orchestration.Config` 增加 `Cache *cache.Engine` | 最小；仅传递 |
 | `0004-orchestrator.patch` | Orchestrator 保存 engine，`updateIngress` 时 `SetCache` | 最小；热更新仍重建 Proxy |
-| `0005-tunnel-config.patch` | `prepareTunnelConfig` 加载/创建 engine，配置错误失败启动，其他错误禁用 | 符合 CFG-005/LIFE-002；注意 `Requested` 与 `Load` 两次读环境 |
+| `0005-tunnel-config.patch` | `prepareTunnelConfig` 加载/创建 engine；所有 Cache 专属错误降级（D55） | 符合 D55/LIFE-005；注意 `Requested` 与 `Load` 两次读环境 |
 
 补丁未触及 `connection`、`ingress`、`cfio`、`stream`、`websocket`，边界正确。
+
+> 后续实现说明（2026-12-15）：本文件保留当时架构审查的原始结论，不回写历史分析。后续 T-CFG6-1..7-LG 实际采用 `SetupWithSources`（主配置 `cache:` 节点 + CLI `--cache-config`/env 文件选择 + 独立文件 + `FromEnvLayer`）完成配置接入，错误顺序与 D55 降级见 `cache/setup.go`；日志使用静态 `sources` 列表并委托 `cache.RedactLogValue` 脱敏 `TUNNEL_CACHE_*`；补丁 `0002`/`0005` 分别接入主配置字段与 Tunnel 配置入口。旧方案中 `Requested + Load + New` 与两次读环境不再代表当前实现。
 
 ## 3. 兼容性矩阵
 

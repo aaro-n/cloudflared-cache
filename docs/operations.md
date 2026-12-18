@@ -3,7 +3,7 @@
 > 配置字段见 `config-reference.md`；管理接口需求见 `requirements.md` ADMIN。
 > 部署形态：目标为单个组装后的 cloudflared 二进制/容器，不增加 Nginx/Traefik/Souin。
 >
-> **当前限制：** `Engine.RoundTrip` 仍是透传骨架，实际缓存读写、Admin API 和缓存指标未实现；周期性主动 PROBE 已 Deferred from v1，不是当前发行能力或 v1 发布门槛。本文中的部署、端点和指标示例是目标设计，不应被视为当前发行能力。
+> **当前限制（2026-12-17 范围收敛）：** 缓存核心、存储、MISS/HIT、singleflight 与条件再验证已实现（部分仍待验收，见 `feature-status.md`）；Admin API/PURGE/BAN、完整指标、X-Cache、周期性主动 PROBE、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，未实现且不再计划实现；真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行，不得宣称已验证）。本文中的 Admin/指标/SBOM/发布端点示例仅保留为目标设计记录，不应被视为当前发行能力；当前实际能力与 0.1.0 阻断以 [`feature-status.md`](feature-status.md) 为准。
 
 ## 1. 构建
 
@@ -17,11 +17,11 @@ GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 
 ### 1.1 从 GitHub Releases 获取发布产物
 
-目标是由本项目组装仓库发布 GitHub Releases（D41），版本命名 `v<上游tag>-cache.<n>`，例如 `v2026.12.0-cache.1`。**当前尚无 Release workflow 或可下载发行产物**；以下文件清单和校验步骤仅适用于首个 Release 流程落地后：
+目标是由本项目组装仓库发布 GitHub Releases（D41），版本命名 `v<上游tag>-cache.<n>`，例如 `v2026.12.0-cache.1`。当前 release-image workflow 代码存在，但真实 GitHub Actions / GHCR 镜像构建、推送、Digest 与 Release 流程验证状态为 `Pending`（未执行，不得宣称已验证）；尚无已验证的可下载发行产物；以下文件清单与校验步骤保留为目标流程记录（多架构与 SBOM 已 `Abandoned`，不包含在 0.1.0 产物中）：
 
-- `cloudflared-linux-amd64` / `cloudflared-linux-arm64`
+- `cloudflared-linux-amd64`
+- `build-manifest.json`、`image-identity.json`
 - `SHA256SUMS`
-- SBOM
 
 校验：
 
@@ -171,7 +171,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
 
 - token 使用常量时间比较；
 - 不写日志；
-- 非 loopback 监听 + 无 token → 启动失败；
+- 非 loopback 监听 + 无 token → 按 D55 禁用 Cache 并 Warn（不阻止 Tunnel 启动）；
 - PURGE/BAN 递增 generation，阻止在途任务复活对象。
 
 ## 4. 指标
@@ -279,11 +279,11 @@ cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
 | `/assets` 每次回源 | GoToSocial 返回 `no-cache` | 正常；如需 TTL 命中，显式 `ignore_origin_no_cache` |
 | 302 不缓存 | S3 模式 | 预期行为；第一版旁路 |
 | 缓存目录只读 | 权限/挂载问题 | 修复卷权限；否则缓存会降级为 disabled |
-| 启动即退出 | 配置校验失败 | 看日志中的字段名；检查时长/大小、admin token 和缓存总开关；PROBE 当前为 Deferred from v1 |
+| 启动即退出 | 配置校验失败 | 看日志中的字段名；检查时长/大小、admin token 和缓存总开关；PROBE/Admin 属于已 `Abandoned` 功能，显式启用按 D55 禁用 Cache + Warn |
 | 内存超限/OOM | max_size 过大、对象过大、并发过高 | 降低 max_object_size、并发、索引预算；看 pprof |
-| `probe_sla_at_risk=1` | 未来启用 PROBE 后对象数超过速率预算 | 仅在该增强已实现时调整 rate/max_interval；v1 不提供该指标 |
+| `probe_sla_at_risk=1` | PROBE 已 `Abandoned`，当前不提供该指标 | 无可用配置；不实现 PROBE |
 | Cloudflare 仍 DYNAMIC | 响应头不能改变缓存资格 | 检查 Cloudflare Cache Rules；用 `CF-Cache-Status` |
-| PURGE 后又命中 | 新请求重新回源写入 | PURGE 语义是失效，不是永久 BAN；需要 BAN 用 `/cache/ban` |
+| PURGE 后又命中 | Admin/PURGE/BAN 已 `Abandoned`，当前不提供 | 保留为历史设计；当前无 PURGE/BAN 接口 |
 
 ## 9. 安全清单
 

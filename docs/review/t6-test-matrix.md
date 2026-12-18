@@ -1,6 +1,6 @@
 # T6 测试矩阵（HIT + MISS singleflight，待冻结）
 
-- 状态：**已冻结（D54，2026-12-12）；已实现（2026-12-12），待验收。**
+- 状态：**已冻结（D54，2026-12-12）；已实现（2026-12-12）并验收（`Accepted`，独立复审 2026-12-17；P3 留档）。**
 - 范围：GET 的 HIT 回放与同对象 MISS singleflight。**不含** 304/再验证、stale/grace、失效、Range/206、HEAD 命中、X-Cache/指标/Admin、新配置字段。
 - 设计基线：`cf55a72` + D50/D51/D52/D53/D54；上游 `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。
 - 对应计划：`docs/review/t6-implementation-plan.md`。
@@ -94,9 +94,15 @@
 
 | 子阶段 | 主要测试 |
 | --- | --- |
-| T6 HIT + MISS singleflight | T6-001..052（实现于 `cache/t6_test.go`、`cache/t6_unit_test.go`、`cache/t6_edge_test.go`） |
+| T6 HIT + MISS singleflight | T6-001..052（实现于 `cache/t6_test.go`、`cache/t6_unit_test.go`、`cache/t6_edge_test.go`、`cache/t6_matrix_test.go`） |
 
 - T6-034（等待者取消不影响 leader）由 `cache/t6_edge_test.go` 的 `TestT6WaiterCancelDoesNotCancelLeader` 确定性覆盖（channel 屏障，无 Sleep）；读错/双重 Close/fencing 由 T4d/T4f 既有测试覆盖。
+
+### 7.1 2026-12-17 矩阵复核补测
+
+新增 `cache/t6_matrix_test.go`（不新增上游测试文件）：`TestT6HitHeaderFilteringEndToEnd`（T6-003）、`TestT6StaleGraceObjectIsNotServed`（T6-008）、`TestT6NonAuthoritativeHit`（T6-009）、`TestT6HitDoubleCloseReleasesReadRef`（T6-010）、`TestT6RequestInvalidatedBetweenPeekAndOpenFallsBackToOrigin`（T6-012，内部 `hitPeekHook` 注入）、`TestT6StoreNotReadyOrClosedBypassesHit`（T6-013）、`TestT6LeaderOriginErrorWakesWaiterToOwnOrigin`（T6-032）、`TestT6LeaderUncacheableResponseWakesWaiterToOwnOrigin`（T6-033）、`TestT6DifferentVariantsConcurrentFlights`（T6-036）、`TestT6HitDoesNotModifyPersistedObject`（T6-040，断言持久化 metadata/body 字节不变）、`TestT6ConcurrentHitMissInvalidate`（T6-042 `-race`）、`TestT6ConfigSurfaceHasNoFlightFields`（T6-051 内部常量与 Config 字段守卫）、`TestT6LeaderPanicReleasesFlightAndWakesWaiter`（leader panic 完成通知恰好一次、等待者不被阻塞）。
+
+其余条目覆盖证据：T6-004 饱和度未单独断言（本次不扩大范围）；T6-005 由 `TestT6CeAcceptable` + `TestT6NoCacheObjectIsNotServedWithoutValidation`/serveHit 服务性逻辑间接覆盖；T6-006 读路径不删除由过期 MISS 测试与读路径无删除逻辑保证；T6-011 短读日志由 `TestF8ShortReadInvalidationLogsStaticReason` 覆盖；T6-015 四类条件头由 `TestT7ClientConditionalRequestsFullyBypass` 与 `TestT6ClientConditionalBypassesHit` 覆盖；T6-016 仅 POST 直接测，PUT/DELETE 与 HEAD 共用方法旁路守卫（T6-017 已测 HEAD）；T6-037/T6-043 由 T2 policy 与 T3c/T7 隐私断言间接覆盖。T6-052 的“无 304 生成”已被 T7 取代，当前 `store_scope_test.go` 要求 `revalidate` 且仍禁止 T8 未来符号；矩阵原文作为 T6 历史范围保留。
 
 ## 8. 验收命令
 

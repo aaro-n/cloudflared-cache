@@ -42,7 +42,7 @@
 | ADJ-07 | 不安全方法失效 | 目标 URI 全部变体 MUST 失效；跨源 MUST NOT；同源 Location MAY；用 generation bump 防复活 | F-020/F-023 | A + D |
 | ADJ-08 | Cache-Control/头 | 请求指令 advisory、响应指令 MUST；未知指令忽略；非法语法可旁路（D）；§3.1 全量头/Proxy-* 排除；no-transform 需看 Transport | F-024/F-025/F-039/F-040/F-041/F-042/F-043/F-049 | A/B/C/D/E |
 | ADJ-09 | D42b 表示契约 | 固定内部 CE 支持范围、未知 BYPASS、保留 q/wildcard、HIT 二次校验；不新增用户 allowlist | F-013/F-014 | D + E |
-| ADJ-10 | 配置/D43 | D43 严格性必须落到活跃路径；主配置用 ConfigLayer；未实现功能建议 fail-fast；JSON/YAML 语义一致 | F-050～F-064 | A/项目契约 |
+| ADJ-10 | 配置/D43 | D43 严格性必须落到活跃路径；主配置用 ConfigLayer；未实现功能 D55：禁用 Cache + Warn；JSON/YAML 语义一致 | F-050～F-064 | A/项目契约 |
 | ADJ-11 | 再验证请求 | 快照 key 输入，每次 origin 调用构造新请求；保留 proxy 设置的字段与 hostHeader/SNI | F-026 | E |
 | ADJ-12 | 并发/范围 | leader/waiter 生命周期独立；CONC-001 验收拆分；后台刷新/Admin/metrics 移出首个闭环 | F-048/F-070/F-083 | 正确性/范围 |
 | ADJ-13 | 存储/容量 | per-key 提交线性化；容量账本含在途；tee fail-open；先简单 LRU，后分片 | F-071～F-076/F-091 | 正确性/工程 |
@@ -217,12 +217,12 @@
 2. **JSON 活跃路径必须补前置 token 扫描**；仅靠结构体解码无法拒绝重复键/大小写/null。
 3. **YAML 必须统一到 `ParseYAMLLayer`**；独立缓存文件只允许 `cache` 顶层键；空文件按 `{}`；单文档；大小限制；Anchor/Alias/merge key 按 yaml.v3 实际节点行为分别测试与裁决（PD-20）。未使用 Anchor 不应仅因未使用而报错。
 4. **主配置 `cache:` 使用 `*cache.ConfigLayer`**（或等价 presence 结构），不是 `*cache.Config`；在 CLI/主配置接线前修正 0002。
-5. **未实现功能**：建议 v1 统一 fail-fast——显式启用 `probe`/`admin`/`metrics`/`cloudflare_ttl`/`assume_public_media` 即启动失败；默认 false/空；`allow_cookie_public=true` 直接拒绝（安全）；`metrics` 默认改 false。待 PD-07。
+5. **未实现功能**：D55 Accepted（2026-12-13）——所有 Cache 专属配置错误（含显式启用未实现能力）禁用 Cache + Warn，Tunnel 继续；不保留 fail-fast 例外；`metrics` 采用显式设置标记，不改默认值。PD-07 已 Accepted。
 6. **hosts 默认 `*`**：v1 要求显式 hosts（首选）或至少文档醒目标注 + 遮蔽测试；待 PD-08。
 7. **request_headers**：定义头名大小写、缺失 vs 空、多值合并/任一匹配、value 大小写策略；YAML/JSON 一致。
 8. **Validate 纯净性**：token 文件 I/O 移到初始化；`Validate` 只做纯值校验。
 9. **环境变量存在性**：用 `LookupEnv` 区分未设置/显式空；CLI 仅显式传入才覆盖。
-10. **Warnings**：未实现/被忽略配置要么 fail-fast，要么明确 warning；不得静默接受安全相关配置。
+10. **Warnings**：未实现/被忽略配置按 D55 产生 Warn（禁用 Cache），不得静默接受安全相关配置。
 11. **数字尺寸**：不是确认缺陷；补测试/文档，不为此改实现。
 
 ### ADJ-11 再验证请求重建
@@ -250,7 +250,7 @@
    - leader 失败/不可缓存 → 等待者各自回源，origin 次数 = 等待者数（有界）；
    - 队列满 → 等待者直接回源，不默认 503（或明确可选 503 策略）。
 3. **后台刷新/use_stale**：M0 明确关闭；完整 v1 若包含，先定义触发、单对象一个 refresh、引擎 Context、超时、失败保留旧对象、指标；否则修改 requirements/STATIC。待 PD-09。
-4. **Admin/metrics/CF 头注入**：移出第一个 MISS/HIT 闭环；配置显式启用按 F-053 fail-fast；实现时独立验收。
+4. **Admin/metrics/CF 头注入**：移出第一个 MISS/HIT 闭环；配置显式启用按 D55 禁用 Cache + Warn；实现时独立验收。
 
 ### ADJ-13 存储、提交与容量
 
@@ -405,7 +405,7 @@
 | PD-04 | 304 Set-Cookie 客户端策略 | 待裁决 | F-032 |
 | PD-05 | 请求 no-store v1 范围（写侧实现 + 读旁路） | 待裁决（建议实现写侧 + 读旁路） | F-021 |
 | PD-06 | 同源 Location/Content-Location 失效 | 待裁决 | F-020 |
-| PD-07 | 未实现功能 fail-fast vs warning | 待裁决（建议 fail-fast） | F-053/F-054 |
+| PD-07 | 未实现功能 fail-fast vs warning | 已由 D55 Accepted 解决（禁用 Cache + Warn） | F-053/F-054 |
 | PD-08 | JSON/YAML 是否要求显式 hosts | 待裁决 | F-057 |
 | PD-09 | background refresh/use_stale 是否进 v1 | 待裁决（建议 M0 关闭） | F-048 |
 | PD-10 | 是否引入 pquerna/cachecontrol | 待裁决（建议先不引入） | F-013/F-042 |

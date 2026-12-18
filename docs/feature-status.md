@@ -1,0 +1,138 @@
+# 功能状态总表与范围收敛记录
+
+- 日期：2026-12-17
+- 盘点基线：分支 `t6-integration`、HEAD `f7a0c0a` + 未提交工作区（包含 T5b/T6/T7/F8/D55-F1/CFG-006 与身份链改动）
+- 性质：项目当前功能范围的权威状态汇总；不修改任何 Accepted 决策正文，不替代独立验收记录、CI 日志或真实环境证据。
+- 范围决定：**0.1.0 只覆盖已实现功能及其验收/发布证据；尚未实现的计划产品功能统一标记 `Abandoned`。发布与验收验证工作（真实 CI、GHCR 镜像构建/推送/Digest、Release 流程等）不标 `Abandoned`，统一列为 `Pending`。**
+
+## 1. 状态定义
+
+| 状态 | 含义 |
+| --- | --- |
+| `Implemented` | 实现代码存在，且对应测试通过 |
+| `Implemented / Pending Review` | 实现和测试已有证据，但独立复审或最终验收尚未通过 |
+| `Accepted` | 已正式验收（有验收记录或明确验收结论） |
+| `Partially Implemented` | 只有部分实现，不能作为完整功能交付 |
+| `Abandoned` | 尚未实现的产品功能/扩展，决定不再纳入项目范围 |
+| `Pending` | 已规划但尚未执行的验收、质量门禁或发布验证工作；不是未实现产品功能，不得标 `Abandoned` |
+| `Blocked` | 必须交付的工作存在真实阻断，不能冒充完成 |
+
+## 2. 本次盘点与验证证据
+
+只读盘点范围：`docs/`、`cache/`、`scripts/`、`patches/`、`.github/workflows/`、`Dockerfile`、`upstream.lock`。
+
+2026-12-17 本地验证（在 `/tmp` 临时副本中把当前 `cache/` 复制到 `.build/2026.12.0` 模块后执行，不修改仓库代码或 `.build`）：
+
+| 命令 | 结果 |
+| --- | --- |
+| `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...` | PASS |
+| `GOTOOLCHAIN=go1.27.4 go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/main_test.go` | PASS |
+| `GOTOOLCHAIN=go1.27.4 go test -count=1 scripts/imageidentity/main.go scripts/imageidentity/main_test.go` | PASS |
+| `GOTOOLCHAIN=go1.27.4 sh ./scripts/test-ci-scripts.sh` | PASS（CI helper 脚本测试：OK） |
+| `./scripts/check-decisions.sh` | PASS |
+| `GOTOOLCHAIN=go1.27.4 go run ./scripts/filesize/main.go` | OK（20 个 warning，无 FAIL） |
+
+未执行：真实 GitHub Actions、真实 Registry/镜像构建推送/Release、GoToSocial 真实环境、Docker 容器部署、真实 daemon/Docker socket 访问、采样/证据采集。上述未执行项不得表述为已验证；其中发布验证工作状态为 `Pending`（非产品功能，不标 Abandoned）。
+
+### 2.1 T7 实现证据核实（2026-12-17 只读检查）
+
+- **实现文件与范围**：`cache/revalidate.go`（304 合并、请求快照与重建、条件/无条件请求构造、200 再验证 tee Body、最终响应头构建）、`cache/engine.go`（再验证编排、客户端条件请求旁路、expected-generation 200 替换、304 退休与损坏分类、无条件回退）、`cache/store_lease.go`、`cache/store_capacity.go`、`cache/store_stream.go`、`cache/store_reader.go`、`cache/store_evict.go`、`cache/store_recover.go` 的配套改动。
+- **测试文件与结果**：`cache/t7_request_test.go`（13 个测试函数）、`cache/t7_304_test.go`（8）、`cache/t7_error_test.go`（17）、`cache/t7_generation_test.go`（17）、`cache/t7_lock_test.go`（4），共 **59 个顶层测试函数**；2026-12-17 在临时副本执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 -run '^TestT7' -v ./cache/`，全部 `PASS`（`ok github.com/cloudflare/cloudflared/cache`）。
+- **阶段 7 TDD 红灯证据**：`docs/review/t7-implementation-plan.md` / `t7-test-matrix.md` 明确记录阶段 7 测试在实现前编写，但**未保留独立红灯输出**；该 TDD 验收偏差仍保留，不能用 FIX-1/2/3 的红灯/绿灯记录倒推补齐。阶段 1–6 与 FIX-1/2/3 有红灯/绿灯记录；M0-ACC-1 锁门禁四个测试首次运行为 `baseline pass`。
+- **验收状态**：2026-12-17 最终独立只读复审通过，结论 **`Accepted`**（批次 A/B 修复后未发现 P0/P1）。阶段 7 TDD 红灯证据缺失保留为过程偏差/验收偏差（P3 留档），不再是未关闭的验收条件。PD-02/PD-04 外部采样不属于 0.1.0 范围、不再是 0.1.0 交付阻断（见 §4.1），但缺失证据不得声称已取得。
+
+## 3. 已实现 / 已验收功能
+
+| 功能 | 状态 | 实现与测试证据 | 说明 / 边界 |
+| --- | --- | --- | --- |
+| 配置/引擎骨架、默认关闭与透传（T1） | `Implemented` | `cache/config.go`、`cache/engine.go`、`cache/env.go`、`cache/rules.go`、`cache/yaml.go`、`cache/layer.go`；`cache/config_test.go`、`env_test.go`、`rules_test.go`、`yaml_test.go`、`layer_test.go`、`engine_test.go` | 关闭时不改变请求/响应/错误；当前测试通过；无独立验收文档 |
+| T2 Base Key、规则匹配、请求安全准入 | `Implemented` | `cache/key.go`、`cache/matcher.go`、`cache/policy.go`；`key_test.go`、`matcher_test.go`、`policy_test.go` | 含 D50 固定 scheme 身份（`keyDefaultPort=443`、`baseKeyVersion=v2`）；独立复审记录见 `docs/review/t2*-independent-review.md` |
+| T2b Vary 运行时身份 | `Implemented` | `cache/variant_runtime.go`、`cache/vary.go`；`variant_runtime_test.go`、`vary_test.go` | AE-only 变体身份；不包含完整 Vary 候选索引 |
+| T3a 响应准入 | `Implemented` | `cache/response_admission.go`、`cache/cachecontrol.go`；`response_admission_test.go`、`cachecontrol_test.go` | 三态判定、CE 旁路、Trailer pending；独立复审无 High |
+| T3b Freshness/Age | `Implemented` | `cache/freshness.go`；`freshness_test.go`、`freshness_age_test.go` | 优先级与 RFC 9111 年龄计算；独立复审通过 |
+| T3c 响应头过滤与快照 | `Implemented` | `cache/response_headers.go`、`cache/response_snapshot.go`；对应测试 | 过滤 hop-by-hop/代理头、Trailer 与帧格式校验；独立复审通过 |
+| T3d Engine 响应管线接线 | `Implemented` | `cache/pipeline.go`、`cache/engine.go`；`pipeline*_test.go` | 管线接入、时钟采样、panic fail-open；独立复审通过 |
+| T4a–T4f 存储、恢复、租约、容量与崩溃注入 | `Implemented` | `cache/store_schema.go`、`store_layout.go`、`store_fs.go`、`store_index.go`、`store_recover.go`、`store_scan.go`、`store_lease.go`、`store_reader.go`、`store_capacity.go`、`store_evict.go`、`store_disk_*.go`、`store_lifecycle.go`；`store_*_test.go`、`store_crash_test.go`、`store_t4f_scope_test.go` | 依据 D52；`docs/verification.md` 记录 T4a–T4f 本地验证；当前 `cache` 测试通过；无独立验收文档 |
+| T5 单请求 MISS 流式写入 | `Accepted` | `cache/tee.go`、`cache/store_stream.go`、`cache/store_staged.go`、`cache/engine.go`；`t5_test.go`、`t5_edge_test.go` | 文档记录 T5 于 2026-12-12 已实现并验收（`docs/verification.md`、`docs/implementation-plan.md`）；无独立 `docs/acceptance` 文档 |
+| T5b Store 生产生命周期集成 | `Accepted`（独立复审 2026-12-17；P2/P3 非阻断后续项） | `cache/engine_store.go`、`cache/engine.go`、`cache/close_bounded.go`；`engine_store_test.go`、`close_bounded_test.go`；`patches/0004`、`0005`、`0006` | 批量独立复审未发现 P0/P1；P2/P3：Orchestrator/StartServer 关闭接线自动化测试、Engine.Close 停止 sampler（本轮已修复）、关闭期 metadata 快照注释澄清留作后续 |
+| T6 HIT + MISS singleflight | `Accepted`（独立复审 2026-12-17；P3 留档） | `cache/hit.go`、`cache/hit_body.go`、`cache/flight.go`、`cache/engine.go`、`cache/tee.go`、`cache/store_reader.go`；`t6_test.go`、`t6_unit_test.go`、`t6_edge_test.go`、`t6_matrix_test.go`、`t6_panic_test.go` | 修复 leader panic 完成通知、短读损坏日志，并补齐 T6-003/008/009/010/012/013/032/033/036/040/042/051 补测；独立复审未发现 P0/P1；P3：部分矩阵项间接覆盖、T6-040 仅断言持久化字节、maybeTee 自身 panic 未直接注入测试 |
+| T7 条件再验证（304/200/404/410/retired ledger） | `Accepted`（最终独立复审 2026-12-17；P2/P3 留档） | `cache/revalidate.go`、`cache/engine.go`、`cache/store_lease.go`、`cache/store_capacity.go`、`cache/store_stream.go`、`cache/store_reader.go`、`cache/store_evict.go`、`cache/store_recover.go`、`cache/store_lifecycle.go`；`t7_*_test.go`（含 `t7_lock_test.go`）、`maintenance_production_test.go` | 退休回收已接入生产路径；批次 A 将普通 bodyRetry、trashRetry 与 ENOSPC/EDQUOT writable 恢复接入 `tryProductionMaintenance`（退休/reader 释放/下一次写预留触发，复用 maintainMu/claim，无后台 goroutine），并新增生产触发测试；最终独立复审未发现 P0/P1；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3） |
+| F8 损坏缓存检测与安全失效 | `Accepted`（独立复审 2026-12-17；P3 留档） | `cache/f8_*_test.go`、`cache/f8_metadata_test.go` 与 `cache/hit.go`、`cache/store_reader.go`、`cache/store_lease.go` 等修复 | 测试覆盖大小不匹配、短读（含静态日志）、缺失 Body、损坏 metadata、同/跨 generation 区分、generation-safe 失效、并发损坏命中与回源；独立复审通过；P3：非 ENOENT open/metadata IO 错误分类与部分并发失效直接调用 helper 未直接测试 |
+| D55/F1 Cache Best-Effort 降级与未实现能力显式拒绝 | `Accepted`（最终独立复审 2026-12-17；P3 证据边界保留） | `cache/setup.go`、`cache/unsupported.go`、`cache/close_bounded.go`、`cache/log_redact.go`、`cache/config_field.go`、`cache/config_file.go`、`cache/env_apply.go`、`cache/sample_observe.go`、`cache/sample_lifecycle.go`、`cache/engine_store.go`；`d55_besteffort_test.go`、`setup_test.go`、`unsupported_test.go`、`unsupported_sources_test.go`、`close_bounded_test.go`、`d55_sampler_test.go` | D55 决策 Accepted；批次 B 让 `Engine.Close` 在 ctx 约束下等待 sampler 退出（无 deadline 时 5s 上限），停止后 tick 不再写快照，stop 保持幂等；测试证明 Close 返回时已退出及超时语义；Cloudflared 自身配置 fail-fast 已用组装二进制验证；最终独立复审未发现 P0/P1；Orchestrator 关闭集成测试仍受 B-4 约束保留为 P3 证据边界 |
+| CFG-006 / D56 配置来源接线（主配置 `cache:`、独立文件、env、CLI 文件选择、日志脱敏） | `Accepted`（独立复审 2026-12-17；保留证据边界） | `cache/config_field.go`、`cache/config_file.go`、`cache/env_apply.go`、`cache/setup.go`、`cache/yaml_node.go`、`cache/yaml.go`、`cache/env.go`、`patches/0002-config.patch`、`0005`、`0006`；`cfg6_*_test.go`、`cfg6_wiring_test.go`、`p31_log_path_test.go`、`p32_config_field_test.go` | 补 C6-MC-10 解码镜像、`SetupWithSources → Engine.Config/StoreReady` 优先级接线测试，并以组装二进制验证非法主 YAML 与重复 `cache:` fail-fast（退出码 1）；独立复审通过；证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 CFG6 B-4 约束未新增，保留为 P3 |
+| ACC-2A E-003 PD-02/PD-04 外部采样方案 | `Accepted`（仅方案） | `docs/review/e003-pd02-pd04-sampling-plan.md`（2026-12-16 接受为方案） | 仅方案 Accepted；采样执行不在 0.1.0 范围且非交付阻断（见 §4.1），不表示 E-003 证据已取得 |
+| ACC-2B-1 Build Identity Injection | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §3；`cache/sample_stats.go`（`buildVersion`/`buildRevision`）与 `cache/sample_stats_test.go`；workflows 的 `-ldflags -X` 注入 | 静态/单元测试已验收；真实 Actions/镜像执行未验证 |
+| ACC-2B-2 Build Input Manifest | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §4；`scripts/buildmanifest/main.go` + `main_test.go`；`scripts/assemble.sh`、`patches/series`；workflows | 本地测试通过；真实 CI/发布未验证 |
+| ACC-2B-3 Image Identity（OCI labels、manifest/config digest、image-identity-record-v1） | `Accepted` | `docs/acceptance/ACC-2B-3-acceptance.md`；`scripts/imageidentity/main.go` + `main_test.go`；`scripts/image-identity.sh`；workflows；`Dockerfile` | 独立只读复审通过（2026-12-17）；真实 GitHub Actions/Registry/构建推送/Release 未验证 |
+| `imageidentity` 工具 | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`、`scripts/imageidentity/main_test.go` | 本地 `go test` 通过；真实 CLI/Push/Registry 证据边界按 ACC-2B-3 |
+| 构建身份记录（`build-input-manifest-v1`） | `Accepted`（随 ACC-2B-1/2） | `scripts/buildmanifest/main.go` + `main_test.go`；workflows `write → build → finalize → verify` | 本地测试通过；真实 Actions 未验证 |
+| 镜像身份记录（`image-identity-record-v1`） | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`（`record`/`verify-record`）；`scripts/image-identity.sh`；`docs/acceptance/ACC-2B-3-acceptance.md` | 记录不是数字签名；真实 Registry/push 执行未验证 |
+| identity bundle（`SHA256SUMS` + manifest + record + binary） | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`（`verify-bundle`）、`scripts/image-identity.sh`、`scripts/test-ci-scripts.sh` | 本地 fake docker/gh 集成测试通过；真实 Release 未验证 |
+| Test / Release workflow 绑定 | `Accepted`（代码/静态验证） | `.github/workflows/test-image.yml`、`.github/workflows/release-image.yml`、`scripts/test-ci-scripts.sh`、`docs/acceptance/ACC-2B-acceptance.md`、`ACC-2B-3-acceptance.md` | 工作流代码已接入并通过静态/模拟测试；真实 GitHub Actions、Registry、镜像构建/推送、Release 验证未执行（该验证项为 `Pending`，不标 Abandoned，见 §4.2） |
+
+## 4. 已放弃（Abandoned）功能
+
+| 功能 / 计划项 | 状态 | 放弃原因 | 处理 |
+| --- | --- | --- | --- |
+| ACC-2B-4 运行时容器身份验证（Docker 容器及文件系统身份链、§5.4 路径无符号链接证明、WP2–WP5） | `Abandoned` | 0.1.0 不需要验证用户部署后的 Docker 容器及其文件系统；原设计仍存在 Docker Archive API 无法证明路径无符号链接的 P1 阻断，继续研究没有当前产品需求。 | 保留 `docs/review/acc-2b-4-runtime-identity-design.md` v1–v16 全部历史草案；不冻结、不实施、不采集 Docker Engine fixture、不解决 §5.4、不启动 WP2–WP5。 |
+| ACC-2C、ACC-2D | `Abandoned` | 后续阶段，仓库中无设计、实现、测试或验收记录；不属于 0.1.0 范围。 | 不再启动；仅保留既有引用作为历史记录。 |
+| T8 Grace / Keep / stale serving / 后台刷新 / `use_stale` | `Abandoned` | 未实现；0.1.0 只做受控试点，不交付 stale/后台刷新；显式 stale 配置按 D55/PD-07 触发 `config_unsupported`。 | 保留设计文本；不再实现；配置继续显式拒绝。 |
+| T9 主动 PROBE / EDF / 无 Validator SHA-256 周期性探测 | `Abandoned` | 原已 Deferred from v1，现不再纳入项目范围；无实现/测试。 | 保留设计文本；不实现；显式 probe 配置继续被拒绝。 |
+| T10 Admin / PURGE / BAN / 完整指标 / X-Cache 响应头 | `Abandoned` | 未实现；0.1.0 不提供管理面、PURGE/BAN、完整 metrics 或 X-Cache；显式相关配置按 D55 禁用 Cache + Warn。 | 保留设计文本；结构化日志与脱敏已实现并单独计入；其余不再实现。 |
+| T12 每日自动上游同步 PR（检测→组装→开 PR） | `Abandoned` | 未实现的基础设施自动化，不属于 0.1.0 产品范围；本地 detection/assemble/patch-boundary/file-size 脚本与镜像工作流已存在。 | 不再实现；保留现有脚本与工作流代码。 |
+| T14 `Cloudflare-CDN-Cache-Control` 注入（D21） | `Abandoned` | 未实现；显式 `cloudflare_ttl` 配置当前按 D55/PD-07 触发 `config_unsupported`；不属于 0.1.0。 | 保留设计文本；不再实现；配置继续显式拒绝。 |
+| T15 / D34 TTL 模式增强、D35 自定义 cache key 白名单、D36 本地 Admin 规则接口 | `Abandoned` | 仍为 Proposed/未实现，属于后续规则模型扩展；不在 0.1.0。 | 保留 ADR 历史状态；不再实施。 |
+| D30 Range/206 v2 | `Abandoned` | Deferred 且未实现，不在 0.1.0。 | 保留决策历史；不实现。 |
+| 其他未决/延期决策项：PD-06B、PD-08、PD-09、PD-10、PD-11、PD-13、PD-20 | `Abandoned` | 对应产品功能未实现且不在 0.1.0 范围；保留 Decision Register 的状态与理由作为历史，不再推进实现。 | 不修改登记册机器状态字段；不再启动实现；见 `docs/review/pending-decisions.md` 顶部范围说明。 |
+| SBOM 自动生成 | `Abandoned` | 没有当前 0.1.0 需求；无实现/测试。 | 不实现、不声明具备该能力；保留文档边界说明。 |
+| cosign 签名 | `Abandoned` | 没有当前 0.1.0 需求；无实现/测试；ACC-2B-3 的身份记录不是签名。 | 不实现、不声明具备该能力。 |
+| SLSA provenance / 供应链证明增强 | `Abandoned` | 没有当前 0.1.0 需求；无实现/测试。 | 不实现、不声明具备该能力。 |
+| 多架构支持（linux/arm64 等） | `Abandoned` | 当前仅支持 `linux/amd64`；多架构未实现且不在 0.1.0 范围。 | 保留平台限制；不实现、不声明支持。 |
+
+## 4.1 E-003 / PD-02 / PD-04 证据状态（语义统一）
+
+| 项目 | 状态 | 说明 | 处理 |
+| --- | --- | --- | --- |
+| PD-02 / PD-04 决策 | `Accepted`（历史决策不变） | PD-02（仅无 CE 可存储）与 PD-04（304 Set-Cookie 项目契约）保持已接受；保守行为不变。 | 不重写 Accepted 决策正文。 |
+| PD-02 / PD-04 `evidence_status` | 历史事实：`needed`（未取得） | 缺失的外部证据从未取得，不得声称已补齐；D57 已接受该证据缺口。 | Decision Register / evidence.md 保留历史字段与事实，不改为 sufficient/completed。 |
+| E-002 / E-003 外部采样执行（含测试隧道部署、观测代理、GTS/Edge 真实采样、ACC-2A 采样执行） | 不在 0.1.0 范围（非产品功能；不作为 0.1.0 阻断） | 采样执行不再属于 0.1.0 工作范围；不影响 PD-02/PD-04 已接受的保守行为与 RCP-05 状态。 | 不部署、不采样、不作为 0.1.0 交付阻断；保留 `e002-*`/`e003-*` 计划、ACC-2A Accepted 方案与历史文档。 |
+
+## 4.2 待执行的验收、质量门禁与发布验证（Pending）
+
+以下为验证/发布交付证据，**不是未实现产品功能，不得标 Abandoned**；当前未执行或未关闭：
+
+| 项目 | 状态 | 说明 |
+| --- | --- | --- |
+| T11 完整 v1 强化、性能基准与发布前运维门槛 | `Pending` | 完整 v1 阶段的质量/性能/运维门禁；不属于 0.1.0（M0 受控试点）准入条件（见 `schedule.md` §2/§4）。已实现的故障注入、race 与存储测试证据保留在对应功能下；不恢复完整 T11 范围。 |
+| T13 GoToSocial 真实端到端验证 | `Pending` | 0.1.0 只要求最小真实环境验证：GoToSocial `/assets` smoke 与 `/fileserver` 默认零读写（`schedule.md` §2 M0 专用门禁），当前未执行；完整 GTS-001..006/上游回归属于后续完整 v1 范围。不得声称 E2E 已通过。 |
+| 漏洞扫描（依赖/安全质量门禁） | `Pending` | 未执行；与 SBOM/cosign/SLSA 等供应链增强不同，属于待执行质量门禁。 |
+| GitHub Actions 实际运行验证 | `Pending` | 工作流代码已实现并通过本地静态/模拟测试；真实 Actions 运行未执行，不得宣称已验证。 |
+| GHCR 镜像构建、推送及 Digest 验证 | `Pending` | 构建/推送/digest 真实流程未执行；本地脚本/断言测试通过不等于已执行。 |
+| Release 流程验证 | `Pending` | 真实 Release 创建/上传/下载/校验未执行；release workflow 代码与静态测试已存在。 |
+
+## 5. 0.1.0（M0 受控试点）当前范围与阻断
+
+**纳入范围**：已实现的配置/引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链 ACC-2A（方案）/ACC-2B-1/2/3（含 imageidentity、manifest/record/bundle 与 workflow 绑定）。以上均按第 3 节状态呈现，不将 `Implemented / Pending Review` 冒充 `Accepted`。
+
+**不纳入范围**：第 4 节全部 `Abandoned` 产品功能/扩展；E-002/E-003 采样执行不属于 0.1.0 范围且非交付阻断。第 4.2 节 `Pending` 项是待执行验证/发布证据，不是产品功能。
+
+**M0 / 0.1.0 准入状态：`Blocked`（未达成）**。当前 0.1.0 尚未达成项（功能验收已全部完成，无未验收项）：
+
+1. T5b、T6、F8、CFG-006、T7、D55/F1 均已通过 2026-12-17 独立复审/最终独立复审（`Accepted`）；0.1.0 范围已无 `Implemented / Pending Review` 项。
+2. T7 保留的过程偏差：阶段 7 TDD 红灯证据缺失（P3 留档，不改变 `Accepted` 结论）；生产维护已覆盖退休回收、普通 bodyRetry、trashRetry 与 ENOSPC/EDQUOT writable 恢复；PD-02/PD-04 外部采样不在 0.1.0 范围，不再是 0.1.0 交付阻断，但不得声称缺失证据已取得。
+3. CFG-006 已 Accepted 但保留证据边界：cache 层已有 C6-MC-10 解码镜像与 `SetupWithSources → Engine.Config/StoreReady` 接线测试，组装二进制已验证非法主 YAML/重复 `cache:` fail-fast；`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3。
+3a. D55/F1：`Engine.Close` 在 ctx 约束下等待 sampler 退出（无 deadline 时 5s 上限），停止后 tick 不再写快照；Orchestrator `CloseBounded`/`WaitForShutdown` 集成测试仍受 B-4 约束保留为 P3 证据限制。
+4. 发布交付验证（`Pending`，未执行）：GitHub Actions 实际运行验证、GHCR 镜像构建/推送/Digest 验证、Release 流程验证；未执行前不得宣称发布链已验证。
+5. T13 最小真实环境验证（`Pending`，未执行）：GoToSocial `/assets` smoke 与 `/fileserver` 默认零读写（`schedule.md` §2 M0 专用门禁）；完整 T13 E2E 属于后续范围，不因 0.1.0 恢复。不得冒充已完成。
+5a. T11 完整 v1 强化/性能基准属于完整 v1 阶段（`schedule.md` §2/§4），**不是 0.1.0 准入条件**；0.1.0 不恢复完整 T11 范围。
+6. 0.1.0 仍须遵守 `docs/review/m0-dec-1-decision-freeze.md` 的配置限制；任何显式启用已 Abandoned 能力的配置仍按 D55 `config_unsupported` 处理，不得静默生效。
+
+## 6. 关联文档
+
+- `docs/README.md`：文档索引与状态入口
+- `docs/implementation-plan.md`：任务状态与范围收敛说明
+- `docs/schedule.md`：排期与已放弃范围
+- `docs/acceptance/ACC-2B-acceptance.md`、`docs/acceptance/ACC-2B-3-acceptance.md`：已 Accepted 身份链验收记录
+- `docs/review/acc-2b-4-runtime-identity-design.md`：Abandoned 历史设计（不得再按待办处理）
+- `docs/review/m0-dec-1-decision-freeze.md`：0.1.0 配置限制
+- `docs/review/evidence.md`、`docs/review/decision-register.md`、`docs/review/pending-decisions.md`：历史决策/证据登记与范围说明

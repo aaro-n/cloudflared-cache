@@ -2,7 +2,7 @@
 
 > 目标：仓库只保存本项目代码（cache/、patches/、scripts/、docs/），不保存上游源码；上游代码在 CI/发布时按 tag 拉取并组装。
 >
-> **当前状态：** 当前基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。本地检测/组装/边界脚本已存在。两个镜像构建工作流已落地：`.github/workflows/test-image.yml`（代码变更时构建测试镜像 `:test`）与 `.github/workflows/release-image.yml`（发布 tag、定时、手动构建正式镜像，含上游版本比对跳过）。尚未落地：本文 §5 草案中的 `assemble.yml` 上游同步 PR 流程（自动检测 → 组装 → 开 PR 更新 `upstream.lock`）、依赖扫描；§5/§8 的相关 workflow 描述仍为草案。两个镜像工作流落地不等于整个上游同步自动化完成，UPSTREAM-001～012 不应标记为全部完成。
+> **当前状态（2026-12-17 范围收敛）：** 当前基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。本地检测/组装/边界脚本已存在。两个镜像构建工作流已存在（test-image.yml、release-image.yml）并随 ACC-2B-2/3 做静态/模拟验证；自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述保留为历史草案。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)。
 > 相关需求：UPSTREAM-001～012；相关决策：D40、D41。
 
 ## 1. 架构前提
@@ -12,7 +12,7 @@
 - 仓库内容：`cache/`、`patches/`、`scripts/`、`.github/`、`docs/`、`README.md`、`upstream.lock`。
 - 本地上游检出与组装产物放 `.build/`（git 忽略），不提交。
 - `cache/` 是缓存引擎源码，**没有独立 `go.mod`**；组装时复制进上游模块，成为 `github.com/cloudflare/cloudflared/cache`。
-- 设计列出 5 个可能接入点；当前仓库有 5 个补丁文件（0001、0003、0004、0005、0006），0002 预留；组装时用 `git apply` 应用到上游代码。
+- 设计列出 5 个可能接入点；当前仓库有 6 个补丁文件（0001–0006），其中 `0002-config.patch` 已生成并应用；组装时用 `git apply` 应用到上游代码。
 - `cache/` 当前依赖白名单见 `docs/architecture.md` §2.1：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`；新增直接依赖须先更新依赖评估并确认。
 - `cache/` 不 import `proxy`、`ingress`、`connection`、`orchestration`、`config`（组装后同模块，仍遵守此规则）。
 - 不修改 Tunnel、QUIC、HTTP/2、TLS、TCP、WebSocket 核心。
@@ -23,7 +23,7 @@
 .build/<upstream-tag>/
 ├── cache/                    # 从本仓库 cache/ 复制
 ├── proxy/proxy.go            # 已应用 patch (0001)
-├── config/configuration.go   # 未修改（0002 预留，尚未应用）
+├── config/configuration.go   # 已应用 patch (0002)，增加 Cache yaml.Node 字段
 ├── orchestration/            # 已应用 patch
 ├── cmd/cloudflared/tunnel/   # 已应用 patch
 └── ... 上游其余源码
@@ -42,7 +42,7 @@
 | `cache/**` | — | 本项目维护，直接复制 |
 | `scripts/**`、`.github/**`、`docs/**`、`patches/**` | — | 本项目维护 |
 
-v1 实际应用 5 个补丁（0001、0003、0004、0005、0006）；`config/configuration.go`（0002）预留给 CLI/主配置接线。
+当前实际应用 6 个补丁（0001、0002、0003、0004、0005、0006）；`config/configuration.go`（0002）仅增加 `Cache yaml.Node` 字段以接入主配置 `cache:` 节点。
 
 约束：
 

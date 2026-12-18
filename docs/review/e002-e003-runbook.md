@@ -1,5 +1,7 @@
 # E-002 / E-003 采样运行手册（PD-01 路径一）
 
+> **执行状态：不在 0.1.0 工作范围（非产品功能、非交付阻断）。** 本运行手册不再用于任何部署或采样；文档保留为历史记录。缺失证据未取得，不得声称已取得；见 [`docs/feature-status.md`](../feature-status.md)。
+
 - 日期：2026-12-09
 - 性质：运行手册。不是证据结论，不是 PD-01 裁决，不改变任何登记状态。
 - 依据：`e002-e003-sampling-plan.md`、`e002-e003-sampler-design.md`、`decision-management.md`。
@@ -29,15 +31,15 @@
 
 | 项 | 要求 | 原因 |
 | --- | --- | --- |
-| `TUNNEL_CACHE_ENABLED` | 不设置（也不要设为 false） | 显式 false 使 `Requested()` 返回 false，Engine 不创建，采样器不挂载 |
-| 规则来源 | 只设置 `TUNNEL_CACHE_RULES_FILE` 一个来源 | `Requested()` 为 true；`cfg.Enabled` 保持默认 `false` |
-| `TUNNEL_CACHE_RULES` / `CLOUDFLARED_CACHE_CONFIG` | 不设置 | 多个来源会 `CFG-004` 启动失败 |
-| 简单规则变量（`TUNNEL_CACHE_HOSTS` 等） | 不设置 | 与 `TUNNEL_CACHE_RULES` 冲突会启动失败 |
+| `TUNNEL_CACHE_ENABLED` | 不设置（存在 payload source 时显式设为 `false` 也可） | 单独的 `ENABLED=false` 不构成 payload source，不请求加载也不创建 Engine；与 `TUNNEL_CACHE_RULES_FILE` 等 payload source 共存时仍请求加载，但最终配置保持 `disabled` |
+| 规则来源 | 只设置 `TUNNEL_CACHE_RULES_FILE` 一个来源 | 存在 payload source，`Requested()` 为 true；`cfg.Enabled` 保持默认 `false`；Engine 创建但缓存未启用，采样器可挂载 |
+| `TUNNEL_CACHE_RULES` / `CLOUDFLARED_CACHE_CONFIG` | 不设置 | 多个来源会 `CFG-004`，按 D55 禁用 Cache + Warn |
+| 简单规则变量（`TUNNEL_CACHE_HOSTS` 等） | 不设置 | 与 `TUNNEL_CACHE_RULES` 冲突会按 D55 禁用 Cache + Warn |
 | `TUNNEL_CACHE_SAMPLE` | `both` | 同时采 E-002 与 E-003 |
 | `TUNNEL_CACHE_SAMPLE_OUT` | 可写目录下的文件路径 | 为空则只打日志、不落盘，不能作为证据 |
 | `TUNNEL_CACHE_SAMPLE_INTERVAL` | `1m` 到 `1h`，建议 `5m` | 越界会禁用采样 |
 
-说明：规则文件方式避免 systemd 对内联 JSON 双引号的解析风险，优于 `TUNNEL_CACHE_RULES` 内联。
+说明：规则文件方式避免 systemd 对内联 JSON 双引号的解析风险，优于 `TUNNEL_CACHE_RULES` 内联。Engine 创建只表示配置已请求且透传 Engine 存在，不等于 Store 已打开或缓存已经服务请求；payload source 存在也不等于缓存已启用。
 
 ## 3. 规则文件
 

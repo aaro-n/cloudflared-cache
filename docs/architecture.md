@@ -2,6 +2,8 @@
 
 > 需求见 `requirements.md`；决策见 `decisions.md`；配置见 `config-reference.md`。
 > 上游接入点最初基于 `phase0-recon.md` 的 2026.3.0 实测；当前构建基线为 D51 的 `2026.12.0` / commit `735442ba...` / Go `1.27.4`，接入点在当前组装验证中保持。
+>
+> **范围收敛（2026-12-17）：** 本文保留完整目标架构作为历史设计参考；其中未实现的 Grace/Keep/后台刷新、PROBE/EDF、Admin/PURGE/BAN/完整指标、Cloudflare 响应头、多架构、ACC-2B-4 等产品功能已 `Abandoned`，不再计划实现；真实 CI/GHCR/Release 验证、T11/T13 等验收/发布验证工作为 `Pending`（非产品功能，不标 Abandoned）。当前实际实现范围、证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 设计约束
 
@@ -60,7 +62,7 @@ cache/
 
 依赖规则：
 
-> `probe.go` 和 `scheduler.go` 描述未来可选的 PROBE 增强；PROBE Deferred from v1，v1 不启动周期性探测调度器。
+> `probe.go` 和 `scheduler.go` 描述原计划的可选 PROBE 增强；PROBE 已于 2026-12-17 标记 `Abandoned`（原 Deferred from v1），不再实现也不启动周期性探测调度器。
 
 - `cache/` 可以依赖：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`（配置解析）。
 - `cache/` 不得依赖：`proxy`、`ingress`、`connection`、`orchestration`、`config`。
@@ -96,7 +98,7 @@ cache/
 
 新增第三方依赖或扩大 `cache/` 直接依赖白名单前，必须说明：具体调用点、是否已在锁定上游模块中、许可证、维护状态、传递依赖、Go 版本、构建体积/资源影响、共享代理缓存语义、安全性、替代方案和测试计划。仅“上游 go.mod 已有”不自动等于 `cache/` 可直接依赖。
 
-PROBE 专用依赖在 PROBE Deferred from v1 期间不进入 v1 依赖集合。
+PROBE 专用依赖在 PROBE 已 `Abandoned`（2026-12-17）后不进入依赖集合。
 
 ## 3. 请求路径与引擎接口
 
@@ -232,7 +234,7 @@ baseKey = SHA-256(
 - 最终对象键：`baseKey || variantHash`。
 - `variantHashVersion` 是独立版本空间；D52 冻结为 `v2`。旧完整 Vary 的 `v1` 变体不读取、不迁移，启动时隔离或清理。
 - 运行时身份（T2b）：T2 eligible 请求携带已规范化的 `Accept-Encoding`；`variant_runtime.go` 只读取响应 `Vary`，若含非 AE 字段、`*`、非法成员或预算超限则返回零 key（不存储）；否则按 canonical AE 生成 `variantDecision`。不修改请求/响应、不读取 Body、不进行 lookup/store/HIT。响应 `Vary` 不得反向改变 T2 的请求准入结论。
-- 304 合并后必须重新检查 `Vary`；若变为非 AE 或超出支持范围，旧对象退出可服务集合，按 T4 fencing 规则注销/更新。
+- 304 合并后必须重新检查 `Vary`；若新增非 AE 的 `Vary` 或变为超出支持范围，旧对象退出可服务集合（逻辑退休），不创建新 variant，也不立即删除被引用的 Body；Body 清理由 retired-body ledger 与最后 reader 释放协作完成。
 
 ## 6. 准入与规则
 
@@ -269,7 +271,7 @@ baseKey = SHA-256(
 
 T3a 以纯函数 `evaluateResponseAdmission` 实现上述判定，输出 `admissible`/`notAdmissible`/`undecidable` 三态；零值为 `undecidable`，失败关闭。未定事项按保守方向处理：
 
-- `Content-Encoding` 缺失才继续；存在但为空、`identity`、`gzip`/`br`/`deflate`/`zstd`、多字段行或编码链当前均为 `undecidable`，直到 PD-02 决策。
+- `Content-Encoding` 缺失才继续；存在但为空、`identity`、`gzip`/`br`/`deflate`/`zstd`、多字段行或编码链均不可存储（PD-02 已 Accepted 方案 A：当前只允许无 CE，仍保持 fail-closed）。
 - T3a 当前将任何非 nil `resp.Trailer`（含空 map）视为 present；HTTP/2 且 `resp.Trailer == nil` 可成为候选但 `trailerPending=true`；存在 `Trailer` 头即不可存储；HTTP/1.1 chunked 或其他无法确认的协议为 `undecidable`。
 - T3c 按更细的规则复核：只有 `len(resp.Trailer) > 0` 才算实际条目；空 non-nil map 在 HTTP/2 上只表示“待确认”，T5 必须在 Body 读到 EOF 后再次检查 Trailer。候选资格不是最终写入许可。
 - 合法但未知的 Cache-Control directive 忽略；已知 directive 的非法参数、语法错误或重复冲突 delta-seconds 为 `undecidable`；`public`/`s-maxage` 不能覆盖 `no-store`/`private`。
@@ -292,7 +294,7 @@ T3a 以纯函数 `evaluateResponseAdmission` 实现上述判定，输出 `admiss
 
 - 主匹配维度是 `hosts` + `path_prefixes` / `paths`；未匹配默认 BYPASS。
 - 第一条命中生效；`enabled: false` 的命中规则仍终止扫描并 BYPASS，后续规则不得覆盖显式旁路。
-- `request_headers` 全部条件命中才算匹配；缺失头不命中；多字段值时所有值必须等于期望值；非法头名/仅大小写不同的重复条件启动失败。
+- `request_headers` 全部条件命中才算匹配；缺失头不命中；多字段值时所有值必须等于期望值；非法头名/仅大小写不同的重复条件返回错误；集成层按 D55 禁用 Cache 并 Warn。
 - 可选 `extensions` 只作为附加过滤，不能单独决定缓存，避免 `/account/private.css` 这类缓存欺骗。
 - 只缓存完整、已知长度的响应；SSE、chunked、未知长度、超出 `max_object_size` 一律旁路。
 - Range/206 第一版旁路；v2 从已缓存的完整对象提供 Range。
@@ -329,8 +331,8 @@ current_age           = corrected_initial_age + resident_time
 
 T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `RequestTime`/`ResponseTime`/`Now`，不读取 wall clock：
 
-- Freshness lifetime 首次匹配 `s-maxage > max-age > (Expires - Date) > RuleTTL`；`Date` 缺失时用接收时间；显式新鲜度存在时（含 `max-age=0`、非法或过期 `Expires`）不回退 RuleTTL。
-- 非法 `Expires`（尤其 `"0"`）视为已过期；多个 `Expires` 相同才采用，不同或混入非法值为 lifetime=0。多个/非法/空 `Date` 为 `undecidable`（PD-17 仍 `proposed`）。
+- Freshness lifetime 首次匹配 `s-maxage > max-age > (Expires - Date) > RuleTTL`；`Date` 缺失时用接收时间参与 freshness/Age 计算，且不自动补 `Date`；显式新鲜度存在时（含 `max-age=0`、非法或过期 `Expires`）不回退 RuleTTL。
+- 非法 `Expires`（尤其 `"0"`）视为已过期；多个 `Expires` 相同才采用，不同或混入非法值为 lifetime=0。多个/非法/空 `Date` 为 `undecidable`（PD-17 已 Accepted：这是项目保守选择，不宣称符合 RFC 9111）。
 - 不启用启发式 freshness；无显式新鲜度且无 RuleTTL 时为 `undecidable`。
 - `Age`：缺失为 0；列表值取第一个成员；首个成员非法或为负则忽略整个字段（按 0 参与计算，不把 freshness 判为 `undecidable`）；溢出饱和到 `2^31`。
 - `current_age` 以整秒计算并饱和到 `2^31`，避免整数回绕。
@@ -365,7 +367,7 @@ T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `Reque
 4. 写元数据临时文件；按 durability 模式决定是否 `fsync`。
 5. rename 元数据到最终 `<variantHash>.json`。
 6. 校验 Body/metadata 的 generation、长度、SHA-256 配对通过后，才注册索引。
-7. 旧 generation 的 Body 在引用归零后删除。
+7. 旧 generation 的 Body 在引用归零后删除；逻辑退休/刷新替换后的旧 Body 由 retired-body ledger 管理，见 §8.4。
 
 Durability 模式：
 
@@ -392,6 +394,19 @@ Durability 模式：
 - 淘汰顺序：先清失效/超 Keep，再 LRU；先移出索引，引用归零后 rename 到 trash 再删除。
 - 磁盘剩余低于阈值 → 停止写入，读取不受影响；容量账本必须覆盖临时文件和 trash 占用。
 
+### 8.4 退休对象与 retired-body ledger（T7）
+
+- 统一 retired ledger 以 `(indexKey, generation)` 为唯一身份，阶段为 `retiring` / `retired` / `cleanupPending`；正常索引对象、retiring、retired、cleanupPending、trash、pending body 与 reserved 账目严格互斥，不重复计数。
+- Body 物理删除成功前不扣减占用；清理失败保留 ledger 与占用。逻辑退休时索引移除与 retiring ledger 登记在同一 `s.mu` 临界区完成。
+- 异步 metadata 重试与 Body 清理共用 claim 机制但以 `claimKind`（`none` / `metadataRetry` / `bodyCleanup`）与单调 `claimToken` 区分；迟到回调必须匹配 `(key, generation, claimKind, claimToken)`，token 溢出 fail-closed，不回绕。
+- metadata 删除/复核 I/O 在 `s.mu` 外执行，不在锁内做不可控文件 I/O。删除失败必须复核 metadata 身份/generation/可读性：不存在按退休成功处理；匹配且完整才允许恢复索引；损坏、非法、身份不匹配或状态不确定一律 fail-closed，maintenance 重试前重新证明归属，禁止删除不可读、非法或不匹配文件。
+- 退休推进 generation 的时机为 metadata 删除成功或确认不存在之后；退休失败或不确定不提前推进，也不解释为退休成功。
+- 刷新使用 expected-generation lease：同一 `s.mu` 临界区检查索引对象存在、generation 匹配、同 Key 无 writer、无 retiring 屏障；lease 不跨源站网络请求持有；提交受现有 lease/fencing 保护。
+- 刷新容量预留与提交后整理均排除当前刷新 Key，不允许通过淘汰当前刷新对象制造空间；排除自身后仍不足则刷新失败，不自淘汰当前对象。
+- Body 清理复用 `releaseRead` 作为最后 reader 释放触发点；`readRefs` 是唯一 reader 引用计数来源；`pendingBodies` 与 retired ledger 互斥；不复用 `trashBody`。
+- 304 刷新使用双 reader：一个 reader 流式复制并校验长度/SHA-256，另一个独立 reader 保持 pin 供本次客户端响应；最后 reader 释放后才允许清理 Body。旧 reader pin 只保证文件生命周期，不保证服务资格；generation stale 后不得使用旧 generation Body 响应客户端。
+- 跨重启持久化 tombstone 不属于当前 T7 实现，保持独立范围决策。
+
 ## 9. MISS singleflight
 
 ```text
@@ -414,11 +429,15 @@ waiter:
 
 ## 10. 再验证
 
-- ETag → `If-None-Match`；否则 Last-Modified → `If-Modified-Since`。
-- 304：保留旧 Body，按 RFC 合并允许更新的头，刷新新鲜度。
-- 200：完整接收，重新判断可缓存性，原子替换。
-- 404/410：按确认规则失效；确认前不删除。
-- 5xx/超时/连接错误：保留旧对象，退避；不得当作内容变化。
+- 范围：仅 GET，仅过期或要求再验证的现存 200/203 对象；204 不参与条件再验证；validator 优先 ETag，其次 Last-Modified，都不可用则按普通 MISS 处理。
+- 请求构造：从原始 ingress 请求快照重建，不复用被 `RoundTrip` 修改的请求，保留原 Context；无条件回退最多执行一次并清除 `If-None-Match`/`If-Modified-Since`/`If-Match`/`If-Unmodified-Since`/`If-Range`。
+- 客户端条件请求（`If-None-Match`、`If-Modified-Since`、`If-Match`、`If-Unmodified-Since`）读写全旁路；`Range`/`If-Range` 沿用请求准入旁路。
+- 源站 304 是内部验证响应，不直接返回客户端：保留旧 Body，合并允许字段，重新执行准入/Vary/freshness/完整性/响应头过滤并刷新新鲜度；客户端收到原缓存对象对应的正常 200/203 响应及 Body。
+- 304 合并：复制旧 Body 同时计算长度与 SHA-256，必须与旧 metadata 一致，失败按损坏旧对象逻辑退休；`Content-Length` 使用旧 Body 长度，`Age` 重新计算；`Set-Cookie` 仅用于本次最终响应且不进入共享 metadata；hop-by-hop 与 `Connection` 动态声明字段继续过滤；非 AE 的 `Vary` 变化按逻辑退休处理，不创建新 variant。
+- 200/203：完整接收并重新准入；符合准入且 Body 完整时以 expected-generation lease 原子替换；HTTP 响应本身不符合准入、Body 不完整或传输不完整时逻辑退休旧对象。
+- 404/410：立即逻辑注销旧对象（退出可服务集合），不做负缓存，不采用 D9 两次确认。
+- 5xx/超时/连接错误：保留旧对象，不删除、不覆盖；不向客户端提供 stale（stale 属 T8），不得当作内容变化。
+- 并发与失败语义见 §8.4 及 `docs/review/t7-implementation-plan.md`；metadata 删除 I/O 独立锁测试已由 `cache/t7_lock_test.go` 关闭，T7 阶段 7 红灯证据缺失作为 TDD 验收偏差保留，正式最终验收仍待完成。
 
 ## 11. Grace、Keep、stale-on-error
 
@@ -427,10 +446,11 @@ waiter:
 - stale-on-error 仅用于连接错误、超时、502/503/504；500 可配置；401/403/404/410 永不 stale。
 - stale 年龄受 `max_stale` 限制。
 - 源站错误响应不得写成正常对象。
+- 实现状态：同步条件再验证（T7）已实现（待验收）；Grace / Keep / stale-on-error 属 T8，已于 2026-12-17 标记 `Abandoned`。
 
-## 12. 无 Validator 主动探测（可选未来增强，Deferred from v1）
+## 12. 无 Validator 主动探测（Abandoned，2026-12-17；原 Deferred from v1）
 
-> v1 不实现周期性主动探测、EDF 调度或 15--60 分钟变化发现目标。无 Validator 对象在 TTL 过期后由正常请求重新回源；这不能提前发现新鲜期内的同长度内容变化。
+> 不实现周期性主动探测、EDF 调度或 15--60 分钟变化发现目标；该能力已 `Abandoned`，不再计划实现。无 Validator 对象在 TTL 过期后由正常请求重新回源；这不能提前发现新鲜期内的同长度内容变化。
 
 - 只用 GET 流式读取 + SHA-256；不依赖 HEAD。
 - 下载受 `max_download_bytes` 限制；超限中止，不提交部分结果。
@@ -470,9 +490,10 @@ waiter:
 
 ## 15. 关闭与恢复
 
-- `Start(ctx)`：恢复索引 → 按已纳入版本的功能启动必要后台任务 → 启动 admin。周期性 PROBE scheduler 属于 Deferred from v1；不得在 v1 默认启动。
+- `Start(ctx)`：恢复索引 → 按已纳入版本的功能启动必要后台任务 → 启动 admin。周期性 PROBE scheduler 已于 2026-12-17 标记 `Abandoned`（原 Deferred from v1）；不得实现或默认启动。
 - `ctx.Done()`：停止新任务 → 有界等待写入（默认 5s）→ 清理临时文件 → 关闭 admin。
-- 初始化失败：禁用缓存，记录错误，Tunnel 继续。
+- 退休/清理关闭语义：等待正在执行的 writer、metadata 退休操作与物理清理操作退出；不等待已进入 retry 队列、等待下一轮 maintenance 的任务；shutdown 后不启动新清理，不得将未完成清理记为成功；未完成 ledger、文件与占用由重启后的 orphan recovery 接管。
+- 初始化/恢复失败：禁用缓存，记录错误，Tunnel 继续；重启恢复清理 retired/orphan Body 失败时 Store 不 Ready。
 - 重启：过期对象恢复为 stale，不直接标 Fresh。
 
 ## 16. 上游补丁边界

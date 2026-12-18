@@ -106,6 +106,8 @@ relations: { changes: [] }
 - **选项一**：删除承诺或标 Deferred。
 - **选项二**：增加 `negative_ttl` / `negative_cache` 并定义确认规则；需同步 config-reference 与测试。
 - **已选方向**：v1 `Deferred`，按选项一修订 CACHE-005；本阶段不引入负缓存配置。
+- **2026-12-15 M0-DEC-1（D57）**：行为已冻结为方案 A：重新验证收到 404/410 时立即逻辑注销旧对象，不采用 D9 两次确认，不做负缓存。本轮 **未修改** `requirements.md`、`CACHE-005` 或 `config-reference.md`；RCP-05 仍为 `draft`，需求文字修订（选项一：v1 Deferred 或删除承诺）留待后续独立审查决定。不得把本提案视为已批准。
+- **状态口径**：上文“已选方向：v1 `Deferred`”及变更历史中的“2026-12-08 维护者裁决：RCP-05 选定 Deferred”**仅表示行为方向选择**，不等于需求文本变更已批准；RCP-05 仍是 `draft`，需求文字尚未修改。
 
 ## 变更历史
 
@@ -113,3 +115,4 @@ relations: { changes: [] }
 | --- | --- |
 | 2026-12-08 | 初版：登记 RCP-01～RCP-05；仅 RCP-04 为 proposed |
 | 2026-12-08 | 维护者裁决：RCP-01 转 deferred；RCP-03 改为方案 a（清理恢复对象）；RCP-05 选定 Deferred |
+| 2026-12-15 | M0-DEC-1（D57）：RCP-05 行为面冻结为方案 A（404/410 立即逻辑注销、无负缓存）；RCP-05 保持 `draft`；`requirements.md` / `config-reference.md` 本轮未修改 |
