@@ -35,17 +35,22 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   GOTOOLCHAIN: "local"
   GOWORK: "off"
   GOFLAGS: ""
+  GOPROXY: "https://proxy.golang.org,direct"
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    # schedule skip detection logs in to GHCR and pulls :latest, so this
+    # read-only job still needs packages: read.
+    permissions:
+      contents: read
+      packages: read
     outputs:
       skip: ${{ steps.decide.outputs.skip }}
       upstream_tag: ${{ steps.upstream.outputs.tag }}
@@ -147,6 +152,10 @@ jobs:
   build:
     needs: check
     if: needs.check.outputs.skip != 'true'
+    # Only the build/publish job needs write permissions; check stays read-only.
+    permissions:
+      contents: write
+      packages: write
     runs-on: ubuntu-latest
     # Serialize release builds so concurrent runs cannot overwrite tags during
     # push/pull verification and release publication.
@@ -165,20 +174,34 @@ jobs:
         run: |
           echo "UPSTREAM_TAG=$UPSTREAM_TAG" >> "$GITHUB_ENV"
           echo "UPSTREAM_COMMIT=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          echo "EXPECTED_UPSTREAM_COMMIT=$UPSTREAM_COMMIT" >> "$GITHUB_ENV"
+          echo "REQUIRE_EXPECTED_UPSTREAM_COMMIT=1" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
           echo "PROJECT_SOURCE=${{ github.server_url }}/${{ github.repository }}" >> "$GITHUB_ENV"
           echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27.4"
 
       - name: Assemble released upstream tag + cache + patches
         env:
           EXPECTED_UPSTREAM_COMMIT: ${{ needs.check.outputs.upstream_commit }}
           REQUIRE_EXPECTED_UPSTREAM_COMMIT: "1"
         run: ./scripts/assemble.sh "$UPSTREAM_TAG"
+
+      - name: Resolve required Go version
+        id: go
+        run: ./scripts/resolve-go-version.sh "$UPSTREAM_TAG"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+
+      - name: Enable unprivileged ICMP ping sockets (ingress ICMP tests)
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+
+      - name: Assemble, verify, and gate
+        env:
+          VERIFY_SKIP_ASSEMBLE: "1"
+        run: ./scripts/verify.sh "$UPSTREAM_TAG"
 
       - name: Verify upstream is the resolved released commit
         run: |
@@ -188,30 +211,26 @@ jobs:
             exit 1
           fi
 
-      - name: Test cache package
-        run: |
-          cd ".build/$UPSTREAM_TAG"
-          go test -count=1 ./cache/...
-
-      - name: Race and vet
-        run: |
-          cd ".build/$UPSTREAM_TAG"
-          go test -race -count=1 ./cache/...
-          go vet ./cache/...
-
       - name: Resolve official base image by digest
         run: |
           set -eu
-          docker pull "cloudflare/cloudflared:$UPSTREAM_TAG"
-          IMG="$(docker inspect --format '{{index .RepoDigests 0}}' "cloudflare/cloudflared:$UPSTREAM_TAG")"
-          case "$IMG" in
-            *@sha256:*) ;;
+          OUT="$(./scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG")"
+          case "$OUT" in
+            CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:*) ;;
             *)
-              echo "failed to resolve immutable official image digest for $UPSTREAM_TAG: '$IMG'" >&2
+              echo "unexpected base image resolver output: $OUT" >&2
               exit 1
               ;;
           esac
-          echo "CLOUDFLARED_IMAGE=$IMG" >> "$GITHUB_ENV"
+          HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"
+          case "$HEX" in
+            '' | *[!0-9a-f]*) echo "invalid base image digest in resolver output: $OUT" >&2; exit 1 ;;
+          esac
+          if [ "${#HEX}" -ne 64 ]; then
+            echo "invalid base image digest length in resolver output: $OUT" >&2
+            exit 1
+          fi
+          echo "$OUT" >> "$GITHUB_ENV"
 
       - name: Compute build metadata
         run: |
@@ -250,6 +269,7 @@ jobs:
             -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -upstream-tag "$UPSTREAM_TAG" \
             -upstream-commit "$UPSTREAM_COMMIT" \
+            -expect-go-version "$EXPECTED_GO_VERSION" \
             -base-image "$CLOUDFLARED_IMAGE" \
             -base-platform "linux/amd64" \
             -ldflags "$LDFLAGS"
@@ -283,6 +303,7 @@ jobs:
             -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -upstream-tag "$UPSTREAM_TAG" \
             -upstream-commit "$UPSTREAM_COMMIT" \
+            -expect-go-version "$EXPECTED_GO_VERSION" \
             -base-image "$CLOUDFLARED_IMAGE" \
             -base-platform "linux/amd64" \
             -ldflags "$LDFLAGS"
@@ -305,6 +326,7 @@ jobs:
             -build-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             -upstream-tag "$UPSTREAM_TAG" \
             -upstream-commit "$UPSTREAM_COMMIT" \
+            -expect-go-version "$EXPECTED_GO_VERSION" \
             -base-image "$CLOUDFLARED_IMAGE" \
             -base-platform "linux/amd64" \
             -ldflags "$LDFLAGS"

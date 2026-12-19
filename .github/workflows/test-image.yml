@@ -66,31 +66,12 @@ jobs:
 
       - name: Resolve required Go version
         id: go
-        run: |
-          set -eu
-          GOMOD=".build/$UPSTREAM_TAG/go.mod"
-          if [ ! -f "$GOMOD" ]; then
-            echo "assembled go.mod not found: $GOMOD" >&2
-            exit 1
-          fi
-          VERSION="$(awk '$1 == "go" { print $2; exit }' "$GOMOD")"
-          if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "unsupported go directive in $GOMOD: expected x.y.z, got '$VERSION'" >&2
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "EXPECTED_GO_VERSION=go$VERSION" >> "$GITHUB_ENV"
-          echo "required Go version from $GOMOD: go$VERSION"
+        run: ./scripts/resolve-go-version.sh "$UPSTREAM_TAG"
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: ${{ steps.go.outputs.version }}
-
-      - name: Test CI helper scripts
-        run: |
-          sh ./scripts/test-ci-scripts.sh
-          sh ./scripts/test-ci-build-flow.sh
 
       - name: Enable unprivileged ICMP ping sockets (ingress ICMP tests)
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
@@ -123,6 +104,14 @@ jobs:
               exit 1
               ;;
           esac
+          HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"
+          case "$HEX" in
+            '' | *[!0-9a-f]*) echo "invalid base image digest in resolver output: $OUT" >&2; exit 1 ;;
+          esac
+          if [ "${#HEX}" -ne 64 ]; then
+            echo "invalid base image digest length in resolver output: $OUT" >&2
+            exit 1
+          fi
           echo "$OUT" >> "$GITHUB_ENV"
 
       - name: Compute build metadata and flags

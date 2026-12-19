@@ -132,7 +132,9 @@ patched_at: 2026-12-09T00:00:00Z
 
 2026-12-12 核实：`2026.12.0` 是 annotated tag，tag 对象为 `cf9568565b199c1b9ad1d37422778837fed28886`，其解引用 commit 为 `735442ba3f83806cb7e9c350d94b1b3904de1638`；`upstream.lock` 记录的是解引用后的 commit。
 
-测试镜像的 Go 工具链版本同样随本次候选固定：workflow 在组装上游后读取 `.build/<tag>/go.mod` 的 `go` 指令（例如 `2026.12.2` 要求 `1.27.5`），将该精确版本传给 `actions/setup-go`，并以 `-expect-go-version` 传给 `scripts/buildmanifest`；实际 `GOVERSION` 记录在 build manifest 与镜像身份中。`upstream.lock` 的 `go_version` 是维护基线，不阻止测试镜像跟随最新 stable。
+测试镜像的 Go 工具链版本同样随本次候选固定：workflow 在组装上游后调用共享 `scripts/resolve-go-version.sh` 读取 `.build/<tag>/go.mod` 的 `go` 指令（例如 `2026.12.2` 要求 `1.27.5`），将该精确版本传给 `actions/setup-go`，并以 `-expect-go-version` 传给 `scripts/buildmanifest`；实际 `GOVERSION` 记录在 build manifest 与镜像身份中。`upstream.lock` 的 `go_version` 是维护基线，不阻止测试镜像跟随最新 stable。
+
+`test-image.yml` 与 `release-image.yml` 均通过 `scripts/verify.sh` 执行同一套构建验证门禁（文件规模、决策校验、CI helper 测试、补丁边界、构建、测试、cache race/vet 与二进制构建），release 构建同样使用 `resolve-go-version.sh` 与 `resolve-base-image` helper，不再固定旧 Go 版本或使用弱于测试镜像的 gate。workflow 权限保持最小化：test-image 的 contents 只读且仅推送 `:test`，release-image 仅在 build job 获得 contents/packages 写权限并使用独立 `ghcr-release-push` 通道。正式 RC/Stable 候选与审批规则仍按 D59 后续阶段实施；真实 GitHub Actions/GHCR 验证保持 Pending。
 
 ## 5. GitHub Actions 草案
 
