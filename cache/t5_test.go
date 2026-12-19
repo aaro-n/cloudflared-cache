@@ -385,15 +385,33 @@ func TestT5ImplicitAEAndNonAEVaryNotWritten(t *testing.T) {
 func TestT5VariantIsolation(t *testing.T) {
 	st, _ := t5NewStore(t, newStoreFS(), t5Limits())
 	eng := t5Engine(t, st, DurabilityNone)
+	origin := &t5Origin{build: func() *http.Response { return t5Response("hello", nil) }}
 
 	for _, ae := range []string{"gzip", "identity"} {
-		ae := ae
-		_, body := t5RoundTrip(t, eng, t5Request(t, http.MethodGet, "/assets/a.css", ae), func() *http.Response {
-			return t5Response("hello", nil)
-		})
-		if body != "hello" {
+		resp, err := eng.RoundTrip(t5Request(t, http.MethodGet, "/assets/a.css", ae), origin)
+		if err != nil {
+			t.Fatalf("ae=%s roundtrip: %v", ae, err)
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		closeErr := resp.Body.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("ae=%s body read=%v close=%v", ae, readErr, closeErr)
+		}
+		if string(body) != "hello" {
 			t.Fatalf("ae=%s body=%q", ae, body)
 		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ae=%s status = %d", ae, resp.StatusCode)
+		}
+		if got := resp.Header.Get("X-Cloudflared-Cache"); got != "MISS" {
+			t.Fatalf("ae=%s status header = %q, want MISS", ae, got)
+		}
+		if got := resp.Header.Get("Content-Type"); got != "text/css" {
+			t.Fatalf("ae=%s Content-Type = %q, want text/css", ae, got)
+		}
+	}
+	if origin.calls != 2 {
+		t.Fatalf("origin calls = %d, want 2", origin.calls)
 	}
 	if st.objectCount() != 2 {
 		t.Fatalf("variant isolation count = %d, want 2", st.objectCount())

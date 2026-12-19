@@ -576,38 +576,43 @@ func TestT7Revalidate404And410DeregisterOld(t *testing.T) {
 }
 
 func TestT7Revalidate5xxAndNetworkErrorKeepOld(t *testing.T) {
-	t.Run("5xx response", func(t *testing.T) {
-		engineNow := t4cNow.Add(time.Hour)
-		eng, st, _ := t7EngineStore(t, engineNow)
-		req := t7Request(t, http.MethodGet, "/assets/a.css")
-		id := t7Identity(t, eng, req)
-		oldPub := t7CommitOldObject(t, st, id, "old", http.StatusOK, nil)
-		origin := &t7Origin{respond: func(int, *http.Request) (*http.Response, error) {
-			return t7Response(http.StatusServiceUnavailable, http.Header{"Content-Type": {"text/plain"}}, "err"), nil
-		}}
-		resp, err := eng.RoundTrip(req, origin)
-		if err != nil {
-			t.Fatalf("roundtrip: %v", err)
-		}
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("status = %d", resp.StatusCode)
-		}
-		if body := t7ReadBody(t, resp); body != "err" {
-			t.Fatalf("body = %q", body)
-		}
-		if origin.calls != 1 {
-			t.Fatalf("origin calls = %d, want 1", origin.calls)
-		}
-		if entry, ok := st.entry(id); !ok || entry.Generation != oldPub.Generation {
-			t.Fatalf("old entry changed: %+v ok=%v", entry, ok)
-		}
-		if _, err := os.Stat(oldPub.MetadataPath); err != nil {
-			t.Fatalf("old metadata must remain: %v", err)
-		}
-		if _, err := os.Stat(oldPub.BodyPath); err != nil {
-			t.Fatalf("old body must remain: %v", err)
-		}
-	})
+	for _, status := range []int{500, 502, 503, 504, 599} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			engineNow := t4cNow.Add(time.Hour)
+			eng, st, _ := t7EngineStore(t, engineNow)
+			req := t7Request(t, http.MethodGet, "/assets/a.css")
+			id := t7Identity(t, eng, req)
+			oldPub := t7CommitOldObject(t, st, id, "old", http.StatusOK, nil)
+			origin := &t7Origin{respond: func(int, *http.Request) (*http.Response, error) {
+				return t7Response(status, http.Header{"Content-Type": {"text/plain"}}, "err"), nil
+			}}
+			resp, err := eng.RoundTrip(req, origin)
+			if err != nil {
+				t.Fatalf("roundtrip: %v", err)
+			}
+			if resp.StatusCode != status {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, status)
+			}
+			if body := t7ReadBody(t, resp); body != "err" {
+				t.Fatalf("body = %q", body)
+			}
+			if origin.calls != 1 {
+				t.Fatalf("origin calls = %d, want 1", origin.calls)
+			}
+			if entry, ok := st.entry(id); !ok || entry.Generation != oldPub.Generation {
+				t.Fatalf("old entry changed: %+v ok=%v", entry, ok)
+			}
+			if _, err := os.Stat(oldPub.MetadataPath); err != nil {
+				t.Fatalf("old metadata must remain: %v", err)
+			}
+			if _, err := os.Stat(oldPub.BodyPath); err != nil {
+				t.Fatalf("old body must remain: %v", err)
+			}
+			if body := t7ReadStoredBody(t, st, id); body != "old" {
+				t.Fatalf("retained old body = %q, want old", body)
+			}
+		})
+	}
 
 	t.Run("network error", func(t *testing.T) {
 		engineNow := t4cNow.Add(time.Hour)
@@ -633,6 +638,9 @@ func TestT7Revalidate5xxAndNetworkErrorKeepOld(t *testing.T) {
 		}
 		if _, err := os.Stat(oldPub.BodyPath); err != nil {
 			t.Fatalf("old body must remain: %v", err)
+		}
+		if body := t7ReadStoredBody(t, st, id); body != "old" {
+			t.Fatalf("retained old body = %q, want old", body)
 		}
 	})
 }

@@ -3,6 +3,7 @@ package cache
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,23 @@ func (o *t6Origin) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func (o *t6Origin) count() int { return int(atomic.LoadInt32(&o.calls)) }
+
+type t6AEBodyOrigin struct {
+	bodies map[string]string
+	calls  int32
+}
+
+func (o *t6AEBodyOrigin) RoundTrip(r *http.Request) (*http.Response, error) {
+	atomic.AddInt32(&o.calls, 1)
+	ae := r.Header.Get("Accept-Encoding")
+	body := o.bodies[ae]
+	if body == "" {
+		body = "unexpected-" + ae
+	}
+	return t5Response(body, nil), nil
+}
+
+func (o *t6AEBodyOrigin) count() int { return int(atomic.LoadInt32(&o.calls)) }
 
 func t6RoundTrip(t *testing.T, eng *Engine, req *http.Request, origin Origin) (*http.Response, string) {
 	t.Helper()
@@ -186,12 +204,68 @@ func TestT6VariantIsolation(t *testing.T) {
 	st, _ := t5NewStore(t, newStoreFS(), t5Limits())
 	now := t4cNow
 	eng := t6Engine(t, st, &now)
-	origin := &t6Origin{build: func() *http.Response { return t5Response("hello", nil) }}
+	bodies := map[string]string{"gzip": "gzip-body", "br": "br-body"}
+	origin := &t6AEBodyOrigin{bodies: bodies}
 
-	t6RoundTrip(t, eng, t6Req(http.MethodGet, "/assets/app.css", "gzip"), origin)
-	t6RoundTrip(t, eng, t6Req(http.MethodGet, "/assets/app.css", "br"), origin)
+	var ids []objectIdentity
+	for _, ae := range []string{"gzip", "br"} {
+		ids = append(ids, t6RequestIdentity(t, eng, t6Req(http.MethodGet, "/assets/app.css", ae)))
+	}
+	if ids[0] == ids[1] {
+		t.Fatal("different AE variants must have distinct object identities")
+	}
+
+	for _, ae := range []string{"gzip", "br"} {
+		resp, body := t6RoundTrip(t, eng, t6Req(http.MethodGet, "/assets/app.css", ae), origin)
+		if body != bodies[ae] {
+			t.Fatalf("ae=%s first body = %q, want %q", ae, body, bodies[ae])
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ae=%s first status = %d", ae, resp.StatusCode)
+		}
+		if got := resp.Header.Get("X-Cloudflared-Cache"); got != "MISS" {
+			t.Fatalf("ae=%s first status header = %q, want MISS", ae, got)
+		}
+		if got := resp.Header.Get("Content-Type"); got != "text/css" {
+			t.Fatalf("ae=%s first Content-Type = %q", ae, got)
+		}
+	}
 	if got := origin.count(); got != 2 {
 		t.Fatalf("origin calls = %d, want 2 (different AE variants must not share)", got)
+	}
+	if got := st.objectCount(); got != 2 {
+		t.Fatalf("object count = %d, want 2", got)
+	}
+
+	for _, ae := range []string{"gzip", "br"} {
+		resp, body := t6RoundTrip(t, eng, t6Req(http.MethodGet, "/assets/app.css", ae), origin)
+		if body != bodies[ae] {
+			t.Fatalf("ae=%s second body = %q, want %q", ae, body, bodies[ae])
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ae=%s second status = %d", ae, resp.StatusCode)
+		}
+		if got := resp.Header.Get("X-Cloudflared-Cache"); got != "HIT" {
+			t.Fatalf("ae=%s second status header = %q, want HIT", ae, got)
+		}
+		if got := resp.Header.Get("Content-Length"); got != strconv.Itoa(len(bodies[ae])) {
+			t.Fatalf("ae=%s second Content-Length = %q, want %d", ae, got, len(bodies[ae]))
+		}
+		if resp.ContentLength != int64(len(bodies[ae])) {
+			t.Fatalf("ae=%s second ContentLength = %d, want %d", ae, resp.ContentLength, len(bodies[ae]))
+		}
+		if got := resp.Header.Get("Content-Type"); got != "text/css" {
+			t.Fatalf("ae=%s second Content-Type = %q", ae, got)
+		}
+		if !headerHasKey(resp.Header, "Age") {
+			t.Fatalf("ae=%s second response must include Age", ae)
+		}
+	}
+	if got := origin.count(); got != 2 {
+		t.Fatalf("origin calls after HIT = %d, want 2", got)
+	}
+	if got := st.objectCount(); got != 2 {
+		t.Fatalf("object count after HIT = %d, want 2", got)
 	}
 }
 
