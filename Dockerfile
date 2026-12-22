@@ -11,15 +11,16 @@ ARG CLOUDFLARED_IMAGE
 ARG UPSTREAM_TAG=unknown
 ARG UPSTREAM_SHA=unknown
 ARG PROJECT_SHA=unknown
+ARG PROJECT_VERSION=unknown
 ARG PROJECT_SOURCE=unknown
-ARG VERSION=unknown
 ARG BUILD_MANIFEST_SHA256=unknown
 ARG BINARY_SHA256=unknown
 
 LABEL org.opencontainers.image.title="cloudflared-cache" \
-      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.version="${PROJECT_VERSION}" \
       org.opencontainers.image.revision="${PROJECT_SHA}" \
       org.opencontainers.image.source="${PROJECT_SOURCE}" \
+      io.cloudflared-cache.project.version="${PROJECT_VERSION}" \
       io.cloudflared-cache.upstream.image="${CLOUDFLARED_IMAGE}" \
       io.cloudflared-cache.upstream.source="https://github.com/cloudflare/cloudflared" \
       io.cloudflared-cache.upstream.tag="${UPSTREAM_TAG}" \

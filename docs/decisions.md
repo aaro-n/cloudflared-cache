@@ -8,7 +8,7 @@
 
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
-| D1 | 上游基线锁定 cloudflared 2026.3.0 | Superseded by D51 |
+| D1 | 上游基线锁定 cloudflared 2026.3.0 | Superseded by D59 (via D51) |
 | D2 | 缓存接入点在 `proxyHTTPRequest` 的 `RoundTrip` 调用处 | Accepted |
 | D3 | 配置以 Docker 环境变量 + JSON 规则为主，YAML 为兼容 | Accepted |
 | D4 | 使用标准库文件存储，不引入嵌入式 KV | Accepted |
@@ -46,14 +46,14 @@
 | D36 | 不做云端规则控制台；可选本地 Admin 规则查看/校验/reload，默认关闭 | Proposed |
 | D37 | 接入方式采用 Fork + 小补丁白名单；不使用 `-overlay` 全文件副本 | Superseded by D40 |
 | D38 | 单文件规模门禁：源码 400/800 行，测试 600/1200 行；排除 `.build/`、`.git/`、生成文件；`cache/`、`scripts/` 等自有代码受检 | Accepted |
-| D39 | 发布形态：发布仓库为 cloudflared Fork 本身（`cache/` 在仓库根）；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 自编译二进制 | Superseded by D41 |
+| D39 | 发布形态：发布仓库为 cloudflared Fork 本身（`cache/` 在仓库根）；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 自编译二进制 | Superseded by D59 (via D41) |
 | D40 | 仓库不保留上游代码；CI/发布时按 tag + commit 拉取上游，复制 `cache/`，应用 `patches/` 组装 | Accepted |
-| D41 | 发布形态：独立组装仓库 + GitHub Releases + 官方镜像固定 digest + COPY 二进制 | Accepted |
+| D41 | 发布形态：独立组装仓库 + GitHub Releases + 官方镜像固定 digest + COPY 二进制 | Superseded by D59 |
 | D42 | 缓存层与上游 Transport 的 Accept-Encoding 有效语义（含 D42b 缓存表示契约） | Accepted（2026-12-06） |
 | D43 | 配置来源优先级的合并粒度（字段级覆盖 + ConfigLayer） | Accepted（2026-12-06） |
 | D44 | v1 规则匹配仅限请求阶段属性；响应头规则匹配条件延期至 v2，响应侧安全检查由响应准入独立负责 | Accepted（2026-12-06） |
 | D50 | v1 缓存身份使用固定 scheme 字面量（C1）；`X-Forwarded-Proto`/`URL.Scheme` 不决定 scheme；`keyDefaultPort=443`；`baseKeyVersion=v2` | Accepted（2026-12-11） |
-| D51 | 上游基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`，取代 D1 | Accepted（2026-12-12） |
+| D51 | 上游基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`，取代 D1 | Superseded by D59 |
 | D52 | T4 存储层设计冻结：Variant 独立文件、Metadata allowlist、原子发布、none/sync durability、单进程恢复与租约、Linux v1 | Accepted（2026-12-12） |
 | D53 | T5 单请求 MISS 写入契约：`none→none`、`meta/full→sync`；HEAD/204 不写；EOF+长度+Trailer 校验后提交 | Accepted（2026-12-12） |
 | D54 | T6 HIT + MISS singleflight 契约：只服务新鲜对象、HEAD 不读缓存、按完整 objectIdentity 合并、HIT 重算 Age、等待者上限为内部常量；HIT 复用请求准入、必释放读引用、singleflight 不承担正确性 | Accepted（2026-12-12） |
@@ -61,17 +61,20 @@
 | D56 | CFG-006 配置来源接线：两阶段（文件选择 / 字段合并）；CLI 仅为文件选择器，D43 的 CLI 字段层保留但当前为空；空内容按 D43 第 4 条视为 `{}`（修实现偏差，不改 D43）；保留来源级 CFG-004 互斥；D55 错误边界不变 | Accepted（2026-12-15） |
 | D57 | M0-DEC-1 配置与 T7 依赖决策冻结：MAX_STALE 方案 A；0.1.0 = M0 受控试点；PD-02 A（仅无 CE）；PD-04 Set-Cookie 不持久化；PD-05/PD-12/PD-14 确认既有保守行为；PD-17 fail-closed 不补 Date；PD-19 A（404/410 立即逻辑注销、无负缓存）；U-06/U-12 与 304 重新准入不变量 | Accepted（2026-12-15） |
 | D58 | 诊断可观测性：`X-Cloudflared-Cache` 三态（HIT/MISS/BYPASS）默认开启、`status_header`/`TUNNEL_CACHE_STATUS_HEADER` 独立控制；清理源站伪造同名头且不入 metadata；旧 `x_cache_header`/T10 保持 `Abandoned`；补齐静态结构化日志（DEBUG 请求/再验证/写入/未存储，INFO 生命周期/恢复，WARN 存储只读/损坏/关闭未完成）且无敏感字段 | Accepted（2026-12-18） |
+| D59 | 发布系统契约冻结（0.1.0 起）：项目版本与上游稳定版分离；上游 `x.y.z` 稳定版固定快照与 Go 动态解析；统一构建/完整门禁；测试/RC/Stable 隔离；候选身份记录（candidate-record-v1）为正式晋升唯一依据；人工审批后仅对同一候选 digest 添加正式 tag，不重新构建候选 | Accepted（2026-12-19；部分条款由 D60 修订） |
+| D60 | 发布流程四项简化：Candidate Record 仅保留候选身份与构建/验证结果；删除独立审批证据 `approval-evidence-v1`（使用 GitHub Environment 与原生审计）；删除 `recovery-evidence-v1`、`promotion-completion-v1`、`completion_id`、双 Git ref、最终 evidence bundle 与独立 `promotion-proof-v1` 资产（使用平台实际状态与幂等操作）；取消 Promote 通用 Go 编译禁令但保持候选 digest 不变 | Accepted（2026-12-21） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
 ## 2. 关键决策说明
 
-### D1 上游基线（Superseded by D51）
+### D1 上游基线（Superseded by D59）
 
 - 选择 `2026.3.0`（commit `d2a87e9`，`go 1.24.0`）。
 - 原因：本机 Go 1.24.4；master 和 2026.12.0 都要求 Go 1.27.4。
 - 后果：升级到 2026.5+ 需要先升级 Go toolchain；升级前必须跑代理回归测试。
-- **2026-12-12：由 D51 取代。** 当前基线为 `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。
+- **2026-12-12：由 D51 取代。** 当时基线为 `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。
+- **2026-12-19：D51 随后由 D59 取代。** 0.1.0 发布基线为 `2026.12.2` / commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df` / Go `1.27.5`。
 
 ### D2 接入点
 
@@ -259,7 +262,7 @@
 
 ### D39 发布形态（Superseded）
 
-> 已被 D41 取代：仓库改为独立组装仓库，不再是 Fork。以下为历史记录。
+> 已被 D41 取代：仓库改为独立组装仓库，不再是 Fork；D41 的发布命名与流程随后由 D59 取代。以下为历史记录。
 
 - 发布仓库就是 cloudflared Fork 本身，`cache/` 位于仓库根（`github.com/cloudflare/cloudflared/cache`）；本地布局 `upstream-cloudflared/` 对应这个仓库。
 - 发布产物发布到 **GitHub Releases**：多架构二进制、`SHA256SUMS`、SBOM；发布说明含上游版本、缓存 schema 版本、配置变更、已知限制、回滚方式。
@@ -275,7 +278,9 @@
 - 补丁应用失败是主要维护成本；补丁保持最少（5 个文件，40-80 行 diff），只做接入。
 - 本地开发用 `scripts/assemble.sh <tag>` 生成组装目录；`cache/` 修改后重新组装即可测试。
 
-### D41 发布形态
+### D41 发布形态（Superseded）
+
+> 2026-12-19：发布命名、发布入口与晋升流程由 D59 取代；独立组装仓库、GitHub Releases、官方镜像固定 digest + COPY 二进制方向保留。以下为历史记录。
 
 - 发布仓库是本项目的**独立组装仓库**（非 Fork），其中不含上游代码。
 - 产物发布到 **GitHub Releases**：多架构二进制、`SHA256SUMS`、SBOM。
@@ -407,7 +412,9 @@ M0 优先建议仍是**方案 B（保留 Transport 默认行为 + 保守旁路�
 
 影响：删除 `errKeyInvalidForwarded`/`reasonInvalidForwardedProto` 及相关旁路测试；更新端口归一化/规则匹配测试；新增 XFP/URL.Scheme 等价性与 Header 不变性测试。详细测试规格见 `docs/review/pd15-adr-proposal.md` §5。E-001 保留为信息性证据；A-01 retired。
 
-### D51 上游基线切换为 cloudflared 2026.12.0（Accepted）
+### D51 上游基线切换为 cloudflared 2026.12.0（Superseded）
+
+> 2026-12-19：0.1.0 发布基线由 D59 确认为 `2026.12.2` / commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df` / Go `1.27.5`；本决策历史记录保留。
 
 状态：**Accepted（2026-12-12，维护者批准）。** 取代 D1。
 
@@ -749,6 +756,73 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 
 - 不改变响应 Body、状态码、`Cache-Control`、既有 HIT/MISS/再验证语义或关闭流程；不新增后台 goroutine；不恢复已 `Abandoned` 的 T8/T9/T10/T14/T15 范围。
 - 本决策只记录已批准的诊断增强；发布/实机验证仍按既有门禁与授权执行。
+
+### D59 发布系统契约冻结（Accepted）
+
+状态：**Accepted（2026-12-19，维护者批准阶段 0 冻结；2026-12-20 阶段 2C-0 修订正式发布顺序）；2026-12-21 部分条款由 D60 简化修订。** 取代 D41 的发布命名与发布流程部分及 D51 的发布基线选择；保留 D40 的独立组装模型、D41 的官方镜像固定 digest + COPY 二进制方向。详细契约见 [`docs/review/release-system-freeze.md`](review/release-system-freeze.md)，阶段 2C 冻结设计见 [`docs/review/phase-2c-design-freeze.md`](review/phase-2c-design-freeze.md)。
+
+> **2026-12-21 D60 修订说明：** 本决策以下正文与修订记录中涉及独立审批证据 `approval-evidence-v1`、自定义 `publication-progress-v1`/`publication-progress-v2` 状态机、最终 `published` 候选记录、最终 evidence bundle、`recovery-evidence-v1`、`promotion-completion-v1`、`completion_id`、version authority ref / completion_id ref 双 Git ref 唯一性协议、Promote 禁止 Go 编译及预构建 helper 交付的条款，均已被 D60 删除或取代，不再属于现行契约，仅保留历史追溯。正式发布顺序、候选身份与验证绑定、同 digest 晋升、GitHub Environment 人工审批、Release 不可变与资产校验、失败不可覆盖原则继续有效；冲突内容以 D60 及已同步修订的三份设计冻结文档为准。
+
+> 2026-12-19：D1、D39 的历史取代链仅经由 D51、D41 延续至本决策；D59 不整体取代 D1/D39 中未被 D51/D41 及本决策覆盖的其他历史条款。
+>
+> **D59 修订记录（2026-12-20，阶段 2C-0）：**
+> - 原始版本（2026-12-19 阶段 0 冻结）正式发布顺序为：`formal_tag_created` → `formal_tag_digest_verified` → `latest_updated` → `release_created`，进度格式为 `publication-progress-v1`。
+> - 修订后适用于后续新发布流程的顺序为：`formal_tag_created` → `formal_tag_digest_verified` → `release_created` → `latest_updated`，新流程使用 `publication-progress-v2`。
+> - 修订原因：GitHub Release 应先完成正式发布（Draft 创建和资产上传不算完成），再更新 `latest`；避免 `latest` 已指向新镜像而正式 Release 尚不存在。
+> - 原始顺序与 `publication-progress-v1` 保留为历史读取/验证语义，不修改旧记录、不自动转换 v1 为 v2；历史 v1 验证继续按原顺序执行，新候选、新晋升和新恢复流程拒绝 v1。
+> - 本修订不改变候选记录身份、同 digest 晋升、人工审批、失败不可变原则，也不因进度版本升级而无理由升级 `candidate-record-v1`、`promotion-proof-v1`、`recovery-evidence-v1` 或 `promotion-completion-v1` schema。
+> - 【历史修订记录，部分已被 2C-0 收敛修订取代；仅供追溯，不属于现行契约，不得据此实施】 **2C-0 补充裁决（2026-12-20）：** 正式采用方向 A：正式 GitHub Release 资产只保存发布前快照（`candidate-record-v1.json` 明确为 `approved` 状态，progress 如需上传使用 `publication-progress-v2.pre-release.json` 且明确为发布前快照），最终 `published` 记录与四步全 completed progress 独立不可覆盖保存，不得回写 immutable Release；`build-input-manifest-v2.json` 为内部 `build-manifest.json` 的逐字节别名，内部身份字段不变；`formal_tag_created`/`formal_tag_digest_verified` 仅管理 GHCR OCI image tag，Git project tag `refs/tags/vX.Y.Z` 必须指向候选 `identity.project.commit` 并在 `release_created` 完成前验证；`release_created` 暂时不确定保持 `pending`，已确认身份/Git tag commit/资产不匹配不可修复时标记不可恢复 `failed`，不得修改已发布 Release 作为恢复；四步外部发布完成后的本地 `published` 写入失败属 finalization 重试，不构成第五个外部步骤，不得回退四步或重跑外部发布。
+> - 【历史方案，仅供追溯，不属于现行契约，不得据此实施】 **2C-0 复审补充（2026-12-20）：** Git project tag 发布前与发布后解析验证结果分别持久化为独立严格 JSON 证据 `git-tag-verification-v1`（`pre_release` passed 随 Release 资产发布，`post_release` passed 进入独立发布后证据存储；含仓库、完整 tag ref、expected/resolved commit、Release 身份、run、结果、验证时间与原始证据摘要；annotated tag 必须解引用到 commit），不增加第五个 progress 步骤、不升级现有 schema；正常发布 finalization 使用确定性 `candidate_finalization_key`/`finalization_id`、候选级 create-only 槽位与 `promotion-finalization-v1` 提交标记，唯一绑定 `published` 记录与全 completed progress 及 pre/post Git tag 证据摘要；同候选/run/内容重复执行幂等成功且不产生第二份，内容不一致、损坏、部分写入或已有其他 run 权威记录 fail-closed，不得以更换路径绕过唯一性；Git tag 已创建但 Release 未创建/发布的重试必须先查询现有 tag，正确复用、错误 fail-closed、无法确认 pending，不得移动/重建。
+> - 【历史方案，仅供追溯，不属于现行契约，不得据此实施】 **2C-0 第三轮协议修订（2026-12-20）：** Git tag 验证证据以 [`phase-2c-design-freeze.md`](review/phase-2c-design-freeze.md) §8.4 为权威定义：区分 `pre_release`（仅 `{repository, tag_ref}`，必须省略 `release_id`）与 `post_release`（实际 `release_id`），记录 `publication_workflow_run_id`（原发布尝试 run，不因恢复改写）与 `verification_workflow_run_id`（实际验证 run）；`source_evidence` 为按固定顺序记录的 GitHub API 请求/响应数组（kind、GET、path、精确 query、API 版本、HTTP 状态、pagination=none、原始 response body 字节 SHA-256/size），原始响应字节存于不可变 evidence storage，审计者可据此重算 `resolved_commit`。finalization ID 公式、canonical JSON、字段顺序、测试向量与 canonical key 以同文件 §8.5.1 为唯一权威；正常路径核心对象固定为 canonical `published` 候选记录、全 completed progress 与 `promotion-finalization-v1` 标记。normal/recovery 两条完成路径独立：恢复路径权威完成对为最终 `recovery-evidence-v1` + `promotion-completion-v1`，不生成 `published` 记录或 `promotion-finalization-v1`；两条路径共用统一候选完成槽位（payload 分别为 `normal-finalization:<finalization_id>` 与 `recovery-completion:<completion_id>`）并结合 2C-D1 create-only 登记，禁止同一候选双权威完成。底层存储必须提供原子 create-if-absent；普通文件写入、先查后写、任意新路径均不构成全局唯一性。
+> - **2C-0 收敛修订（2026-12-20，待独立复审）：** 【唯一现行 2C-0 契约，优先于此前所有 2C-0 修订记录（包括上述历史修订记录）】 本节此前 2C-0 复审补充与第三轮协议中的自研 finalization 事务层（`promotion-finalization-v1`、`candidate_finalization_key`、`finalization_id`、仅服务这些 ID 的 canonical JSON 与测试向量、通用 `atomicCreateIfAbsent` 抽象与多对象槽位矩阵）以及 `git-tag-verification-v1` 独立证据 schema 与原始 HTTP response body 内容寻址归档，均被本收敛修订取代并从现行设计中删除，不进入 2C-A。Git project tag 的创建、复用与发布前/发布后远程 ref 解析验证（annotated tag 解引用到 commit、lightweight tag 直接解析，解析 commit 必须等于候选 `identity.project.commit`；不匹配 fail-closed、API 暂时不可确认保持 `pending`，不移动/删除已有 tag）属于 `release_created` 内部流程，不增加第五个 progress 步骤；校验结果作为普通审计记录保存（发布前随 Release 资产并受 checksums 覆盖，发布后规范权威落点为最终 evidence bundle；bundle 未形成前仅为 workflow run 中间记录，不得作为第二份权威副本），不保存原始 HTTP response body；Release `tag_name` 关联 Git project tag 而非 GHCR OCI image tag。最终证据采用单 commit/tree + create-only ref：正常路径最终 evidence bundle 包含最终 `published` 候选记录、规范完整 `publication-progress-v2` 与普通 post-release Git tag 复核记录，由 create-only version authority ref 指向；规范 progress 与候选记录内嵌 `publication` 的一致性比较仅针对进度对象字段（`progress_version`、`workflow_run_id`、`digest`、`formal_tag`、`formal_tag_reference`、`steps` 及条件 `release`/`latest`），候选记录顶层自身字段不参与比较，不一致 fail-closed；历史 v1 仅按旧 schema 只读校验且不自动转换。恢复路径最终 evidence bundle 包含最终 `recovery-evidence-v1`、`promotion-completion-v1` 与普通 post-release Git tag 复核记录，先创建 create-only completion_id ref（推荐 `refs/tags/release-evidence/<completion_id>`，命名与并发行为待 O-2 实测）再创建 version authority ref，两者指向同一 commit/tree；completion_id ref 成功而 version authority ref 创建暂时失败（API/网络/超时/认证等未得到明确冲突结果）时保留已占用 ref 并重试同候选/digest；若 version authority ref 已存在但指向不同 commit/tree、其他候选/版本/run 或内容不一致，或失败属确认不可修复权限/规则冲突，则身份冲突 fail-closed 并转人工审计，不得覆盖/删除/释放已占用 ref；只有 version authority ref 而无 completion_id ref 时停止人工审计；已占用 ref 不删除/不覆盖；两个 ref 不是原子事务，O-2 仍 Pending，不得宣称平台已提供唯一性保证。2B 原始冻结的 `candidate-record-v1`、`promotion-proof-v1`、`recovery-evidence-v1`、`promotion-completion-v1` 版本保持不变；进度 schema 由 2B 原始 `publication-progress-v1`（仅历史只读）演进为 2C-0 新流程的 `publication-progress-v2`（不自动转换 v1→v2）；`approval-evidence-v1` 为 2C-D5 独立审批证据设计，不属于 2B 进度 schema 版本变更；保留 D59 四步顺序、方向 A、v1 仅历史只读且不自动转换、O-1 Blocked、O-2/O-3/O-6/O-7 Pending、O-8 Accepted 规则/Pending 实施。
+> - **2C-D Go helper 预构建交付修订（2026-12-21，待独立复审）：** 为落实 `promote-release.yml` 不编译 Go 的冻结禁令并补齐其 Go helper 执行入口，新增 B 契约（详见 [`phase-2c-design-freeze.md`](review/phase-2c-design-freeze.md) §5.4）：Promote 所需 Go helper 仅在既有 2C-C Candidate workflow 中按候选固定项目 commit 与精确 Go 工具链预构建，并在候选镜像 config label `io.cloudflared-cache.promote.helper.sha256` 记录 helper bundle 原始字节摘要（该 label 受候选镜像 digest/config_digest 与候选记录 identity 绑定），随后以 `promote-helper-v1-<identity_sha256>-<helper_sha256>.tar` 随同一候选 Candidate Pre-release 交付；Promote 仅从同一 Candidate Pre-release 下载，校验候选镜像 label 中的 helper 摘要与资产名/下载原始字节摘要一致、候选身份摘要一致、归档清单与文件类型后解包并直接执行预构建 helper，禁止任何 Go 编译/构建路径及 `go run`/`go build`/`verify.sh` 构建回退；交付、身份、摘要、归档或执行准备任一项失败必须 fail-closed，不得以 workflow artifact 或其他候选替代；该 helper bundle 不进入正式 Release 资产或最终 evidence bundle，不新增 CLI 或 schema。
+
+**1. 版本与基线**
+
+- 项目版本与上游版本彻底分离：0.1.0 项目正式版本为 `0.1.0`，项目 Git 正式 tag `refs/tags/v0.1.0`（指向项目发布 commit）与 GHCR OCI 正式镜像 tag `v0.1.0`（指向候选镜像 digest）是两个独立对象、不得混用；项目候选版本为 `0.1.0-rc.1`；上游 stable 版本为 `2026.12.2`，commit 为 `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`，Go 工具链为 `1.27.5`（以该上游 snapshot 的 `go.mod` 为准，不使用本机默认 Go）。
+- 0.1.0 平台保持 Linux-only / `linux/amd64`（依 D52/D57 与功能状态；D18 是已 Abandoned 探测方法，不是平台限制）。
+- 新发布系统不再使用 `v<上游tag>-cache.<n>` 作为项目正式版本 tag；旧 tag 仅作历史。需防止旧格式 tag 意外触发新发布流程。
+- `cloudflared version` 的既有上游语义保持不变；项目版本作为独立身份字段记录在 manifest、OCI labels 与 Release 说明中。
+- `upstream.lock` 的维护基线与发布快照分离；0.1.0 发布以固定上游 snapshot（tag/commit）及候选记录为准。
+
+**2. 上游与统一构建验证**
+
+- 只接受 Cloudflare 官方已发布的最新/显式指定 `x.y.z` 稳定版，通过 `detect-upstream.sh` 解析固定 tag 与 peeled commit；排除 main/master、RC、preview 与非正式 tag。一次构建 run 只解析一次并固定 tag/commit，组装、测试、候选与发布全程使用同一 snapshot。
+- 手动发布（项目代码/功能变化）与跟随上游（发现新稳定版）必须共用同一条统一构建/验证逻辑；禁止 test 与 release 使用两套门禁。构建/验证逻辑集中复用，候选推送与正式晋升分开，避免为抽象拆出多层 workflow。
+- 正式发布门禁至少与测试镜像一致：上游 commit 校验、补丁应用与 patch boundary、从 `go.mod` 解析并精确安装/校验 Go、cache 测试/race/vet、`verify.sh`、`scripts/check-decisions.sh`、file size、CI helper 脚本测试及二进制/身份 manifest 校验；测试失败必须停止，不得进入候选或正式发布。
+- 上游版本更新不等于项目发布：发现新稳定版并测试通过只生成验证/候选产物，不得自动移动 `latest` 或发布正式 Stable；上游稳定版未变化时不重复完整发布流程。
+
+**3. 候选身份记录与隔离**
+
+- 候选身份记录 `candidate-record-v1` 作为正式晋升的**唯一依据**；`:test` 是可变测试标签，不能作为发布身份。候选记录固定在对应 GitHub Pre-release（候选版本 tag，如 `v0.1.0-rc.1`）的验证资产中，至少记录：项目版本与 commit、候选版本、上游 stable tag/commit、Go 版本、build manifest SHA-256、候选镜像 digest/引用、二进制 SHA-256、平台、测试结果与 workflow run ID、候选状态与状态历史、审批记录（审批人、审批时间、GitHub Environment、workflow run 标识）。
+- 候选状态至少包含 `built`、`verified`、`approved`、`published`、`failed`；允许的转换仅为 `built→verified`（构建、测试通过且身份完整）、`built→failed`（构建或测试失败）、`verified→approved`（人工审批通过）、`verified→failed`（晋升前校验或发布失败）、`approved→published`（同一 digest 完成正式晋升及验证）、`approved→failed`（晋升或发布失败）。`failed` 与 `published` 为终态；禁止状态回退、`built` 直接进入 `approved`、`failed` 晋升；普通失败重试（构建/测试失败、候选身份错误、不满足恢复条件的失败）必须生成新的候选版本和记录，不得覆盖原失败记录；但 `formal_tag_created=completed` 且 digest 未确认不匹配等满足明确恢复条件的发布中断不是候选重试，原 `failed` 候选记录保持终态且不可改写，可在新 workflow run 中通过 `recovery-evidence-v1` 链对同一候选 digest/正式 OCI image tag 继续未完成步骤（详见 `phase-2c-design-freeze.md` §5.3 与 `candidate-record-v1-design.md` §3.6）。两条路径均不得覆盖原失败记录。只有身份核心字段完整、测试通过且状态为 `verified`/`approved` 的候选才可进入正式晋升；`failed` 或身份不一致的记录不可晋升；审批后 digest 校验失败必须 fail-closed 停止正式晋升并记录失败。身份核心字段在候选固化后不可变更。
+- 测试候选（`:test`）、RC 候选与正式 Stable 通道严格隔离；自动触发（schedule、PR、workflow_dispatch 的非审批路径）不得写入 `latest`、正式项目 tag 或正式 GitHub Release。
+- 新发布流程使用 `publication-progress-v2` 记录正式晋升步骤顺序 `formal_tag_created` → `formal_tag_digest_verified` → `release_created` → `latest_updated`；`publication-progress-v1` 仅用于历史记录读取/验证，不得用于新候选、新晋升或新恢复流程。
+
+**4. 正式晋升与人工审批**
+
+- 正式发布不得重新编译、重新构建镜像或把新产物称为已验证候选。必须基于已审批候选：验证候选记录/资产/manifest/镜像 labels 与内嵌二进制 → 通过 GitHub Environment（required reviewers）人工审批 → 对同一候选镜像 digest 添加正式 GHCR OCI image tag（如 `v0.1.0`）→ 校验 digest 未变化 → 校验项目 Git tag `refs/tags/v0.1.0` 目标 commit 等于候选 `identity.project.commit` → 创建正式 GitHub Release（先创建 Draft、上传发布前审计快照并校验，再发布 Release 并验证不可变发布状态；Draft 创建和上传不算 `release_created`）并复核资产 → 最后更新 `latest` 指向同一候选 digest 并验证。正式 Release 只保存发布前快照（`approved` 候选记录、审批证据、proof、发布前 progress 快照、manifest/checksums），四步全部完成后的最终 `published` 记录与全 completed progress 独立不可覆盖保存，不得回写 immutable Release；本地最终记录写入失败按 finalization 重试规则处理，不构成第五个外部发布步骤。
+- `release_created` 暂时无法确认（API/验证信息不足）必须保持 `pending`；已确认 Release 身份、Git project tag 目标 commit 或资产不匹配且无法在不修改已发布 Release 的前提下修复时标记不可恢复 `failed` 并禁止自动恢复；只有已发布 Release 身份/commit/资产验证通过且后续独立步骤未完成或可安全重新验证时才允许恢复；`latest_updated` 失败可在固定 digest、原始 proof 与原始 run 绑定不变时恢复。
+- 正式发布 job 使用独立权限与人工审批环境；自动 workflow 不具备写正式 tag/`latest` 的权限。无可验证候选或审批记录时 fail-closed，不得回退为重新构建。
+- 失败与回滚以不可变候选/正式 digest 和前一个正式版本为准；不得覆盖已有正式 tag；部分推送/发布失败必须明确报告状态与已推进 tag。
+
+**5. 阶段 0 边界**
+
+- 本决策只冻结发布契约与版本/权限边界；不修改 workflow、脚本、Dockerfile、构建系统、缓存实现或 `upstream.lock`（文档/基线同步及实现留待后续授权阶段）。
+- 已审查的 P1-1（Release 动态 Go）、P1-2（测试提交）、P1-3（文档基线/状态）、P2-1（统一门禁）、P2-2（测试/正式隔离）、P2-3（项目/上游版本身份）、P2-4（D58 VPS 证据核对）、P2-5（旧 `dist` 不使用）均按本契约在后续阶段处理。
+
+### D60 发布流程四项简化（Accepted）
+
+状态：**Accepted（2026-12-21，设计取舍确认；仅修订冻结文档，不构成代码或 workflow 实施授权）。** 本决策修订 D59 及三份阶段 2C/2B 设计冻结文档中与之冲突的内容。
+
+1. **Candidate Record 简化保留。** 只描述候选制品身份和验证结果，保留：Candidate version、Cloudflared upstream stable tag/commit、本项目 repository/commit（及项目版本）、Go version、build manifest 文件身份及 SHA-256、binary 文件身份/SHA-256/size、OCI image reference/digest/config digest、平台及构建/验证结果。删除职责：审批状态及审批证据、自定义 publication progress 状态机、promotion 状态管理、recovery 状态及恢复链、completion 证明、双 Git ref 最终化登记，以及派生字段、状态转换和验证逻辑。新 JSON schema 版本与兼容转换方案未决定，留待后续单独授权。
+2. **删除独立审批证据 `approval-evidence-v1`。** 审批门禁使用 GitHub Environment；审计依据使用 GitHub 原生审批记录、deployment 记录及审计日志；接受平台现有保留期限，不额外建立长期归档机制；不再要求审批证据独立绑定并长期保存候选 digest。原 O-1 阻塞解除。
+3. **删除恢复证据链、completion 与双 ref。** 删除 `recovery-evidence-v1`、`promotion-completion-v1`、`completion_id`、version authority ref / completion_id ref 双 Git ref 唯一性协议、对应独立 recovery chain/completion 证明及最终 evidence bundle。恢复与重试依据：GitHub Release 实际状态；Release 资产及校验结果；OCI Registry 实际 digest；GitHub Immutable Releases 状态；已有发布操作的幂等查询和冲突处理。不再自建跨 workflow run 的恢复证据系统。
+4. **取消 Promote 通用 Go 编译禁令。** 允许必要的 `go build`、`go run`、辅助工具编译和发布前验证；但不得重新构建候选镜像替换已验证候选镜像，不得改变已批准候选制品 digest，正式发布只能引用已验证并批准的确切制品，正式 OCI image tag 必须指向预期候选 digest。禁止的是制品身份变化，而不是编译命令本身；原预构建 helper bundle 交付契约随之删除。
+
+**补充删除：** 独立 `promotion-proof-v1.json` 资产及其 schema、生成和校验要求；正式 OCI image tag 必须指向预期候选 digest 的约束仍保留，不新增替代 proof schema 或证明机制。
+
+范围：仅修改 `docs/review/phase-2c-design-freeze.md`、`docs/review/candidate-record-v1-design.md`、`docs/review/release-system-freeze.md` 与本文档；不修改代码、测试、workflow、Dockerfile、配置或已收口的 2C-A/B/C 实现；不执行 Git、GitHub、GHCR 或远程操作。
 
 ## 3. 已确认的决策（2026-12-05）
 

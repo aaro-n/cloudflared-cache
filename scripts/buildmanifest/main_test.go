@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -78,6 +79,7 @@ func newFixture(t *testing.T) *fixture {
 	writeFile(t, filepath.Join(bd, "proxy", "proxy.go"), "patched\n")
 	writeFile(t, filepath.Join(bd, "cache", "a.go"), "package cache\n")
 	writeFile(t, filepath.Join(root, ".gitignore"), ".build/\n/dist/\n")
+	writeFile(t, filepath.Join(root, "VERSION"), "0.1.0\n")
 	writeFile(t, filepath.Join(root, "upstream.lock"),
 		"upstream_tag: 2026.12.0\nupstream_commit: "+head+"\ngo_version: 1.27.4\n")
 	writeFile(t, filepath.Join(root, "patches", "series"), "# test\n0001-test.patch\n")
@@ -160,6 +162,9 @@ func TestManifestLifecycleAndFields(t *testing.T) {
 	}
 	if pending.RunID != "run1" || pending.BuildID != "run1-1" || pending.Project.Repository != "example/repo" {
 		t.Fatalf("run/build/repo = %+v", pending)
+	}
+	if pending.Project.Version != "0.1.0" {
+		t.Fatalf("project version = %q, want 0.1.0", pending.Project.Version)
 	}
 	rootHead := runGit(t, f.root, "rev-parse", "HEAD")
 	if pending.Project.Commit != rootHead || !pending.Project.WorktreeClean {
@@ -246,10 +251,53 @@ func TestManifestLifecycleAndFields(t *testing.T) {
 	f.mustOK(t, "verify")
 	raw, _ := os.ReadFile(f.out)
 	if !strings.Contains(string(raw), `"manifest_version": "`+manifestVersion+`"`) ||
-		!strings.Contains(string(raw), `"manifest_state": "final"`) {
-		t.Fatalf("final json missing schema/state fields")
+		!strings.Contains(string(raw), `"manifest_state": "final"`) ||
+		!strings.Contains(string(raw), `"version": "0.1.0"`) {
+		t.Fatalf("final json missing schema/state/version fields")
 	}
 }
+func TestProjectVersionValidation(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"missing", "", "read VERSION"},
+		{"empty", "\n", "invalid project version"},
+		{"short", "0.1\n", "invalid project version"},
+		{"leading-zero", "01.0.0\n", "invalid project version"},
+		{"prefix-v", "v0.1.0\n", "invalid project version"},
+		{"suffix", "0.1.0-rc.1\n", "invalid project version"},
+		{"trailing-dot", "0.1.\n", "invalid project version"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			versionPath := filepath.Join(f.root, "VERSION")
+			if tc.content == "" {
+				if err := os.Remove(versionPath); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, versionPath, tc.content)
+			}
+			commitAll(t, f.root, "version test")
+			f.mustFail(t, "write", tc.want)
+		})
+	}
+}
+
+func TestLegacyManifestV1Rejected(t *testing.T) {
+	f := newFixture(t)
+	f.mustOK(t, "write")
+	f.makeBinary(t, "binary-bytes")
+	f.mustOK(t, "finalize")
+	m := readManifest(f.out)
+	m.ManifestVersion = legacyManifestVersionV1
+	writeManifest(t, f.out, m)
+	f.mustFail(t, "verify", "legacy build-input-manifest-v1 is not accepted")
+}
+
 func TestWriteRemovesStaleFinalOnFailure(t *testing.T) {
 	f := newFixture(t)
 	writeFile(t, f.out, `{"stale":true}`)
@@ -398,6 +446,9 @@ func TestVerifyRejectsPendingAndTampering(t *testing.T) {
 			m.Inputs.BuildTreeSHA256 = strings.Repeat("0", 64)
 		}},
 		{"run-id-changed", "inputs do not match", func(m *Manifest) { m.RunID = "other" }},
+		{"project-version-changed", "inputs do not match", func(m *Manifest) { m.Project.Version = "0.2.0" }},
+		{"project-version-invalid", "project version is invalid", func(m *Manifest) { m.Project.Version = "0.1" }},
+		{"legacy-v1", "legacy build-input-manifest-v1 is not accepted", func(m *Manifest) { m.ManifestVersion = legacyManifestVersionV1 }},
 		{"output-sha", "binary does not match", func(m *Manifest) {
 			m.Output.SHA256 = strings.Repeat("0", 64)
 		}},
@@ -441,6 +492,87 @@ func TestVerifyRejectsPendingAndTampering(t *testing.T) {
 		f.mustFail(t, "verify", "read manifest")
 		restore()
 	})
+}
+func TestManifestJSONKeysMatchSchema(t *testing.T) {
+	keys := map[string]bool{}
+	var walk func(reflect.Type)
+	walk = func(t reflect.Type) {
+		for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
+			t = t.Elem()
+		}
+		if t.Kind() != reflect.Struct {
+			return
+		}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if tag := strings.Split(f.Tag.Get("json"), ",")[0]; tag != "" && tag != "-" {
+				keys[tag] = true
+				walk(f.Type)
+			}
+		}
+	}
+	walk(reflect.TypeOf(Manifest{}))
+	if !reflect.DeepEqual(keys, manifestJSONKeys) {
+		t.Fatalf("manifestJSONKeys drift: got %v want %v", manifestJSONKeys, keys)
+	}
+}
+func TestStrictManifestJSONRejected(t *testing.T) {
+	f := newFixture(t)
+	f.mustOK(t, "write")
+	raw, err := os.ReadFile(f.pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := guard(func() { checkManifestJSON(raw) }); err != nil {
+		t.Fatalf("write produced invalid strict manifest JSON: %v", err)
+	}
+	cases := []struct {
+		name, want string
+		mutate     func(string) string
+	}{
+		{"duplicate-top", "duplicate JSON key", func(s string) string {
+			return strings.Replace(s, `"manifest_version": "build-input-manifest-v2",`, `"manifest_version": "build-input-manifest-v2",`+"\n  "+`"manifest_version": "build-input-manifest-v2",`, 1)
+		}},
+		{"duplicate-nested", "duplicate JSON key", func(s string) string {
+			return strings.Replace(s, `"version": "0.1.0",`, `"version": "0.1.0",`+"\n    "+`"version": "0.1.0",`, 1)
+		}},
+		{"case-alias", "non-canonical or unknown JSON field", func(s string) string {
+			return strings.Replace(s, `"manifest_state"`, `"Manifest_State"`, 1)
+		}},
+		{"unknown-field", "non-canonical or unknown JSON field", func(s string) string {
+			return strings.Replace(s, `"manifest_state"`, `"unknown_field": 1, "manifest_state"`, 1)
+		}},
+		{"trailing-data", "trailing data", func(s string) string { return s + "{}\n" }},
+	}
+	for _, target := range []struct{ name, command, field string }{
+		{"finalize-pending", "finalize", "pending"},
+		{"verify-final", "verify", "out"},
+	} {
+		for _, tc := range cases {
+			t.Run(target.name+"/"+tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.mustOK(t, "write")
+				f.makeBinary(t, "binary-bytes")
+				if target.field == "out" {
+					f.mustOK(t, "finalize")
+				}
+				path := f.pending
+				if target.field == "out" {
+					path = f.out
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tampered := tc.mutate(string(data))
+				if tampered == string(data) {
+					t.Fatalf("mutation %s did not change manifest", tc.name)
+				}
+				writeFile(t, path, tampered)
+				f.mustFail(t, target.command, tc.want)
+			})
+		}
+	}
 }
 func TestVerifyRejectsResidualPending(t *testing.T) {
 	f := newFixture(t)

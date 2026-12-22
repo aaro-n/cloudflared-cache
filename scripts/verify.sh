@@ -21,6 +21,16 @@ echo "== CI helper tests =="
 sh ./scripts/test-ci-scripts.sh
 sh ./scripts/test-ci-build-flow.sh
 
+echo "== helper Go tests =="
+go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/strictjson.go scripts/buildmanifest/main_test.go
+go test -count=1 scripts/imageidentity/main.go scripts/imageidentity/main_test.go
+echo "== candidaterecord module =="
+(
+	cd scripts/candidaterecord
+	go test -count=1 ./...
+	go vet ./...
+)
+
 if [ "${VERIFY_SKIP_ASSEMBLE:-0}" = "1" ]; then
 	echo "== assemble $TAG (using preassembled .build/$TAG) =="
 	if [ ! -d ".build/$TAG" ]; then

@@ -39,6 +39,7 @@ TW="$ROOT/.github/workflows/test-image.yml"
 RW="$ROOT/.github/workflows/release-image.yml"
 VERIFY="$ROOT/scripts/verify.sh"
 GO_RESOLVER="$ROOT/scripts/resolve-go-version.sh"
+PROJECT_VERSION_SCRIPT="$ROOT/scripts/project-version.sh"
 if grep -q 'Detect latest stable upstream' "$TW" && grep -q 'steps.upstream.outputs.tag' "$TW" && grep -q 'steps.upstream.outputs.commit' "$TW" && ! grep -q 'upstream.lock' "$TW"; then
 	ok "test workflow: upstream snapshot comes from detect-upstream, not upstream.lock"
 else
@@ -64,6 +65,11 @@ if grep -q '^ARG CLOUDFLARED_IMAGE$' "$ROOT/Dockerfile" && ! grep -Eq '^[[:space
 else
 	bad "Dockerfile: CLOUDFLARED_IMAGE still has a default or is not required"
 fi
+if grep -Fq 'ARG PROJECT_VERSION=unknown' "$ROOT/Dockerfile" && grep -Fq 'org.opencontainers.image.version="${PROJECT_VERSION}"' "$ROOT/Dockerfile" && grep -Fq 'io.cloudflared-cache.project.version="${PROJECT_VERSION}"' "$ROOT/Dockerfile" && grep -Fq 'io.cloudflared-cache.upstream.tag="${UPSTREAM_TAG}"' "$ROOT/Dockerfile" && ! grep -Fq 'ARG VERSION=' "$ROOT/Dockerfile"; then
+	ok "Dockerfile: project version and upstream version are independent OCI labels"
+else
+	bad "Dockerfile: project/upstream version labels or args are incorrect"
+fi
 if grep -q '^    needs: verify$' "$TW" && grep -q 'group: ghcr-test-push' "$TW" && grep -q "steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'" "$TW" && grep -q 'verify.sh "\$UPSTREAM_TAG"' "$TW" && grep -q 'test-ci-build-flow.sh' "$VERIFY"; then
 	ok "test workflow: verify gates publish; serialized push requires drift and tip checks"
 else
@@ -77,7 +83,7 @@ else
 fi
 
 # --- unified build/verify gate shared by test-image and release-image ---
-if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
+if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
 	ok "verify.sh: unified gate covers file size, decisions, helper tests, patch boundary, tests, race and vet"
 else
 	bad "verify.sh: unified gate coverage incomplete"
@@ -87,7 +93,7 @@ if grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$TW" && grep -Fq 'VERIFY_SKIP_ASSEMBLE:
 else
 	bad "release workflow: unified gate or dynamic Go contract incomplete"
 fi
-if grep -Fq 'image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$RW" && ! grep -Fq '{{index .RepoDigests 0}}' "$RW" && ! grep -Fq 'go test -count=1 ./cache/...' "$RW" && grep -Fq 'go run ./scripts/buildmanifest/main.go finalize' "$RW" && grep -Fq 'go run ./scripts/buildmanifest/main.go verify' "$RW"; then
+if grep -Fq 'image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$RW" && ! grep -Fq '{{index .RepoDigests 0}}' "$RW" && ! grep -Fq 'go test -count=1 ./cache/...' "$RW" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$TW" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$RW" && grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$RW" && grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$RW"; then
 	ok "release workflow: validated base image helper and full manifest gates, no cache-only weaker path"
 else
 	bad "release workflow: base image or manifest gate weaker than test workflow"
@@ -104,6 +110,16 @@ if grep -Fq 'HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"' "$TW
 	ok "workflows: strict single-line 64-hex base image output validation"
 else
 	bad "workflows: base image output validation accepts malformed digest"
+fi
+if grep -Fq './scripts/project-version.sh' "$TW" && grep -Fq './scripts/project-version.sh' "$RW" && grep -Fq -- '--build-arg PROJECT_VERSION="$PROJECT_VERSION"' "$TW" && grep -Fq -- '--build-arg PROJECT_VERSION="$PROJECT_VERSION"' "$RW" && ! grep -Fq -- '--build-arg VERSION=' "$TW" && ! grep -Fq -- '--build-arg VERSION=' "$RW" && grep -Fq 'manifest project version does not match VERSION' "$TW" && grep -Fq 'manifest project version does not match VERSION' "$RW"; then
+	ok "workflows: project version is resolved, verified against manifest, and passed to build"
+else
+	bad "workflows: project version wiring incomplete"
+fi
+if grep -Fq 'manifestVersion         = "build-input-manifest-v2"' "$ROOT/scripts/buildmanifest/main.go" && grep -Fq 'manifestVersion         = "build-input-manifest-v2"' "$ROOT/scripts/imageidentity/main.go"; then
+	ok "manifest tools: both buildmanifest and imageidentity use build-input-manifest-v2"
+else
+	bad "manifest tools: manifest v2 constants are inconsistent"
 fi
 if [ "$(top_perms "$TW")" = "contents: read" ] && ! grep -q 'contents: write' "$TW" && ! grep -q 'publish-release' "$TW" && ! grep -q ':latest' "$TW" && ! grep -q 'ghcr-release-push' "$TW" && grep -q 'group: ghcr-test-push' "$TW" && grep -Fq -- '-t "${IMAGE_NAME}:test"' "$TW"; then
 	ok "workflow isolation: test-image is read-only for contents and only pushes :test"
@@ -147,6 +163,77 @@ if (cd "$GO_TMP" && GITHUB_OUTPUT="$GO_TMP/out" GITHUB_ENV="$GO_TMP/env" sh "$GO
 	bad "resolve-go-version: invalid tag path traversal should fail"
 else
 	ok "resolve-go-version: invalid tag rejected before reading files"
+fi
+
+# --- project-version.sh (root VERSION authority) ---
+PV_TMP="$TMP/project-version"
+mkdir -p "$PV_TMP/scripts"
+cp "$PROJECT_VERSION_SCRIPT" "$PV_TMP/scripts/project-version.sh"
+printf '0.1.0' > "$PV_TMP/VERSION"
+if [ "$("$PV_TMP/scripts/project-version.sh")" = "0.1.0" ]; then
+	ok "project-version: accepts valid VERSION without newline"
+else
+	bad "project-version: valid VERSION without newline rejected"
+fi
+printf '0.1.0\n' > "$PV_TMP/VERSION"
+if [ "$("$PV_TMP/scripts/project-version.sh")" = "0.1.0" ]; then
+	ok "project-version: accepts valid VERSION with LF"
+else
+	bad "project-version: valid VERSION with LF rejected"
+fi
+printf '0.1.0\r\n' > "$PV_TMP/VERSION"
+if [ "$("$PV_TMP/scripts/project-version.sh")" = "0.1.0" ]; then
+	ok "project-version: accepts valid VERSION with CRLF"
+else
+	bad "project-version: valid VERSION with CRLF rejected"
+fi
+for badver in '0.1' '01.0.0' 'v0.1.0' '0.1.0-rc.1' '0.1.' '0.1.0-extra' ' 0.1.0' '0.1.0 ' '0. 1.0' '0.1.0.1'; do
+	printf '%s\n' "$badver" > "$PV_TMP/VERSION"
+	if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+		bad "project-version: invalid VERSION accepted: $badver"
+		break
+	fi
+done
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: invalid VERSION loop unexpectedly passed"
+else
+	ok "project-version: invalid or suffixed versions rejected"
+fi
+printf '0.1.\n0\n' > "$PV_TMP/VERSION"
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: embedded newline accepted"
+else
+	ok "project-version: embedded newline rejected"
+fi
+printf ' 0.1.0' > "$PV_TMP/VERSION"
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: leading space without newline accepted"
+else
+	ok "project-version: leading space without newline rejected"
+fi
+printf '0.1.0 ' > "$PV_TMP/VERSION"
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: trailing space without newline accepted"
+else
+	ok "project-version: trailing space without newline rejected"
+fi
+printf '\t0.1.0' > "$PV_TMP/VERSION"
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: leading tab without newline accepted"
+else
+	ok "project-version: leading tab without newline rejected"
+fi
+printf '0.1.0\t' > "$PV_TMP/VERSION"
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: trailing tab without newline accepted"
+else
+	ok "project-version: trailing tab without newline rejected"
+fi
+rm -f "$PV_TMP/VERSION"
+if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
+	bad "project-version: missing VERSION should fail"
+else
+	ok "project-version: missing VERSION fails closed"
 fi
 
 # --- resolve-base-image helper (fake docker) ---

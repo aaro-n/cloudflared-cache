@@ -56,6 +56,8 @@
 | `e002-e003-runbook.md` | E-002/E-003 采样运行手册（**不再用于部署或采样、不在 0.1.0 范围**；历史记录） | 历史手册（范围外） |
 | `pd01-pd02-variant-lookup-review.md` | PD-01/PD-02/Variant Lookup 只读专项架构审查（历史审查记录，不改变决策状态） | 历史审查记录 |
 | `image-test-memo.md` | 测试镜像部署与实机验证操作说明（当前测试候选 2026.12.0；隔离测试环境，不发布 0.1.0） | 操作说明（当前） |
+| `release-system-freeze.md` | 发布系统契约冻结（D59 阶段 0，含 2026-12-20 2C-0 修订）：版本身份分离、上游稳定版选择、统一构建验证、`candidate-record-v1`、测试/RC/Stable 隔离、人工审批与同 digest 晋升、失败回滚 | 契约冻结（Accepted 2026-12-19；2026-12-20 修订） |
+| `phase-2c-design-freeze.md` | 阶段 2C-0 发布设计修订：D59 顺序修订（正式 Release 先于 latest）、`publication-progress-v2` 与 v1 历史兼容、方向 A（Release 发布前快照与最终 published/全 completed progress 分离）、OCI image tag 与 Git project tag 区分、`release_created` 失败分类、finalization 重试、七项 2C 决策与未解决阻塞项 | 设计修订待独立复审（2026-12-20；阶段 2C 未实施） |
 | `pending-decisions.md` | 开放决策视图（仅 `proposed` / `pending-evidence`） | 由登记册派生 |
 | `findings.md` | 统一问题台账；稳定 F-ID；保留全部来源编号 | F 状态源 |
 | `adjudication.md` | 问题裁决记录；RFC A/B/C/D/E/F 分类；被驳回的审计结论 | 裁决事实 |

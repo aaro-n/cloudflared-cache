@@ -237,6 +237,7 @@ jobs:
           set -eu
           SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
           PROJECT_SHA="$(git rev-parse HEAD)"
+          PROJECT_VERSION="$(./scripts/project-version.sh)"
           SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
           REV="${RELEASE_TAG##*-cache.}"
           VERSION="${UPSTREAM_TAG}"
@@ -245,6 +246,7 @@ jobs:
           {
             echo "UPSTREAM_SHA=$UPSTREAM_COMMIT"
             echo "PROJECT_SHA=$PROJECT_SHA"
+            echo "PROJECT_VERSION=$PROJECT_VERSION"
             echo "VERSION=$VERSION"
             echo "BUILDTIME=$BUILDTIME"
             echo "LDFLAGS=$LDFLAGS"
@@ -259,7 +261,7 @@ jobs:
         run: |
           set -eu
           rm -rf ".build/$UPSTREAM_TAG/dist"
-          go run ./scripts/buildmanifest/main.go write \
+          go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go write \
             -root "$GITHUB_WORKSPACE" \
             -build-dir ".build/$UPSTREAM_TAG" \
             -pending "$RUNNER_TEMP/build-input.pending.json" \
@@ -292,7 +294,7 @@ jobs:
           GOARCH: "amd64"
           GOAMD64: "v1"
         run: |
-          go run ./scripts/buildmanifest/main.go finalize \
+          go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize \
             -root "$GITHUB_WORKSPACE" \
             -build-dir ".build/$UPSTREAM_TAG" \
             -pending "$RUNNER_TEMP/build-input.pending.json" \
@@ -315,7 +317,7 @@ jobs:
           GOARCH: "amd64"
           GOAMD64: "v1"
         run: |
-          go run ./scripts/buildmanifest/main.go verify \
+          go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify \
             -root "$GITHUB_WORKSPACE" \
             -build-dir ".build/$UPSTREAM_TAG" \
             -pending "$RUNNER_TEMP/build-input.pending.json" \
@@ -355,6 +357,11 @@ jobs:
             echo "manifest base image does not match resolved base image" >&2
             exit 1
           fi
+          PROJECT_FROM_MANIFEST="$(sed -n 's/^PROJECT_VERSION=//p' "$ENV_FILE")"
+          if [ "$PROJECT_FROM_MANIFEST" != "$PROJECT_VERSION" ]; then
+            echo "manifest project version does not match VERSION" >&2
+            exit 1
+          fi
           ACTUAL_BINARY_SHA="$(sha256sum "$GITHUB_WORKSPACE/cloudflared-linux-amd64" | awk '{print $1}')"
           BINARY_FROM_MANIFEST="$(sed -n 's/^BINARY_SHA256=//p' "$ENV_FILE")"
           if [ "$BINARY_FROM_MANIFEST" != "$ACTUAL_BINARY_SHA" ]; then
@@ -379,8 +386,8 @@ jobs:
             --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
             --build-arg UPSTREAM_SHA="$UPSTREAM_SHA" \
             --build-arg PROJECT_SHA="$PROJECT_SHA" \
+            --build-arg PROJECT_VERSION="$PROJECT_VERSION" \
             --build-arg PROJECT_SOURCE="$PROJECT_SOURCE" \
-            --build-arg VERSION="$VERSION" \
             --build-arg BUILD_MANIFEST_SHA256="$BUILD_MANIFEST_SHA256" \
             --build-arg BINARY_SHA256="$BINARY_SHA256" \
             -t "${IMAGE_NAME}:${RELEASE_TAG}" \

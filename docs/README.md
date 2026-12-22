@@ -21,7 +21,7 @@
 | `ai-development.md` | AI 协作方法与边界：TDD、详细日志、多 agent review、风险分级、验证和 DoD | 方法基线 |
 | `cloudflared-cache-ai-agent-spec-v0.1.0.md` | 缓存功能的汇总执行草案；与 Accepted 决策冲突时不具权威性 | 补充草案，待一致性核对 |
 | `requirements.md` | 合并规范 v0.1.0、讨论增量和 GTS 实测后的需求目录 | 需求基线 |
-| `decisions.md` | 架构决策记录（D1-D57），含状态和理由 | 决策基线 |
+| `decisions.md` | 架构决策记录（D1-D59），含状态和理由 | 决策基线 |
 | `architecture.md` | 组件、数据流、状态机、接口、存储、并发、依赖白名单 | 设计基线 |
 | `static-cache.md` | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 | 产品定位基线 |
 | `rule-model.md` | Cloudflare Cache Rules、CloudFront cache policies/behaviors 的对比与规则模型 | 规则设计参考 |
@@ -42,6 +42,8 @@
 ## 完成度
 
 - 2026-12-12：D51 基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`；D52 冻结 T4 存储设计；PD-01 B 与 PD-18 已 Accepted；T4 测试矩阵冻结。
+- 2026-12-19：D59 发布系统契约冻结（0.1.0 上游基线 `2026.12.2` / commit `73fc76df...` / Go `1.27.5`，项目版本与上游版本分离，候选记录与同 digest 人工审批晋升）；详 `review/release-system-freeze.md`。
+- 2026-12-20：阶段 2C-0 发布设计修订（待独立复审）：D59 修订正式发布顺序为 `formal_tag_created → formal_tag_digest_verified → release_created → latest_updated`，新增 `publication-progress-v2` 并保留 v1 历史只读语义；采用方向 A 分离 Release 发布前快照与最终 `published`/全 completed progress，区分 GHCR OCI image tag 与 Git project tag，明确 `release_created` 失败分类与 finalization 重试；详 `review/phase-2c-design-freeze.md`。
 - v0.2.0 文档初稿已完成：需求、决策、架构、配置、GTS、安全、测试、运维、上游维护。
 - v0.3.0 增补：静态缓存模型与设计参考，明确项目是静态文件/指定目录缓存，不追求 nginx 兼容。
 - v0.4.0 增补：环境变量简单目录模式（`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`EXTENSIONS`/`TTL`），与 JSON 规则模式互斥。

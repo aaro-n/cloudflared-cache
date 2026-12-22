@@ -118,12 +118,14 @@ jobs:
         run: |
           set -eu
           PROJECT_SHA="$(git rev-parse HEAD)"
+          PROJECT_VERSION="$(./scripts/project-version.sh)"
           SHORT_UP="$(git -C ".build/$UPSTREAM_TAG" rev-parse --short=12 HEAD)"
           SHORT_PROJ="$(git rev-parse --short=12 HEAD)"
           BUILDTIME="$(date -u '+%Y-%m-%d-%H:%M UTC') cf.${SHORT_UP} cache.test.${SHORT_PROJ}"
           LDFLAGS="-s -w -X main.Version=$UPSTREAM_TAG -X \"main.BuildTime=$BUILDTIME\" -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual -X github.com/cloudflare/cloudflared/cache.buildVersion=$UPSTREAM_TAG -X github.com/cloudflare/cloudflared/cache.buildRevision=$PROJECT_SHA"
           {
             echo "PROJECT_SHA=$PROJECT_SHA"
+            echo "PROJECT_VERSION=$PROJECT_VERSION"
             echo "VERSION=$UPSTREAM_TAG"
             echo "BUILDTIME=$BUILDTIME"
             echo "LDFLAGS=$LDFLAGS"
@@ -140,7 +142,7 @@ jobs:
           # verify.sh builds dist/cloudflared; remove that output so the
           # assembled tree snapshot only permits the expected cache/ untracked tree.
           rm -rf ".build/$UPSTREAM_TAG/dist"
-          go run ./scripts/buildmanifest/main.go write \
+          go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go write \
             -root "$GITHUB_WORKSPACE" \
             -build-dir ".build/$UPSTREAM_TAG" \
             -pending "$RUNNER_TEMP/build-input.pending.json" \
@@ -173,7 +175,7 @@ jobs:
           GOARCH: "amd64"
           GOAMD64: "v1"
         run: |
-          go run ./scripts/buildmanifest/main.go finalize \
+          go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize \
             -root "$GITHUB_WORKSPACE" \
             -build-dir ".build/$UPSTREAM_TAG" \
             -pending "$RUNNER_TEMP/build-input.pending.json" \
@@ -196,7 +198,7 @@ jobs:
           GOARCH: "amd64"
           GOAMD64: "v1"
         run: |
-          go run ./scripts/buildmanifest/main.go verify \
+          go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify \
             -root "$GITHUB_WORKSPACE" \
             -build-dir ".build/$UPSTREAM_TAG" \
             -pending "$RUNNER_TEMP/build-input.pending.json" \
@@ -233,6 +235,11 @@ jobs:
           BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
           if [ "$BASE_FROM_MANIFEST" != "$CLOUDFLARED_IMAGE" ]; then
             echo "manifest base image does not match resolved base image" >&2
+            exit 1
+          fi
+          PROJECT_FROM_MANIFEST="$(sed -n 's/^PROJECT_VERSION=//p' "$ENV_FILE")"
+          if [ "$PROJECT_FROM_MANIFEST" != "$PROJECT_VERSION" ]; then
+            echo "manifest project version does not match VERSION" >&2
             exit 1
           fi
           ACTUAL_BINARY_SHA="$(sha256sum "$BINARY_PATH" | awk '{print $1}')"
@@ -336,6 +343,12 @@ jobs:
             echo "manifest base image does not match verify job output" >&2
             exit 1
           fi
+          PROJECT_VERSION="$(./scripts/project-version.sh)"
+          PROJECT_FROM_MANIFEST="$(sed -n 's/^PROJECT_VERSION=//p' "$ENV_FILE")"
+          if [ "$PROJECT_FROM_MANIFEST" != "$PROJECT_VERSION" ]; then
+            echo "manifest project version does not match VERSION" >&2
+            exit 1
+          fi
           cat "$ENV_FILE" >> "$GITHUB_ENV"
           echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
@@ -347,8 +360,8 @@ jobs:
             --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
             --build-arg UPSTREAM_SHA="$UPSTREAM_SHA" \
             --build-arg PROJECT_SHA="$PROJECT_SHA" \
+            --build-arg PROJECT_VERSION="$PROJECT_VERSION" \
             --build-arg PROJECT_SOURCE="$PROJECT_SOURCE" \
-            --build-arg VERSION="$VERSION" \
             --build-arg BUILD_MANIFEST_SHA256="$BUILD_MANIFEST_SHA256" \
             --build-arg BINARY_SHA256="$BINARY_SHA256" \
             -t "${IMAGE_NAME}:test" .

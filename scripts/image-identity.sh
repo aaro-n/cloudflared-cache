@@ -2,7 +2,7 @@
 # Shared image identity orchestration for test-image and release-image.
 # Paths: local build/load -> pre-push verify (labels + embedded binary) -> push
 # tags -> per-tag raw manifest query (digest/size/media-type from raw bytes)
-# -> pull by digest and re-verify -> image-identity-record-v1. Never treats a
+# -> pull by digest and re-verify -> image-identity-record-v2. Never treats a
 # mutable tag as identity evidence.
 set -eu
 

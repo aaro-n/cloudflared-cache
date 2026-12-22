@@ -1,4 +1,4 @@
-// Command imageidentity binds a finalized build-input-manifest-v1 to the
+// Command imageidentity binds a finalized build-input-manifest-v2 to the
 // published OCI image identity: verified labels, config digest, registry
 // manifest/index digest and media type. Stdlib-only; run without a module via:
 //
@@ -17,28 +17,32 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	manifestVersion = "build-input-manifest-v1"
-	manifestFile    = "build-manifest.json"
-	recordVersion   = "image-identity-record-v1"
-	recordFile      = "image-identity.json"
-	sumsFile        = "SHA256SUMS"
-	topSource       = "https://github.com/cloudflare/cloudflared"
-	imageTitle      = "cloudflared-cache"
+	manifestVersion         = "build-input-manifest-v2"
+	legacyManifestVersionV1 = "build-input-manifest-v1"
+	manifestFile            = "build-manifest.json"
+	recordVersion           = "image-identity-record-v2"
+	legacyRecordVersionV1   = "image-identity-record-v1"
+	recordFile              = "image-identity.json"
+	sumsFile                = "SHA256SUMS"
+	topSource               = "https://github.com/cloudflare/cloudflared"
+	imageTitle              = "cloudflared-cache"
 )
 
 var fixedExclusions = []string{".git", "dist"}
+var projectVersionRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 var allowedMediaTypes = map[string]bool{
 	"application/vnd.oci.image.manifest.v1+json":           true,
 	"application/vnd.docker.distribution.manifest.v2+json": true,
 }
 
-// Manifest mirrors build-input-manifest-v1 exactly. Field names and JSON tags
+// Manifest mirrors build-input-manifest-v2 exactly. Field names and JSON tags
 // must stay aligned with scripts/buildmanifest/main.go.
 type Manifest struct {
 	ManifestVersion string        `json:"manifest_version"`
@@ -56,6 +60,7 @@ type Manifest struct {
 	Output          *OutputInfo   `json:"output,omitempty"`
 }
 type ProjectInfo struct {
+	Version              string `json:"version"`
 	Repository           string `json:"repository"`
 	Commit               string `json:"commit"`
 	WorktreeClean        bool   `json:"worktree_clean"`
@@ -135,6 +140,7 @@ type RecordManifest struct {
 	SHA256  string `json:"sha256"`
 }
 type RecordProject struct {
+	Version    string `json:"version"`
 	Repository string `json:"repository"`
 	Commit     string `json:"commit"`
 	Source     string `json:"source"`
@@ -264,14 +270,12 @@ func readManifest(path string) (Manifest, string) {
 	return m, hex.EncodeToString(sum[:])
 }
 func validateManifest(m Manifest) {
-	require(m.ManifestVersion == manifestVersion && m.ManifestState == "final", "manifest version or state mismatch")
+	require(m.ManifestVersion != legacyManifestVersionV1 && m.ManifestVersion == manifestVersion && m.ManifestState == "final", "manifest version or state mismatch")
 	_, err := time.Parse(time.RFC3339, m.GeneratedAt)
 	require(err == nil, "generated_at is not RFC3339")
 	require(m.RunID != "" && m.BuildID != "" && printable(m.RunID) && printable(m.BuildID), "manifest run identity is invalid")
-	require(m.Project.Repository != "" && validRepo(m.Project.Repository) && isCommit(m.Project.Commit) &&
-		m.Project.WorktreeClean && isSHA(m.Project.WorktreeStatusSHA256), "manifest project identity is invalid")
-	require(validateTag(m.Upstream.Tag) && isCommit(m.Upstream.Commit) && m.Upstream.AssembledHead == m.Upstream.Commit &&
-		isSHA(m.Upstream.LockSHA256), "manifest upstream identity is invalid")
+	require(validProjectVersion(m.Project.Version) && m.Project.Repository != "" && validRepo(m.Project.Repository) && isCommit(m.Project.Commit) && m.Project.WorktreeClean && isSHA(m.Project.WorktreeStatusSHA256), "manifest project identity is invalid")
+	require(validateTag(m.Upstream.Tag) && isCommit(m.Upstream.Commit) && m.Upstream.AssembledHead == m.Upstream.Commit && isSHA(m.Upstream.LockSHA256), "manifest upstream identity is invalid")
 	require(len(m.Patches.Files) > 0 && isSHA(m.Patches.SeriesSHA256) && isSHA(m.Patches.SeriesFileSHA256), "manifest patches are incomplete")
 	seen := map[string]bool{}
 	for _, pf := range m.Patches.Files {
@@ -301,12 +305,10 @@ func validateManifest(m Manifest) {
 	require(err == nil, "final manifest built_at is not RFC3339")
 }
 func parseBaseImage(ref, platform string) BaseImageInfo {
-	require(ref != "" && printable(ref) && !strings.ContainsAny(ref, " \t") && strings.Count(ref, "@") == 1,
-		"base image reference must be <name>@sha256:<digest>")
+	require(ref != "" && printable(ref) && !strings.ContainsAny(ref, " \t") && strings.Count(ref, "@") == 1, "base image reference must be <name>@sha256:<digest>")
 	name, digest, _ := strings.Cut(ref, "@")
 	require(validRepo(name) && isDigest(digest), "base image reference must be <name>@sha256:<64 hex>")
-	require(platform != "" && printable(platform) && strings.Count(platform, "/") == 1,
-		"invalid base image platform %q", platform)
+	require(platform != "" && printable(platform) && strings.Count(platform, "/") == 1, "invalid base image platform %q", platform)
 	parts := strings.SplitN(platform, "/", 2)
 	require(parts[0] != "" && parts[1] != "", "invalid base image platform %q", platform)
 	return BaseImageInfo{Reference: ref, Digest: digest, Platform: platform}
@@ -318,9 +320,10 @@ func expectedLabels(m Manifest, source, manifestSHA string) map[string]string {
 	require(out != nil, "manifest output is required before deriving labels")
 	return map[string]string{
 		"org.opencontainers.image.title":             imageTitle,
-		"org.opencontainers.image.version":           m.Upstream.Tag,
+		"org.opencontainers.image.version":           m.Project.Version,
 		"org.opencontainers.image.revision":          m.Project.Commit,
 		"org.opencontainers.image.source":            source,
+		"io.cloudflared-cache.project.version":       m.Project.Version,
 		"io.cloudflared-cache.upstream.image":        m.BaseImage.Reference,
 		"io.cloudflared-cache.upstream.source":       topSource,
 		"io.cloudflared-cache.upstream.tag":          m.Upstream.Tag,
@@ -342,6 +345,7 @@ func cmdBuildEnv(args []string, stdout, stderr io.Writer) {
 		{"UPSTREAM_TAG", m.Upstream.Tag},
 		{"UPSTREAM_SHA", m.Upstream.Commit},
 		{"PROJECT_SHA", m.Project.Commit},
+		{"PROJECT_VERSION", m.Project.Version},
 		{"PROJECT_SOURCE", c.source},
 		{"VERSION", m.Upstream.Tag},
 		{"BINARY_NAME", m.Output.Binary},
@@ -479,19 +483,13 @@ func cmdRecord(args []string, stderr io.Writer) {
 		RunID:         m.RunID,
 		BuildID:       m.BuildID,
 		Manifest:      RecordManifest{File: manifestFile, Version: m.ManifestVersion, SHA256: sum},
-		Project:       RecordProject{Repository: m.Project.Repository, Commit: m.Project.Commit, Source: c.source},
+		Project:       RecordProject{Version: m.Project.Version, Repository: m.Project.Repository, Commit: m.Project.Commit, Source: c.source},
 		Upstream:      RecordUpstream{Tag: m.Upstream.Tag, Commit: m.Upstream.Commit},
 		BaseImage:     RecordBase{Reference: m.BaseImage.Reference, Digest: m.BaseImage.Digest, Platform: m.BaseImage.Platform},
 		Binary:        RecordBinary{File: m.Output.Binary, SHA256: m.Output.SHA256, Size: m.Output.Size},
-		Image: RecordImage{
-			Platform:     m.BaseImage.Platform,
-			Tags:         orderedTags,
-			Digest:       imgDigest,
-			Reference:    imgRef,
-			ConfigDigest: cfgDigest,
-			MediaType:    mediaType,
-			Labels:       expectedLabels(m, c.source, sum),
-		},
+		Image: RecordImage{Platform: m.BaseImage.Platform, Tags: orderedTags, Digest: imgDigest,
+			Reference: imgRef, ConfigDigest: cfgDigest, MediaType: mediaType,
+			Labels: expectedLabels(m, c.source, sum)},
 	}
 	validateRecord(rec, m, sum)
 	writeJSONAtomic(out, rec)
@@ -509,14 +507,15 @@ func loadRecord(path string) ImageIdentityRecord {
 	return rec
 }
 func validateRecord(rec ImageIdentityRecord, m Manifest, manifestSHA string) {
+	require(rec.RecordVersion != legacyRecordVersionV1, "legacy %s is not accepted for new builds", legacyRecordVersionV1)
 	require(rec.RecordVersion == recordVersion, "record version mismatch")
 	_, err := time.Parse(time.RFC3339, rec.GeneratedAt)
 	require(err == nil, "record generated_at is not RFC3339")
 	require(rec.RunID == m.RunID && rec.BuildID == m.BuildID, "record run/build identity mismatch")
 	require(rec.Manifest.File == manifestFile && rec.Manifest.Version == manifestVersion && isSHA(rec.Manifest.SHA256) &&
 		rec.Manifest.SHA256 == manifestSHA, "record manifest binding mismatch")
-	require(validSource(rec.Project.Source) && rec.Project.Repository == m.Project.Repository &&
-		rec.Project.Commit == m.Project.Commit, "record project mismatch")
+	require(validProjectVersion(rec.Project.Version) && rec.Project.Version == m.Project.Version && validSource(rec.Project.Source) &&
+		rec.Project.Repository == m.Project.Repository && rec.Project.Commit == m.Project.Commit, "record project mismatch")
 	require(rec.Upstream.Tag == m.Upstream.Tag && rec.Upstream.Commit == m.Upstream.Commit, "record upstream mismatch")
 	require(rec.BaseImage == (RecordBase{Reference: m.BaseImage.Reference, Digest: m.BaseImage.Digest, Platform: m.BaseImage.Platform}),
 		"record base_image mismatch")
@@ -699,8 +698,9 @@ func isLowerHex(s string) bool {
 	}
 	return true
 }
-func isSHA(s string) bool    { return len(s) == 64 && isLowerHex(s) }
-func isCommit(s string) bool { return (len(s) == 40 || len(s) == 64) && isLowerHex(s) }
+func isSHA(s string) bool               { return len(s) == 64 && isLowerHex(s) }
+func isCommit(s string) bool            { return (len(s) == 40 || len(s) == 64) && isLowerHex(s) }
+func validProjectVersion(s string) bool { return len(s) <= 64 && projectVersionRe.MatchString(s) }
 func isDigest(s string) bool {
 	return strings.HasPrefix(s, "sha256:") && isSHA(strings.TrimPrefix(s, "sha256:"))
 }

@@ -2,23 +2,19 @@
 # Offline tests for the CI helper scripts: detect-upstream.sh, assemble.sh and
 # check-patch-boundary.sh. Uses only temporary git repositories; no network.
 set -eu
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p "$ROOT/.build"
 TMP="$(mktemp -d "$ROOT/.build/citest.XXXXXX")"
 ASSEMBLE_TEST_TAG="1999.9.9"
 CB_TAG="cbtest-$$"
-
 cleanup() {
 	rm -rf "$ROOT/.build/$ASSEMBLE_TEST_TAG" "$ROOT/.build/$CB_TAG" "$TMP" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
-
 fail=0
 ok() { printf 'ok - %s\n' "$1"; }
 bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
-
 init_repo() {
 	git init -q "$1"
 	git -C "$1" config user.email t@example.com
@@ -27,10 +23,8 @@ init_repo() {
 	git -C "$1" add f
 	git -C "$1" commit -qm c1
 }
-
 # field <output> <key>: read a key=value line from detect-upstream output.
 field() { printf '%s\n' "$1" | awk -F= -v k="$2" '$1==k{print $2; exit}'; }
-
 # --- detect-upstream: annotated tag resolves to the peeled commit ---
 R="$TMP/annot"; init_repo "$R"
 git -C "$R" tag -a 2026.2.0 -m annotated
@@ -41,7 +35,6 @@ if [ "$(field "$out" tag)" = "2026.2.0" ] && [ "$(field "$out" commit)" = "$want
 else
 	bad "detect: annotated tag (got $(field "$out" tag)/$(field "$out" commit), want 2026.2.0/$want)"
 fi
-
 # --- detect-upstream: lightweight tag resolves to its commit ---
 R="$TMP/light"; init_repo "$R"
 git -C "$R" tag 2026.3.0
@@ -52,7 +45,6 @@ if [ "$(field "$out" tag)" = "2026.3.0" ] && [ "$(field "$out" commit)" = "$want
 else
 	bad "detect: lightweight tag (got $(field "$out" tag)/$(field "$out" commit), want 2026.3.0/$want)"
 fi
-
 # --- detect-upstream: highest stable by version sort (2026.2.0 < 2026.12.0) ---
 R="$TMP/latest"; init_repo "$R"
 git -C "$R" tag -a 2026.2.0 -m a
@@ -65,7 +57,6 @@ if [ "$(field "$out" tag)" = "2026.12.0" ] && [ "$(field "$out" commit)" = "$wan
 else
 	bad "detect: latest stable (got $(field "$out" tag)/$(field "$out" commit), want 2026.12.0/$want)"
 fi
-
 # --- detect-upstream: prerelease ignored ---
 R="$TMP/pre"; init_repo "$R"
 git -C "$R" tag 2026.3.0
@@ -77,7 +68,6 @@ if [ "$(field "$out" tag)" = "2026.3.0" ]; then
 else
 	bad "detect: prerelease ignored (got $(field "$out" tag), want 2026.3.0)"
 fi
-
 # --- detect-upstream: no stable tags -> failure ---
 R="$TMP/empty"; init_repo "$R"
 if UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh" >/dev/null 2>&1; then
@@ -85,7 +75,19 @@ if UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh" >/dev/null 2>&1; then
 else
 	ok "detect: no tags fails"
 fi
-
+# --- detect-upstream: explicit stable version input ---
+R="$TMP/explicit"; init_repo "$R"
+git -C "$R" tag 2026.2.0; git -C "$R" commit --allow-empty -qm c2; git -C "$R" tag 2026.12.0
+want="$(git -C "$R" rev-parse 2026.2.0)"; out="$(UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh" 2026.2.0)"
+[ "$(field "$out" tag)" = "2026.2.0" ] && [ "$(field "$out" commit)" = "$want" ] && ok "detect: explicit stable selects requested tag" || bad "detect: explicit stable selection failed"
+git -C "$R" commit --allow-empty -qm c3; git -C "$R" tag -a 2026.5.0 -m annotated
+want="$(git -C "$R" rev-parse '2026.5.0^{}')"; out="$(UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh" 2026.5.0)"
+[ "$(field "$out" tag)" = "2026.5.0" ] && [ "$(field "$out" commit)" = "$want" ] && ok "detect: explicit annotated tag -> peeled commit" || bad "detect: explicit annotated tag resolution failed"
+git -C "$R" commit --allow-empty -qm c4; git -C "$R" tag 2026.6.0
+want="$(git -C "$R" rev-parse 2026.6.0)"; out="$(UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh" 2026.6.0)"
+[ "$(field "$out" tag)" = "2026.6.0" ] && [ "$(field "$out" commit)" = "$want" ] && ok "detect: explicit lightweight tag -> its commit" || bad "detect: explicit lightweight tag resolution failed"
+bad_explicit_ok=1; for badver in 2026.99.0 2026.2 v2026.2.0 2026.2.0-rc1 2026.2.0-preview1 2026.2.0-dev 02.2.0; do if UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh" "$badver" >/dev/null 2>&1; then bad "detect: invalid or missing explicit version accepted: $badver"; bad_explicit_ok=0; break; fi; done
+[ "$bad_explicit_ok" = 1 ] && ok "detect: missing and non-stable explicit versions rejected"
 # --- assemble: REQUIRE=1 with empty expected -> failure (before any FS work) ---
 if EXPECTED_UPSTREAM_COMMIT= REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 \
 	"$ROOT/scripts/assemble.sh" 2026.12.0 >/dev/null 2>&1; then
@@ -93,7 +95,6 @@ if EXPECTED_UPSTREAM_COMMIT= REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 \
 else
 	ok "assemble: REQUIRE with empty expected fails"
 fi
-
 # --- assemble: expected commit mismatch -> failure ---
 R="$TMP/assemble"; init_repo "$R"
 git -C "$R" tag "$ASSEMBLE_TEST_TAG"
@@ -105,7 +106,6 @@ if EXPECTED_UPSTREAM_COMMIT=0000000000000000000000000000000000000000 \
 else
 	ok "assemble: commit mismatch fails"
 fi
-
 # --- check-patch-boundary: HEAD base, tracked whitelist + untracked handling ---
 CB="$ROOT/.build/$CB_TAG"
 mkdir -p "$CB/proxy"
@@ -129,7 +129,6 @@ if "$ROOT/scripts/check-patch-boundary.sh" "$CB_TAG" >/dev/null 2>&1; then
 else
 	ok "patch-boundary: untracked violation rejected"
 fi
-
 # --- imageidentity tool and image-identity.sh orchestration (fake docker/gh) ---
 II_TMP="$TMP/imageidentity"
 mkdir -p "$II_TMP"
@@ -288,12 +287,13 @@ H64_4="$(printf '%064s' '' | tr ' ' 4)"
 H64_5="$(printf '%064s' '' | tr ' ' 5)"
 cat > "$FIX/build-manifest.json" <<EOF
 {
-  "manifest_version": "build-input-manifest-v1",
+  "manifest_version": "build-input-manifest-v2",
   "manifest_state": "final",
   "generated_at": "2026-12-17T00:00:00Z",
   "run_id": "run-1",
   "build_id": "run-1-1",
   "project": {
+    "version": "0.1.0",
     "repository": "example/repo",
     "commit": "$H40A",
     "worktree_clean": true,

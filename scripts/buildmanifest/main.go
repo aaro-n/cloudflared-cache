@@ -1,7 +1,7 @@
 // Command buildmanifest manages the ACC-2B-2 build input manifest lifecycle.
 // Stdlib-only; run without a module via:
 //
-//	go run ./scripts/buildmanifest/main.go <write|finalize|verify> [flags]
+//	go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go <write|finalize|verify> [flags]
 package main
 
 import (
@@ -18,19 +18,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	manifestVersion = "build-input-manifest-v1"
-	statePending    = "pending"
-	stateFinal      = "final"
-	targetPackage   = "./cmd/cloudflared"
+	manifestVersion         = "build-input-manifest-v2"
+	legacyManifestVersionV1 = "build-input-manifest-v1"
+	statePending            = "pending"
+	stateFinal              = "final"
+	targetPackage           = "./cmd/cloudflared"
 )
 
 var fixedExclusions = []string{".git", "dist"}
+var projectVersionRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 type Manifest struct {
 	ManifestVersion string        `json:"manifest_version"`
@@ -48,6 +51,7 @@ type Manifest struct {
 	Output          *OutputInfo   `json:"output,omitempty"`
 }
 type ProjectInfo struct {
+	Version              string `json:"version"`
 	Repository           string `json:"repository"`
 	Commit               string `json:"commit"`
 	WorktreeClean        bool   `json:"worktree_clean"`
@@ -260,10 +264,8 @@ func resolveOptions(o *options) resolved {
 	require(o.buildDir != "", "-build-dir is required")
 	bd := filepath.ToSlash(filepath.Clean(o.buildDir))
 	require(!filepath.IsAbs(o.buildDir) && isCleanRel(bd), "invalid -build-dir %q", o.buildDir)
-	return resolved{
-		root: root, out: absJoin(root, o.out), pending: absJoin(root, o.pending),
-		binary: absJoin(root, o.binary), buildDir: filepath.Join(root, filepath.FromSlash(bd)), buildDirRel: bd,
-	}
+	return resolved{root: root, out: absJoin(root, o.out), pending: absJoin(root, o.pending),
+		binary: absJoin(root, o.binary), buildDir: filepath.Join(root, filepath.FromSlash(bd)), buildDirRel: bd}
 }
 func absJoin(root, p string) string {
 	if filepath.IsAbs(p) {
@@ -309,8 +311,7 @@ func computeManifest(o *options, r resolved) Manifest {
 	goEnv := runGoEnv(r.buildDir)
 	require(goEnv["GOVERSION"] == expectGo, "toolchain GOVERSION %q does not match expected %q", goEnv["GOVERSION"], expectGo)
 	for _, c := range []struct{ key, want string }{
-		{"GOOS", "linux"}, {"GOARCH", "amd64"}, {"CGO_ENABLED", "0"},
-		{"GOTOOLCHAIN", "local"}, {"GOWORK", "off"}, {"GOFLAGS", ""},
+		{"GOOS", "linux"}, {"GOARCH", "amd64"}, {"CGO_ENABLED", "0"}, {"GOTOOLCHAIN", "local"}, {"GOWORK", "off"}, {"GOFLAGS", ""},
 	} {
 		require(goEnv[c.key] == c.want, "toolchain/env %s=%q, want %q", c.key, goEnv[c.key], c.want)
 	}
@@ -320,26 +321,18 @@ func computeManifest(o *options, r resolved) Manifest {
 	require(goamd64 != "", "go env GOAMD64 is empty")
 	return Manifest{
 		ManifestVersion: manifestVersion, RunID: o.runID, BuildID: o.buildID,
-		Project: ProjectInfo{
-			Repository: o.repository, Commit: projCommit,
-			WorktreeClean: clean, WorktreeStatusSHA256: statusHash,
-		},
+		Project: ProjectInfo{Version: readProjectVersion(r.root), Repository: o.repository, Commit: projCommit,
+			WorktreeClean: clean, WorktreeStatusSHA256: statusHash},
 		Upstream: UpstreamInfo{Tag: tag, Commit: commit, LockSHA256: sha256Hex(lockRaw), AssembledHead: head},
 		Patches:  patches,
-		Inputs: InputsInfo{
-			BuildDir: r.buildDirRel, AssembledDiffSHA256: sha256Hex(diffOut),
-			CacheTreeSHA256: cacheHash, CacheFileCount: cacheCount,
-			BuildTreeSHA256: buildHash, BuildTreeExclusions: append([]string(nil), fixedExclusions...),
-		},
-		Toolchain: ToolchainInfo{
-			GoVersionOutput: goVersionOut, GOVERSION: goEnv["GOVERSION"], GOOS: goEnv["GOOS"],
-			GOARCH: goEnv["GOARCH"], CGOEnabled: goEnv["CGO_ENABLED"], GOTOOLCHAIN: goEnv["GOTOOLCHAIN"],
-		},
-		Build: BuildInfo{
-			Target: o.target, GOOS: goEnv["GOOS"], GOARCH: goEnv["GOARCH"], CGOEnabled: goEnv["CGO_ENABLED"],
-			GOAMD64: goamd64, GoVersion: goEnv["GOVERSION"], GOFLAGS: goEnv["GOFLAGS"],
-			GOWORK: goEnv["GOWORK"], Trimpath: o.trimpath, Buildvcs: o.buildvcs, LDFlags: ldflags,
-		},
+		Inputs: InputsInfo{BuildDir: r.buildDirRel, AssembledDiffSHA256: sha256Hex(diffOut),
+			CacheTreeSHA256: cacheHash, CacheFileCount: cacheCount, BuildTreeSHA256: buildHash,
+			BuildTreeExclusions: append([]string(nil), fixedExclusions...)},
+		Toolchain: ToolchainInfo{GoVersionOutput: goVersionOut, GOVERSION: goEnv["GOVERSION"], GOOS: goEnv["GOOS"],
+			GOARCH: goEnv["GOARCH"], CGOEnabled: goEnv["CGO_ENABLED"], GOTOOLCHAIN: goEnv["GOTOOLCHAIN"]},
+		Build: BuildInfo{Target: o.target, GOOS: goEnv["GOOS"], GOARCH: goEnv["GOARCH"], CGOEnabled: goEnv["CGO_ENABLED"],
+			GOAMD64: goamd64, GoVersion: goEnv["GOVERSION"], GOFLAGS: goEnv["GOFLAGS"], GOWORK: goEnv["GOWORK"],
+			Trimpath: o.trimpath, Buildvcs: o.buildvcs, LDFlags: ldflags},
 		BaseImage: base,
 	}
 }
@@ -401,10 +394,8 @@ func collectPatches(root string) (PatchesInfo, map[string]bool) {
 		}
 		return nil
 	}))
-	return PatchesInfo{
-		Files: files, SeriesSHA256: sha256Hex([]byte(seriesInput.String())),
-		SeriesFileSHA256: sha256Hex(rawSeries),
-	}, allowed
+	return PatchesInfo{Files: files, SeriesSHA256: sha256Hex([]byte(seriesInput.String())),
+		SeriesFileSHA256: sha256Hex(rawSeries)}, allowed
 }
 func patchPaths(data []byte) []string {
 	var out []string
@@ -616,8 +607,7 @@ func splitFields(s string) []string {
 }
 func parseBaseImage(ref, platform string) BaseImageInfo {
 	ref = strings.TrimSpace(ref)
-	require(ref != "" && !strings.ContainsAny(ref, " \t\r\n") && strings.Count(ref, "@") == 1,
-		"base image reference must be <name>@sha256:<digest>")
+	require(ref != "" && !strings.ContainsAny(ref, " \t\r\n") && strings.Count(ref, "@") == 1, "base image reference must be <name>@sha256:<digest>")
 	name, digest, _ := strings.Cut(ref, "@")
 	hexPart := strings.TrimPrefix(digest, "sha256:")
 	require(isCleanRel(name) && !strings.Contains(name, "..") && strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" && strings.HasPrefix(digest, "sha256:") && len(hexPart) == 64 && isLowerHex(hexPart),
@@ -628,10 +618,11 @@ func parseBaseImage(ref, platform string) BaseImageInfo {
 	return BaseImageInfo{Reference: ref, Digest: digest, Platform: platform}
 }
 func validateManifestShape(m Manifest, wantState string) {
-	require(m.ManifestVersion == manifestVersion && m.ManifestState == wantState,
-		"manifest version or state mismatch")
+	require(m.ManifestVersion != legacyManifestVersionV1, "legacy %s is not accepted for new builds", legacyManifestVersionV1)
+	require(m.ManifestVersion == manifestVersion && m.ManifestState == wantState, "manifest version or state mismatch")
 	_, err := time.Parse(time.RFC3339, m.GeneratedAt)
 	require(err == nil, "generated_at is not RFC3339")
+	require(validProjectVersion(m.Project.Version), "manifest project version is invalid")
 	require(m.RunID != "" && m.BuildID != "" && m.Project.Repository != "" && isCommit(m.Project.Commit) &&
 		m.Project.WorktreeClean && isSHA(m.Project.WorktreeStatusSHA256),
 		"manifest run/project identity is invalid")
@@ -678,6 +669,7 @@ func sameInputs(a, b Manifest) bool {
 func readManifest(path string) Manifest {
 	data, err := os.ReadFile(path)
 	require(err == nil, "read manifest %s: %v", path, err)
+	checkManifestJSON(data)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var m Manifest
@@ -774,8 +766,16 @@ func isLowerHex(s string) bool {
 	}
 	return true
 }
-func isSHA(s string) bool    { return len(s) == 64 && isLowerHex(s) }
-func isCommit(s string) bool { return (len(s) == 40 || len(s) == 64) && isLowerHex(s) }
+func isSHA(s string) bool               { return len(s) == 64 && isLowerHex(s) }
+func isCommit(s string) bool            { return (len(s) == 40 || len(s) == 64) && isLowerHex(s) }
+func validProjectVersion(s string) bool { return len(s) <= 64 && projectVersionRe.MatchString(s) }
+func readProjectVersion(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "VERSION"))
+	require(err == nil, "read VERSION: %v", err)
+	v := trimASCII(string(data))
+	require(validProjectVersion(v), "invalid project version in VERSION: %q (want MAJOR.MINOR.PATCH)", v)
+	return v
+}
 func isCleanRel(p string) bool {
 	if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
 		return false

@@ -143,7 +143,7 @@ func baseManifest() Manifest {
 		RunID:           "run-1",
 		BuildID:         "run-1-1",
 		Project: ProjectInfo{
-			Repository: "example/repo", Commit: commit,
+			Version: "0.1.0", Repository: "example/repo", Commit: commit,
 			WorktreeClean: true, WorktreeStatusSHA256: h64("d"),
 		},
 		Upstream: UpstreamInfo{Tag: "2026.12.0", Commit: up, LockSHA256: h64("e"), AssembledHead: up},
@@ -250,9 +250,10 @@ func TestExpectedLabelsExactMapping(t *testing.T) {
 	got := expectedLabels(f.m, f.source, f.manifestSHA)
 	want := map[string]string{
 		"org.opencontainers.image.title":             "cloudflared-cache",
-		"org.opencontainers.image.version":           f.m.Upstream.Tag,
+		"org.opencontainers.image.version":           f.m.Project.Version,
 		"org.opencontainers.image.revision":          f.m.Project.Commit,
 		"org.opencontainers.image.source":            f.source,
+		"io.cloudflared-cache.project.version":       f.m.Project.Version,
 		"io.cloudflared-cache.upstream.image":        f.m.BaseImage.Reference,
 		"io.cloudflared-cache.upstream.source":       "https://github.com/cloudflare/cloudflared",
 		"io.cloudflared-cache.upstream.tag":          f.m.Upstream.Tag,
@@ -288,8 +289,10 @@ func TestManifestStrictSchemaAndFieldMapping(t *testing.T) {
 		name   string
 		mutate func(*Manifest)
 	}{
-		{"unsupported-version", func(m *Manifest) { m.ManifestVersion = "build-input-manifest-v2" }},
+		{"unsupported-version", func(m *Manifest) { m.ManifestVersion = "build-input-manifest-v3" }},
+		{"legacy-v1", func(m *Manifest) { m.ManifestVersion = legacyManifestVersionV1 }},
 		{"pending-state", func(m *Manifest) { m.ManifestState = "pending" }},
+		{"bad-project-version", func(m *Manifest) { m.Project.Version = "0.1" }},
 		{"bad-generated-at", func(m *Manifest) { m.GeneratedAt = "not-time" }},
 		{"bad-project-commit", func(m *Manifest) { m.Project.Commit = "abc" }},
 		{"dirty-worktree", func(m *Manifest) { m.Project.WorktreeClean = false }},
@@ -397,13 +400,13 @@ func TestStrictJSONDuplicateKeysAndCaseAliases(t *testing.T) {
 	recData, _ := os.ReadFile(recPath)
 	recCases := map[string]string{
 		"record-top-duplicate": strings.Replace(string(recData),
-			`"record_version": "image-identity-record-v1",`, `"record_version": "image-identity-record-v1",
-  "record_version": "image-identity-record-v1",`, 1),
+			`"record_version": "image-identity-record-v2",`, `"record_version": "image-identity-record-v2",
+  "record_version": "image-identity-record-v2",`, 1),
 		"record-nested-duplicate": strings.Replace(string(recData),
 			`"commit": "`+f.m.Project.Commit+`",`, `"commit": "`+f.m.Project.Commit+`",
     "commit": "`+strings.Repeat("f", 40)+`",`, 1),
 		"record-case-alias": strings.Replace(string(recData),
-			`"record_version": "image-identity-record-v1"`, `"Record_Version": "image-identity-record-v1"`, 1),
+			`"record_version": "image-identity-record-v2"`, `"Record_Version": "image-identity-record-v2"`, 1),
 	}
 	for name, content := range recCases {
 		t.Run(name, func(t *testing.T) {
@@ -607,20 +610,22 @@ func TestRecordAndVerifyRecord(t *testing.T) {
 
 	validRec := loadRecord(f.record)
 	mutations := map[string]func(*ImageIdentityRecord){
-		"version":        func(r *ImageIdentityRecord) { r.RecordVersion = "image-identity-record-v2" },
-		"generated-at":   func(r *ImageIdentityRecord) { r.GeneratedAt = "bad" },
-		"run-id":         func(r *ImageIdentityRecord) { r.RunID = "other" },
-		"manifest-sha":   func(r *ImageIdentityRecord) { r.Manifest.SHA256 = strings.Repeat("0", 64) },
-		"project-commit": func(r *ImageIdentityRecord) { r.Project.Commit = strings.Repeat("f", 40) },
-		"source":         func(r *ImageIdentityRecord) { r.Project.Source = "ftp://example/repo" },
-		"upstream-tag":   func(r *ImageIdentityRecord) { r.Upstream.Tag = "2026.13.0" },
-		"base-image":     func(r *ImageIdentityRecord) { r.BaseImage.Digest = "sha256:" + strings.Repeat("1", 64) },
-		"binary-sha":     func(r *ImageIdentityRecord) { r.Binary.SHA256 = strings.Repeat("2", 64) },
-		"image-digest":   func(r *ImageIdentityRecord) { r.Image.Digest = "sha256:" + strings.Repeat("3", 64) },
-		"config-digest":  func(r *ImageIdentityRecord) { r.Image.ConfigDigest = "sha256:bad" },
-		"media-type":     func(r *ImageIdentityRecord) { r.Image.MediaType = "application/vnd.oci.image.index.v1+json" },
-		"tag-repo":       func(r *ImageIdentityRecord) { r.Image.Tags = []string{"ghcr.io/other/repo:test"} },
-		"duplicate-tag":  func(r *ImageIdentityRecord) { r.Image.Tags = append(r.Image.Tags, r.Image.Tags[0]) },
+		"version":                 func(r *ImageIdentityRecord) { r.RecordVersion = "image-identity-record-v3" },
+		"generated-at":            func(r *ImageIdentityRecord) { r.GeneratedAt = "bad" },
+		"project-version":         func(r *ImageIdentityRecord) { r.Project.Version = "0.2.0" },
+		"project-version-invalid": func(r *ImageIdentityRecord) { r.Project.Version = "0.1" },
+		"run-id":                  func(r *ImageIdentityRecord) { r.RunID = "other" },
+		"manifest-sha":            func(r *ImageIdentityRecord) { r.Manifest.SHA256 = strings.Repeat("0", 64) },
+		"project-commit":          func(r *ImageIdentityRecord) { r.Project.Commit = strings.Repeat("f", 40) },
+		"source":                  func(r *ImageIdentityRecord) { r.Project.Source = "ftp://example/repo" },
+		"upstream-tag":            func(r *ImageIdentityRecord) { r.Upstream.Tag = "2026.13.0" },
+		"base-image":              func(r *ImageIdentityRecord) { r.BaseImage.Digest = "sha256:" + strings.Repeat("1", 64) },
+		"binary-sha":              func(r *ImageIdentityRecord) { r.Binary.SHA256 = strings.Repeat("2", 64) },
+		"image-digest":            func(r *ImageIdentityRecord) { r.Image.Digest = "sha256:" + strings.Repeat("3", 64) },
+		"config-digest":           func(r *ImageIdentityRecord) { r.Image.ConfigDigest = "sha256:bad" },
+		"media-type":              func(r *ImageIdentityRecord) { r.Image.MediaType = "application/vnd.oci.image.index.v1+json" },
+		"tag-repo":                func(r *ImageIdentityRecord) { r.Image.Tags = []string{"ghcr.io/other/repo:test"} },
+		"duplicate-tag":           func(r *ImageIdentityRecord) { r.Image.Tags = append(r.Image.Tags, r.Image.Tags[0]) },
 		"unsorted-tags": func(r *ImageIdentityRecord) {
 			r.Image.Tags[0], r.Image.Tags[len(r.Image.Tags)-1] = r.Image.Tags[len(r.Image.Tags)-1], r.Image.Tags[0]
 		},
@@ -639,6 +644,16 @@ func TestRecordAndVerifyRecord(t *testing.T) {
 				"-record", p, "-binary", f.binary)
 		})
 	}
+	t.Run("legacy-record-v1", func(t *testing.T) {
+		rec := validRec
+		rec.RecordVersion = legacyRecordVersionV1
+		p := filepath.Join(t.TempDir(), recordFile)
+		writeJSONFile(t, p, rec)
+		if _, _, err := invoke(t, "verify-record", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
+			"-record", p, "-binary", f.binary); err == nil || !strings.Contains(err.Error(), "legacy image-identity-record-v1 is not accepted") {
+			t.Fatalf("legacy record error = %v", err)
+		}
+	})
 	// Unknown field and missing field must fail.
 	var raw map[string]any
 	data, _ := os.ReadFile(f.record)
@@ -651,6 +666,13 @@ func TestRecordAndVerifyRecord(t *testing.T) {
 	p2 := filepath.Join(t.TempDir(), recordFile)
 	writeJSONFile(t, p2, raw)
 	mustFail(t, "verify-record", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA, "-record", p2, "-binary", f.binary)
+	data, _ = os.ReadFile(f.record)
+	raw = map[string]any{}
+	json.Unmarshal(data, &raw)
+	delete(raw["project"].(map[string]any), "version")
+	p3 := filepath.Join(t.TempDir(), recordFile)
+	writeJSONFile(t, p3, raw)
+	mustFail(t, "verify-record", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA, "-record", p3, "-binary", f.binary)
 
 	// Recorded binary must match the collected file.
 	badBin := filepath.Join(f.dir, "cloudflared-linux-amd64")
@@ -795,6 +817,7 @@ func TestBuildEnvAndReproducibilityBoundary(t *testing.T) {
 		"UPSTREAM_TAG=2026.12.0",
 		"UPSTREAM_SHA=" + f.m.Upstream.Commit,
 		"PROJECT_SHA=" + f.m.Project.Commit,
+		"PROJECT_VERSION=0.1.0",
 		"PROJECT_SOURCE=" + f.source,
 		"VERSION=2026.12.0",
 		"BINARY_NAME=cloudflared-linux-amd64",
