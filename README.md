@@ -10,6 +10,10 @@
 - 自动化状态：test-image/release-image 工作流与本地身份工具已实现并随 ACC-2B-1/2/3 接受；每日自动上游同步 PR 已 `Abandoned`；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行）。
 - 0.1.0 准入：`Blocked`（功能验收已完成；待完成发布交付验证（真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Release 流程）与 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件）；完整范围、状态定义与证据见 [`docs/feature-status.md`](docs/feature-status.md)。
 - 上游基线（D51）：`cloudflared 2026.12.0`（commit `735442ba3f83806cb7e9c350d94b1b3904de1638`，Go `1.27.4`）
+- 容器镜像地址（GHCR）：`ghcr.io/aaro-n/cloudflared-cache`
+  - 测试镜像（已发布）：`ghcr.io/aaro-n/cloudflared-cache:test`
+  - 新发布流程的正式镜像命名：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（例如 `v0.1.0`）与 `ghcr.io/aaro-n/cloudflared-cache:latest`；正式 tag 由 Candidate → Promote 流程创建，当前尚未发布
+  - GHCR 包页面：`https://github.com/users/aaro-n/packages/container/package/cloudflared-cache`
 
 ## 文档导航
 

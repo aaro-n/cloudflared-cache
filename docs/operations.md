@@ -32,6 +32,13 @@ sha256sum -c SHA256SUMS
 
 ### 1.2 容器镜像
 
+镜像托管在 GHCR：
+
+- 镜像仓库：`ghcr.io/aaro-n/cloudflared-cache`
+- 测试镜像（已发布）：`ghcr.io/aaro-n/cloudflared-cache:test`
+- 新发布流程的正式镜像命名：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（例如 `v0.1.0`）与 `ghcr.io/aaro-n/cloudflared-cache:latest`；正式 tag 由 Candidate → Promote 流程在验证与审批后创建（当前尚未发布，`:latest` 仍指向历史发布产物）
+- GHCR 包页面：`https://github.com/users/aaro-n/packages/container/package/cloudflared-cache`
+
 镜像基于官方镜像固定 digest，只替换二进制：
 
 ```dockerfile
@@ -51,7 +58,7 @@ COPY cloudflared-linux-amd64 /usr/local/bin/cloudflared
 ```yaml
 services:
   cloudflared:
-    image: your-registry/cloudflared-cache:2026.12.0-cache.1
+    image: ghcr.io/aaro-n/cloudflared-cache:v0.1.0
     container_name: cloudflared-cache
     restart: unless-stopped
     command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
@@ -84,6 +91,7 @@ volumes:
 
 说明：
 
+- 示例中的 `v0.1.0` 为新发布流程的正式镜像命名示例；正式 tag 尚未创建前，请使用已发布的 `ghcr.io/aaro-n/cloudflared-cache:test` 或等待 Promote 流程完成。
 - 常用静态目录用上面的独立环境变量；需要多规则、`/fileserver` 单独策略或复杂条件时，改用 `TUNNEL_CACHE_RULES` JSON，两者不能同时定义规则。
 - `128m` 是初始测试预算，不是性能保证；32 MB 不作为稳定目标（D26）。
 - `pids_limit` 防止后台任务无界派生。
@@ -98,7 +106,7 @@ volumes:
 ```yaml
 services:
   cloudflared:
-    image: your-registry/cloudflared-cache:2026.12.0-cache.1
+    image: ghcr.io/aaro-n/cloudflared-cache:v0.1.0
     command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
     environment:
       TUNNEL_CACHE_ENABLED: "true"
