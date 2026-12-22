@@ -45,6 +45,16 @@ fi
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 export GOSUMDB="${GOSUMDB:-off}"
 
+# Offline helper tests must not inherit build identity exported by CI
+# (GITHUB_ENV). They also sanitize this internally; pass a clean env here so
+# standalone runs and verify.sh behave identically.
+run_isolated() {
+	env -u UPSTREAM_TAG -u UPSTREAM_COMMIT -u EXPECTED_UPSTREAM_COMMIT \
+		-u REQUIRE_EXPECTED_UPSTREAM_COMMIT -u EXPECTED_GO_VERSION \
+		-u UPSTREAM_LOCAL -u UPSTREAM_REPO -u VERIFY_SKIP_ASSEMBLE \
+		"$@"
+}
+
 echo "== file size =="
 go run ./scripts/filesize/main.go
 
@@ -52,10 +62,10 @@ echo "== decision register =="
 ./scripts/check-decisions.sh
 
 echo "== CI helper tests =="
-sh ./scripts/test-ci-scripts.sh
-sh ./scripts/test-ci-upstream-selection.sh
-sh ./scripts/test-ci-build-flow.sh
-sh ./scripts/test-ci-release-workflow.sh
+run_isolated sh ./scripts/test-ci-scripts.sh
+run_isolated sh ./scripts/test-ci-upstream-selection.sh
+run_isolated sh ./scripts/test-ci-build-flow.sh
+run_isolated sh ./scripts/test-ci-release-workflow.sh
 
 echo "== helper Go tests =="
 go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/strictjson.go scripts/buildmanifest/main_test.go
@@ -86,6 +96,9 @@ else
 	echo "== assemble $TAG =="
 	./scripts/assemble.sh "$TAG"
 fi
+
+echo "== assembled snapshot =="
+./scripts/check-assembled-snapshot.sh "$TAG"
 
 echo "== required Go version =="
 RESOLVER_OUT="$(GITHUB_OUTPUT= GITHUB_ENV= ./scripts/resolve-go-version.sh "$TAG")"

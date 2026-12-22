@@ -104,6 +104,12 @@ if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/v
 else
 	bad "verify.sh: unified gate coverage incomplete"
 fi
+if grep -Fq 'env -u UPSTREAM_TAG' "$VERIFY" && grep -Fq 'run_isolated sh ./scripts/test-ci-upstream-selection.sh' "$VERIFY" && grep -Fq 'check-assembled-snapshot.sh "$TAG"' "$VERIFY"; then
+	ok "verify.sh: helper tests run with isolated env and assembled snapshot completeness is checked"
+else
+	bad "verify.sh: helper env isolation or assembled snapshot completeness check missing"
+fi
+awk '/== assembled snapshot ==/{s=NR} /^cd "\.build\/\$TAG"/{c=NR} /== build ==/{b=NR} END{exit !(s&&c&&b&&s<c&&c<b)}' "$VERIFY" || bad "verify.sh: assembled snapshot check must run before build/tests"
 if grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$TW" && grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$RW" && grep -Fq 'Resolve required Go version' "$RW" && grep -Fq './scripts/resolve-go-version.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$RW" && ! has_literal_go_version "$RW" && [ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$RW")" = 3 ] && grep -Fq 'net.ipv4.ping_group_range' "$TW" && grep -Fq 'net.ipv4.ping_group_range' "$RW"; then
 	ok "release workflow: uses same verify gate and dynamic Go version from assembled go.mod"
 else
@@ -404,6 +410,275 @@ changed=false" && grep -q '^should_push=true$' "$TW_DRIFT/out"; then
 	ok "test workflow: pre-push drift check allows matching upstream"
 else
 	bad "test workflow: pre-push drift check failed for matching upstream: $(cat "$TW_DRIFT/err")"
+fi
+
+# --- check-assembled-snapshot.sh: completeness beyond HEAD (cache + applied patches) ---
+SNAP="$TMP/snapshot"
+mkdir -p "$SNAP/scripts" "$SNAP/patches" "$SNAP/cache" "$SNAP/.build/2026.12.0/proxy"
+cp "$ROOT/scripts/check-assembled-snapshot.sh" "$SNAP/scripts/"
+printf 'package cache\n' > "$SNAP/cache/engine.go"
+printf 'a\n' > "$SNAP/.build/2026.12.0/proxy/proxy.go"
+git init -q "$SNAP/.build/2026.12.0"
+git -C "$SNAP/.build/2026.12.0" config user.email t@example.com
+git -C "$SNAP/.build/2026.12.0" config user.name t
+git -C "$SNAP/.build/2026.12.0" add proxy/proxy.go
+git -C "$SNAP/.build/2026.12.0" commit -qm upstream
+SNAP_SHA="$(git -C "$SNAP/.build/2026.12.0" rev-parse HEAD)"
+cat > "$SNAP/patches/0001-proxy.patch" <<'SNAP_PATCH'
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -1 +1 @@
+-a
++b
+SNAP_PATCH
+printf '0001-proxy.patch\n' > "$SNAP/patches/series"
+git -C "$SNAP/.build/2026.12.0" apply --index "$SNAP/patches/0001-proxy.patch"
+cp -a "$SNAP/cache" "$SNAP/.build/2026.12.0/cache"
+snapshot_run() {
+	EXPECTED_UPSTREAM_COMMIT="$1" sh "$SNAP/scripts/check-assembled-snapshot.sh" 2026.12.0 >"$TMP/snapshot.out" 2>"$TMP/snapshot.err"
+}
+if snapshot_run "$SNAP_SHA" && grep -q 'assembled snapshot OK' "$TMP/snapshot.out"; then
+	ok "snapshot: complete patched assembly with cache passes"
+else
+	bad "snapshot: complete assembly rejected: $(cat "$TMP/snapshot.out" "$TMP/snapshot.err")"
+fi
+if snapshot_run 0000000000000000000000000000000000000000; then
+	bad "snapshot: wrong expected commit accepted"
+else
+	ok "snapshot: wrong expected commit rejected"
+fi
+rm -rf "$SNAP/.build/2026.12.0/cache"
+if snapshot_run "$SNAP_SHA"; then
+	bad "snapshot: missing assembled cache/ accepted"
+elif ! grep -q 'cache' "$TMP/snapshot.out" "$TMP/snapshot.err"; then
+	bad "snapshot: missing cache rejection reason wrong"
+else
+	ok "snapshot: missing assembled cache/ rejected"
+fi
+cp -a "$SNAP/cache" "$SNAP/.build/2026.12.0/cache"
+printf 'tampered\n' >> "$SNAP/.build/2026.12.0/cache/engine.go"
+if snapshot_run "$SNAP_SHA"; then
+	bad "snapshot: modified assembled cache/ accepted"
+else
+	ok "snapshot: modified assembled cache/ rejected"
+fi
+rm -rf "$SNAP/.build/2026.12.0/cache"
+cp -a "$SNAP/cache" "$SNAP/.build/2026.12.0/cache"
+git -C "$SNAP/.build/2026.12.0" reset -q --hard HEAD
+if snapshot_run "$SNAP_SHA"; then
+	bad "snapshot: unapplied patch accepted"
+elif ! grep -q 'patch not applied' "$TMP/snapshot.out" "$TMP/snapshot.err"; then
+	bad "snapshot: unapplied patch rejection reason wrong"
+else
+	ok "snapshot: unapplied patch rejected"
+fi
+rm -rf "$SNAP/.build/2026.12.0/cache"
+if snapshot_run "$SNAP_SHA"; then
+	bad "snapshot: bare upstream clone accepted"
+else
+	ok "snapshot: bare upstream clone rejected"
+fi
+
+# --- check-assembled-snapshot.sh: dependent multi-patch chain in temp copy ---
+MULTI="$TMP/snapshot-multi"
+mkdir -p "$MULTI/scripts" "$MULTI/patches" "$MULTI/cache" "$MULTI/.build/2026.12.0/proxy"
+cp "$ROOT/scripts/check-assembled-snapshot.sh" "$MULTI/scripts/"
+printf 'package cache\n' > "$MULTI/cache/engine.go"
+printf 'a\n' > "$MULTI/.build/2026.12.0/proxy/proxy.go"
+git init -q "$MULTI/.build/2026.12.0"
+git -C "$MULTI/.build/2026.12.0" config user.email t@example.com
+git -C "$MULTI/.build/2026.12.0" config user.name t
+git -C "$MULTI/.build/2026.12.0" add proxy/proxy.go
+git -C "$MULTI/.build/2026.12.0" commit -qm upstream
+MULTI_SHA="$(git -C "$MULTI/.build/2026.12.0" rev-parse HEAD)"
+cat > "$MULTI/patches/0001-first.patch" <<'MULTI_FIRST'
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -1 +1 @@
+-a
++b
+MULTI_FIRST
+cat > "$MULTI/patches/0002-second.patch" <<'MULTI_SECOND'
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -1 +1 @@
+-b
++c
+MULTI_SECOND
+printf '0001-first.patch\n0002-second.patch\n' > "$MULTI/patches/series"
+git -C "$MULTI/.build/2026.12.0" apply --index "$MULTI/patches/0001-first.patch"
+git -C "$MULTI/.build/2026.12.0" apply --index "$MULTI/patches/0002-second.patch"
+cp -a "$MULTI/cache" "$MULTI/.build/2026.12.0/cache"
+multi_run() {
+	EXPECTED_UPSTREAM_COMMIT="$MULTI_SHA" sh "$MULTI/scripts/check-assembled-snapshot.sh" 2026.12.0 >"$TMP/multi.out" 2>"$TMP/multi.err"
+}
+multi_state() {
+	printf '%s\n' '---status---'
+	git -C "$MULTI/.build/2026.12.0" status --porcelain=v1
+	printf '%s\n' '---index---'
+	git -C "$MULTI/.build/2026.12.0" show :proxy/proxy.go
+	printf '%s\n' '---worktree---'
+	cat "$MULTI/.build/2026.12.0/proxy/proxy.go"
+}
+multi_before="$(multi_state)"
+if multi_run && grep -q 'assembled snapshot OK' "$TMP/multi.out"; then
+	ok "snapshot chain: dependent two-patch chain passes"
+else
+	bad "snapshot chain: dependent two-patch chain rejected: $(cat "$TMP/multi.out" "$TMP/multi.err")"
+fi
+if [ "$(multi_state)" = "$multi_before" ]; then
+	ok "snapshot chain: verification leaves real fixture unchanged"
+else
+	bad "snapshot chain: verification modified the real fixture"
+fi
+if EXPECTED_UPSTREAM_COMMIT="$MULTI_SHA" sh "$MULTI/scripts/check-assembled-snapshot.sh" >"$TMP/noarg.out" 2>"$TMP/noarg.err"; then
+	bad "snapshot: missing tag argument accepted"
+elif ! grep -q 'missing upstream tag argument' "$TMP/noarg.err"; then
+	bad "snapshot: missing tag argument rejection reason wrong"
+else
+	ok "snapshot: missing tag argument rejected"
+fi
+git -C "$MULTI/.build/2026.12.0" reset -q --hard HEAD
+git -C "$MULTI/.build/2026.12.0" apply --index "$MULTI/patches/0001-first.patch"
+missing_before="$(multi_state)"
+if multi_run; then
+	bad "snapshot chain: missing second patch accepted"
+elif [ "$(multi_state)" != "$missing_before" ]; then
+	bad "snapshot chain: failed verification modified the real fixture"
+elif ! grep -q 'reverse apply failed at 0002-second.patch' "$TMP/multi.err" || ! grep -q '^  ' "$TMP/multi.err"; then
+	bad "snapshot chain: failure diagnostics incomplete: $(cat "$TMP/multi.err")"
+else
+	ok "snapshot chain: missing second patch rejected without mutation"
+fi
+git -C "$MULTI/.build/2026.12.0" apply --index "$MULTI/patches/0002-second.patch"
+printf '0002-second.patch\n0001-first.patch\n' > "$MULTI/patches/series"
+if multi_run; then
+	bad "snapshot chain: reversed series order accepted"
+else
+	ok "snapshot chain: reversed series order rejected"
+fi
+
+# --- check-assembled-snapshot.sh: second patch alone (partial set) is rejected ---
+ONLY2="$TMP/snapshot-only2"
+mkdir -p "$ONLY2/scripts" "$ONLY2/patches" "$ONLY2/cache" "$ONLY2/.build/2026.12.0/proxy"
+cp "$ROOT/scripts/check-assembled-snapshot.sh" "$ONLY2/scripts/"
+printf 'package cache\n' > "$ONLY2/cache/engine.go"
+printf 'l1\nl2\nl3\nl4\nl5\n' > "$ONLY2/.build/2026.12.0/proxy/proxy.go"
+git init -q "$ONLY2/.build/2026.12.0"
+git -C "$ONLY2/.build/2026.12.0" config user.email t@example.com
+git -C "$ONLY2/.build/2026.12.0" config user.name t
+git -C "$ONLY2/.build/2026.12.0" add proxy/proxy.go
+git -C "$ONLY2/.build/2026.12.0" commit -qm upstream
+ONLY2_SHA="$(git -C "$ONLY2/.build/2026.12.0" rev-parse HEAD)"
+cat > "$ONLY2/patches/0001-first.patch" <<'ONLY2_FIRST'
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -1,4 +1,4 @@
+-l1
++A1
+ l2
+ l3
+ l4
+ONLY2_FIRST
+cat > "$ONLY2/patches/0002-second.patch" <<'ONLY2_SECOND'
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -2,4 +2,4 @@
+ l2
+ l3
+ l4
+-l5
++B5
+ONLY2_SECOND
+printf '0001-first.patch\n0002-second.patch\n' > "$ONLY2/patches/series"
+git -C "$ONLY2/.build/2026.12.0" apply --index "$ONLY2/patches/0002-second.patch"
+cp -a "$ONLY2/cache" "$ONLY2/.build/2026.12.0/cache"
+if EXPECTED_UPSTREAM_COMMIT="$ONLY2_SHA" sh "$ONLY2/scripts/check-assembled-snapshot.sh" 2026.12.0 >"$TMP/only2.out" 2>"$TMP/only2.err"; then
+	bad "snapshot chain: only second patch accepted"
+else
+	ok "snapshot chain: only second patch rejected"
+fi
+
+# --- check-assembled-snapshot.sh: shallow linked worktree branch ---
+WTSRC="$TMP/wt-src"
+mkdir -p "$WTSRC/proxy"
+printf 'a\n' > "$WTSRC/proxy/proxy.go"
+git init -q "$WTSRC"
+git -C "$WTSRC" config user.email t@example.com
+git -C "$WTSRC" config user.name t
+git -C "$WTSRC" add proxy/proxy.go
+git -C "$WTSRC" commit -qm upstream
+WT_SHA="$(git -C "$WTSRC" rev-parse HEAD)"
+WT_MAIN="$TMP/wt-main"
+git clone -q --depth 1 "file://$WTSRC" "$WT_MAIN"
+git -C "$WT_MAIN" config user.email t@example.com
+git -C "$WT_MAIN" config user.name t
+WTR="$TMP/snapshot-worktree"
+mkdir -p "$WTR/scripts" "$WTR/patches" "$WTR/cache" "$WTR/.build"
+cp "$ROOT/scripts/check-assembled-snapshot.sh" "$WTR/scripts/"
+printf 'package cache\n' > "$WTR/cache/engine.go"
+WT_DIR="$WTR/.build/2026.12.0"
+git -C "$WT_MAIN" worktree add --detach "$WT_DIR" HEAD >/dev/null 2>&1
+cat > "$WTR/patches/0001-proxy.patch" <<'WT_PATCH'
+diff --git a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -1 +1 @@
+-a
++b
+WT_PATCH
+printf '0001-proxy.patch\n' > "$WTR/patches/series"
+git -C "$WT_DIR" apply --index "$WTR/patches/0001-proxy.patch"
+cp -a "$WTR/cache" "$WT_DIR/cache"
+wt_state() {
+	printf '%s\n' '---head---'
+	git -C "$WT_DIR" rev-parse HEAD
+	printf '%s\n' '---gitfile---'
+	cat "$WT_DIR/.git"
+	printf '%s\n' '---status---'
+	git -C "$WT_DIR" status --porcelain=v1
+	printf '%s\n' '---index---'
+	git -C "$WT_DIR" show :proxy/proxy.go
+	printf '%s\n' '---worktree---'
+	cat "$WT_DIR/proxy/proxy.go"
+	printf '%s\n' '---main-state---'
+	git -C "$WT_MAIN" status --porcelain=v1
+	git -C "$WT_MAIN" worktree list --porcelain
+}
+wt_run() {
+	EXPECTED_UPSTREAM_COMMIT="$WT_SHA" sh "$WTR/scripts/check-assembled-snapshot.sh" 2026.12.0 >"$TMP/wt.out" 2>"$TMP/wt.err"
+}
+if [ -f "$WT_DIR/.git" ] && [ "$(git -C "$WT_MAIN" rev-parse --is-shallow-repository)" = "true" ]; then
+	wt_before="$(wt_state)"
+	if wt_run && grep -q 'assembled snapshot OK' "$TMP/wt.out" && [ "$(wt_state)" = "$wt_before" ]; then
+		ok "snapshot worktree: shallow linked worktree passes and stays unchanged"
+	else
+		bad "snapshot worktree: linked worktree check failed or mutated original: $(cat "$TMP/wt.out" "$TMP/wt.err")"
+	fi
+else
+	bad "snapshot worktree: fixture is not a shallow linked worktree"
+fi
+git -C "$WT_DIR" config core.sparseCheckout true
+if wt_run; then
+	bad "snapshot worktree: sparse index/checkout accepted"
+elif ! grep -q 'sparse index' "$TMP/wt.err"; then
+	bad "snapshot worktree: sparse rejection reason wrong: $(cat "$TMP/wt.err")"
+else
+	ok "snapshot worktree: sparse index/checkout rejected"
+fi
+git -C "$WT_DIR" config --unset core.sparseCheckout
+git -C "$WT_DIR" update-index --split-index
+if wt_run; then
+	bad "snapshot worktree: split index accepted"
+elif ! grep -q 'split index' "$TMP/wt.err"; then
+	bad "snapshot worktree: split index rejection reason wrong: $(cat "$TMP/wt.err")"
+else
+	ok "snapshot worktree: split index rejected"
 fi
 
 if [ "$fail" -ne 0 ]; then

@@ -64,7 +64,7 @@ extract_job_run() {
 }
 
 # --- verify.sh references exist (new test must be wired into the gate) ---
-verify_refs="$(awk '/^sh \.\/scripts\/test-ci-/{print $2}' "$ROOT/scripts/verify.sh")"
+verify_refs="$(awk '/^run_isolated sh \.\/scripts\/test-ci-/{print $NF}' "$ROOT/scripts/verify.sh")"
 verify_missing=""
 for ref in $verify_refs; do
 	[ -f "$ROOT/$ref" ] || verify_missing="$verify_missing $ref"

@@ -4,6 +4,13 @@
 # and assemble.sh (explicit snapshot + local/remote commit verification).
 # Uses only temporary git repositories and a fake gh; no network.
 set -eu
+# CI exports build identity through GITHUB_ENV before verify.sh runs helper
+# tests. Clear it here too so this script is safe when invoked standalone:
+# negative assemble cases must fail for their intended reason and must never
+# resolve a destination under a real .build/<upstream tag>.
+unset UPSTREAM_TAG UPSTREAM_COMMIT EXPECTED_UPSTREAM_COMMIT \
+	REQUIRE_EXPECTED_UPSTREAM_COMMIT EXPECTED_GO_VERSION \
+	UPSTREAM_LOCAL UPSTREAM_REPO VERIFY_SKIP_ASSEMBLE
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p "$ROOT/.build"
@@ -166,14 +173,23 @@ else
 	ok "detect: malformed release status fails closed"
 fi
 # --- assemble: explicit snapshot required (no upstream.lock fallback) ---
-if EXPECTED_UPSTREAM_COMMIT=0000000000000000000000000000000000000000 \
-	"$ROOT/scripts/assemble.sh" >/dev/null 2>&1; then
+# Negative cases pin an empty UPSTREAM_TAG and a synthetic tag, and point the
+# upstreams at a non-existent path, so they cannot mutate a real .build tree.
+if UPSTREAM_TAG= EXPECTED_UPSTREAM_COMMIT=0000000000000000000000000000000000000000 \
+	UPSTREAM_LOCAL="$TMP/does-not-exist" UPSTREAM_REPO="$TMP/does-not-exist" \
+	"$ROOT/scripts/assemble.sh" >"$TMP/assemble-missing-tag.out" 2>&1; then
 	bad "assemble: missing tag should fail even with upstream.lock"
+elif ! grep -q 'no upstream tag' "$TMP/assemble-missing-tag.out"; then
+	bad "assemble: missing tag failed for unexpected reason: $(cat "$TMP/assemble-missing-tag.out")"
 else
 	ok "assemble: missing tag fails"
 fi
-if "$ROOT/scripts/assemble.sh" 2026.12.0 >/dev/null 2>&1; then
+if UPSTREAM_TAG= EXPECTED_UPSTREAM_COMMIT= \
+	UPSTREAM_LOCAL="$TMP/does-not-exist" UPSTREAM_REPO="$TMP/does-not-exist" \
+	"$ROOT/scripts/assemble.sh" "$ASSEMBLE_TEST_TAG" >"$TMP/assemble-missing-commit.out" 2>&1; then
 	bad "assemble: missing expected commit should fail"
+elif ! grep -q 'EXPECTED_UPSTREAM_COMMIT is required' "$TMP/assemble-missing-commit.out"; then
+	bad "assemble: missing expected commit failed for unexpected reason: $(cat "$TMP/assemble-missing-commit.out")"
 else
 	ok "assemble: missing expected commit fails"
 fi
@@ -253,6 +269,38 @@ if UPSTREAM_TAG= "$ROOT/scripts/make-patches.sh" >/dev/null 2>&1; then
 	bad "make-patches: missing tag accepted"
 else
 	ok "make-patches: missing tag fails closed"
+fi
+
+# --- env isolation: exported CI build identity must not redirect negative
+# assemble tests at a preassembled .build/<tag> tree ---
+if [ -z "${CFC_SKIP_ENV_ISOLATION_REGRESSION:-}" ]; then
+	ISO="$TMP/env-isolation"
+	mkdir -p "$ISO/.build/2099.1.1/cache"
+	cp -a "$ROOT/scripts" "$ISO/scripts"
+	cp -a "$ROOT/patches" "$ISO/patches"
+	cp "$ROOT/upstream.lock" "$ISO/upstream.lock"
+	printf 'sentinel\n' > "$ISO/.build/2099.1.1/cache/sentinel.go"
+	printf 'keep\n' > "$ISO/.build/2099.1.1/marker"
+	iso_before="$(find "$ISO/.build/2099.1.1" -type f | sort | tr '\n' ';')"
+	iso_rc=0
+	env CFC_SKIP_ENV_ISOLATION_REGRESSION=1 \
+		UPSTREAM_TAG=2099.1.1 \
+		UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df \
+		EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df \
+		REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 EXPECTED_GO_VERSION=go1.27.5 \
+		VERIFY_SKIP_ASSEMBLE=1 UPSTREAM_LOCAL="$TMP/no-upstream" UPSTREAM_REPO="$TMP/no-upstream" \
+		sh "$ISO/scripts/test-ci-upstream-selection.sh" >"$TMP/iso.out" 2>&1 || iso_rc=1
+	if [ "$iso_rc" -eq 0 ] && grep -q 'CI upstream selection tests: OK' "$TMP/iso.out"; then
+		ok "env isolation: helper tests pass with exported CI build identity"
+	else
+		bad "env isolation: helper tests failed with exported CI build identity: $(cat "$TMP/iso.out")"
+	fi
+	iso_after="$(find "$ISO/.build/2099.1.1" -type f 2>/dev/null | sort | tr '\n' ';')"
+	if [ "$iso_after" = "$iso_before" ] && [ "$(cat "$ISO/.build/2099.1.1/marker" 2>/dev/null)" = "keep" ] && [ "$(cat "$ISO/.build/2099.1.1/cache/sentinel.go" 2>/dev/null)" = "sentinel" ]; then
+		ok "env isolation: exported build identity leaves .build target untouched"
+	else
+		bad "env isolation: exported build identity modified or removed .build target"
+	fi
 fi
 
 if [ "$fail" -ne 0 ]; then
