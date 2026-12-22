@@ -81,9 +81,25 @@ if grep -Fq 'Resolve required Go version' "$TW" && grep -Fq './scripts/resolve-g
 else
 	bad "test workflow: Go version resolution/buildmanifest contract incomplete"
 fi
+CW="$ROOT/.github/workflows/candidate-image.yml"
+if ! grep -q 'upstream_version' "$CW" && ! grep -q 'REQUESTED_UPSTREAM_VERSION' "$CW" && grep -Fq 'run: ./scripts/detect-upstream.sh' "$CW" && grep -A3 'name: Detect stable upstream snapshot' "$CW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
+	ok "candidate workflow: always uses detect-upstream latest published stable without manual version input"
+else
+	bad "candidate workflow: upstream input/selection contract incomplete"
+fi
+if grep -A3 'name: Detect latest stable upstream' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' && grep -A3 'name: Re-check upstream for drift before push' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
+	ok "test workflow: both upstream queries authenticate GitHub Releases API access"
+else
+	bad "test workflow: upstream GitHub Releases API token missing"
+fi
+if ! grep -q 'upstream.lock' "$VERIFY" && grep -Fq 'EXPECTED_UPSTREAM_COMMIT is required' "$VERIFY"; then
+	ok "verify.sh: requires explicit upstream snapshot and never selects from upstream.lock"
+else
+	bad "verify.sh: upstream snapshot source contract incomplete"
+fi
 
-# --- unified build/verify gate shared by test-image and release-image ---
-if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
+# --- unified build/verify gate shared by test-image/candidate and legacy release-image (quarantined) ---
+if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-upstream-selection.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
 	ok "verify.sh: unified gate covers file size, decisions, helper tests, patch boundary, tests, race and vet"
 else
 	bad "verify.sh: unified gate coverage incomplete"
@@ -129,9 +145,9 @@ fi
 check_perms="$(job_perms "$RW" check)"
 build_perms="$(job_perms "$RW" build)"
 if [ "$(top_perms "$RW")" = "contents: read" ] && [ "$check_perms" = "contents: read;packages: read;" ] && [ "$build_perms" = "contents: write;packages: write;" ] && ! grep -q 'ghcr-test-push' "$RW" && ! grep -q ':test' "$RW" && grep -q 'group: ghcr-release-push' "$RW"; then
-	ok "workflow isolation: release-image scopes writes to build job and uses separate channel"
+	ok "workflow isolation: legacy release-image (quarantined) scopes writes to build job and uses separate channel"
 else
-	bad "workflow isolation: release-image permissions/channel boundary incomplete"
+	bad "workflow isolation: legacy release-image (quarantined) permissions/channel boundary incomplete"
 fi
 
 # --- resolve-go-version.sh (fake assembled go.mod) ---
@@ -346,8 +362,17 @@ else
 fi
 
 # --- detect-upstream drift reporting and test-image pre-push drift gate ---
+DETECT_GH="$TMP/detect-gh"
+mkdir -p "$DETECT_GH"
+cat > "$DETECT_GH/gh" <<'DETECT_GH_FAKE'
+#!/bin/sh
+set -eu
+[ "${1:-}" = "api" ] || exit 1
+printf '%b\n' "${FAKE_RELEASES:?}"
+DETECT_GH_FAKE
+chmod +x "$DETECT_GH/gh"
 R="$TMP/drift"; init_repo "$R"; git -C "$R" tag 2026.12.9
-out="$(UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh")"
+out="$(PATH="$DETECT_GH:$PATH" FAKE_RELEASES='2026.12.9	false	false	2026-12-19T00:00:00Z' UPSTREAM_REPO="$R" "$ROOT/scripts/detect-upstream.sh")"
 if [ "$(field "$out" tag)" = "2026.12.9" ] && [ "$(field "$out" changed)" = "true" ]; then
 	ok "detect: latest differing from upstream.lock reports changed=true"
 else

@@ -4,9 +4,7 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-LOCK_TAG="$(awk -F': *' '/^upstream_tag:/{print $2}' upstream.lock)"
-LOCK_COMMIT="$(awk -F': *' '/^upstream_commit:/{print $2}' upstream.lock)"
-TAG="${1:-$LOCK_TAG}"
+TAG="${1:-${UPSTREAM_TAG:-}}"
 [ -n "$TAG" ] || { echo "error: no upstream tag" >&2; exit 2; }
 
 # Reject traversal, path separators and unsupported tag characters before any
@@ -23,11 +21,21 @@ if [ "${#TAG}" -gt 64 ]; then
 fi
 
 # The expected upstream commit is the authoritative identity for this build.
-# CI sets REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 so it can never silently fall back
-# to the (moving) upstream.lock baseline.
+# A build snapshot always requires an explicit commit; upstream.lock is a
+# maintenance baseline and never selects or validates the build version.
 EXPECTED_COMMIT="${EXPECTED_UPSTREAM_COMMIT:-}"
-if [ "${REQUIRE_EXPECTED_UPSTREAM_COMMIT:-}" = "1" ] && [ -z "$EXPECTED_COMMIT" ]; then
-	echo "error: REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 but EXPECTED_UPSTREAM_COMMIT is empty" >&2
+if [ -z "$EXPECTED_COMMIT" ]; then
+	echo "error: EXPECTED_UPSTREAM_COMMIT is required" >&2
+	exit 1
+fi
+case "$EXPECTED_COMMIT" in
+	*[!0-9a-f]*)
+	echo "error: invalid EXPECTED_UPSTREAM_COMMIT: $EXPECTED_COMMIT" >&2
+	exit 1
+	;;
+esac
+if [ "${#EXPECTED_COMMIT}" -ne 40 ] && [ "${#EXPECTED_COMMIT}" -ne 64 ]; then
+	echo "error: invalid EXPECTED_UPSTREAM_COMMIT: $EXPECTED_COMMIT" >&2
 	exit 1
 fi
 
@@ -126,12 +134,23 @@ if [ -n "$UNLISTED" ]; then
 	exit 1
 fi
 
-if [ -d "$UPSTREAM_LOCAL/.git" ] && git -C "$UPSTREAM_LOCAL" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+if [ -d "$UPSTREAM_LOCAL/.git" ] && git -C "$UPSTREAM_LOCAL" show-ref --verify --quiet "refs/tags/$TAG"; then
+	# Never trust a residual local tag by name: it must resolve to the exact
+	# expected commit and be a commit object before any worktree is created.
+	LOCAL_COMMIT="$(git -C "$UPSTREAM_LOCAL" rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" || true)"
+	if [ -z "$LOCAL_COMMIT" ]; then
+		echo "error: local upstream tag $TAG cannot be resolved to a commit" >&2
+		exit 1
+	fi
+	if [ "$LOCAL_COMMIT" != "$EXPECTED_COMMIT" ]; then
+		echo "error: local upstream tag $TAG resolves to $LOCAL_COMMIT, want $EXPECTED_COMMIT" >&2
+		exit 1
+	fi
 	if [ -e "$DEST" ]; then
 		git -C "$UPSTREAM_LOCAL" worktree remove --force "$DEST" >/dev/null 2>&1 || rm -rf "$DEST"
 	fi
 	mkdir -p "$ROOT/.build"
-	git -C "$UPSTREAM_LOCAL" worktree add --detach "$DEST" "$TAG" >/dev/null
+	git -C "$UPSTREAM_LOCAL" worktree add --detach "$DEST" "$LOCAL_COMMIT" >/dev/null
 else
 	rm -rf "$DEST"
 	mkdir -p "$ROOT/.build"
@@ -139,19 +158,15 @@ else
 fi
 
 REV="$(git -C "$DEST" rev-parse HEAD)"
-if [ -n "$EXPECTED_COMMIT" ]; then
-	# Confirm HEAD really is a commit object and matches the expected SHA.
-	KIND="$(git -C "$DEST" cat-file -t "$REV" 2>/dev/null || true)"
-	if [ "$KIND" != "commit" ]; then
-		echo "error: assembled HEAD $REV is not a commit object ($KIND)" >&2
-		exit 1
-	fi
-	if [ "$REV" != "$EXPECTED_COMMIT" ]; then
-		echo "error: commit mismatch for $TAG: got $REV want $EXPECTED_COMMIT" >&2
-		exit 1
-	fi
-elif [ "$TAG" = "$LOCK_TAG" ] && [ -n "$LOCK_COMMIT" ] && [ "$REV" != "$LOCK_COMMIT" ]; then
-	echo "error: commit mismatch for $TAG: got $REV want $LOCK_COMMIT" >&2
+# Confirm HEAD really is a commit object and matches the expected SHA for both
+# the local worktree and the remote clone paths.
+KIND="$(git -C "$DEST" cat-file -t "$REV" 2>/dev/null || true)"
+if [ "$KIND" != "commit" ]; then
+	echo "error: assembled HEAD $REV is not a commit object ($KIND)" >&2
+	exit 1
+fi
+if [ "$REV" != "$EXPECTED_COMMIT" ]; then
+	echo "error: commit mismatch for $TAG: got $REV want $EXPECTED_COMMIT" >&2
 	exit 1
 fi
 

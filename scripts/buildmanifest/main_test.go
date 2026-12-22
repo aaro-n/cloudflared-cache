@@ -256,6 +256,18 @@ func TestManifestLifecycleAndFields(t *testing.T) {
 		t.Fatalf("final json missing schema/state/version fields")
 	}
 }
+func TestUpstreamLockIsMaintenanceBaselineOnly(t *testing.T) {
+	f := newFixture(t)
+	staleLock := "upstream_tag: 2026.3.0\nupstream_commit: " + strings.Repeat("c", 40) + "\ngo_version: 1.0.0\n"
+	writeFile(t, filepath.Join(f.root, "upstream.lock"), staleLock)
+	commitAll(t, f.root, "stale maintenance lock")
+	f.mustOK(t, "write")
+	pending := readManifest(f.pending)
+	if pending.Upstream.Tag != "2026.12.0" || pending.Upstream.Commit != f.head ||
+		pending.Upstream.AssembledHead != f.head || pending.Upstream.LockSHA256 != shaHex(staleLock) {
+		t.Fatalf("upstream snapshot came from lock or was misreported: %+v", pending.Upstream)
+	}
+}
 func TestProjectVersionValidation(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -645,7 +657,8 @@ func TestAssembleRejectsUnsafeBuildRoot(t *testing.T) {
 			writeFile(t, filepath.Join(tmp, "upstream.lock"), "upstream_tag: 2026.12.0\nupstream_commit: 0000000000000000000000000000000000000000\n")
 			tc.prep(t, tmp)
 			cmd := exec.Command("sh", filepath.Join(tmp, "scripts", "assemble.sh"), "2026.12.0")
-			cmd.Env = append(os.Environ(), "UPSTREAM_LOCAL="+filepath.Join(tmp, "none"), "UPSTREAM_REPO="+filepath.Join(tmp, "none"))
+			cmd.Env = append(os.Environ(), "UPSTREAM_LOCAL="+filepath.Join(tmp, "none"), "UPSTREAM_REPO="+filepath.Join(tmp, "none"),
+				"EXPECTED_UPSTREAM_COMMIT="+strings.Repeat("0", 40))
 			out, err := cmd.CombinedOutput()
 			if err == nil || !strings.Contains(string(out), tc.want) {
 				t.Fatalf("err=%v out=%s want %q", err, out, tc.want)
@@ -674,6 +687,9 @@ func TestArgumentAndEnvironmentValidation(t *testing.T) {
 		{"base-upper-hex", "base image reference", []string{"-base-image", "cloudflare/cloudflared@sha256:" + strings.Repeat("A", 64)}},
 		{"base-short-hex", "base image reference", []string{"-base-image", "cloudflare/cloudflared@sha256:" + strings.Repeat("a", 63)}},
 		{"base-platform-mismatch", "does not match build platform", []string{"-base-platform", "linux/arm64"}},
+		{"empty-upstream-tag", "upstream tag is required", []string{"-upstream-tag", ""}},
+		{"empty-upstream-commit", "upstream commit is required", []string{"-upstream-commit", ""}},
+		{"empty-expect-go-version", "-expect-go-version is required", []string{"-expect-go-version", ""}},
 		{"bad-upstream-tag", "invalid upstream tag", []string{"-upstream-tag", "bad tag"}},
 		{"bad-upstream-commit", "upstream commit", []string{"-upstream-commit", strings.Repeat("A", 40)}},
 		{"wrong-go-version", "does not match expected", []string{"-expect-go-version", "go0.0.0"}},

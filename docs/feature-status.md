@@ -70,7 +70,7 @@
 | 构建身份记录（`build-input-manifest-v1`） | `Accepted`（随 ACC-2B-1/2） | `scripts/buildmanifest/main.go` + `main_test.go`；workflows `write → build → finalize → verify` | 本地测试通过；真实 Actions 未验证 |
 | 镜像身份记录（`image-identity-record-v1`） | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`（`record`/`verify-record`）；`scripts/image-identity.sh`；`docs/acceptance/ACC-2B-3-acceptance.md` | 记录不是数字签名；真实 Registry/push 执行未验证 |
 | identity bundle（`SHA256SUMS` + manifest + record + binary） | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`（`verify-bundle`）、`scripts/image-identity.sh`、`scripts/test-ci-scripts.sh` | 本地 fake docker/gh 集成测试通过；真实 Release 未验证 |
-| Test / Release workflow 绑定 | `Accepted`（代码/静态验证） | `.github/workflows/test-image.yml`、`.github/workflows/release-image.yml`、`scripts/test-ci-scripts.sh`、`docs/acceptance/ACC-2B-acceptance.md`、`ACC-2B-3-acceptance.md` | 工作流代码已接入并通过静态/模拟测试；真实 GitHub Actions、Registry、镜像构建/推送、Release 验证未执行（该验证项为 `Pending`，不标 Abandoned，见 §4.2） |
+| Test / Candidate / Promote workflow 绑定 | `Accepted`（代码/本地契约测试） | `.github/workflows/test-image.yml`、`.github/workflows/candidate-image.yml`、`.github/workflows/promote-release.yml`、`scripts/test-ci-scripts.sh`、`scripts/test-ci-release-workflow.sh`、`docs/acceptance/ACC-2B-acceptance.md`、`ACC-2B-3-acceptance.md` | test-image 与 Candidate/Promote 本地代码与离线契约测试通过；legacy `.github/workflows/release-image.yml` 远程已禁用（P0-A 外部证据，本地无法核验），文件按 2C-D7 保留待新流程验收后删除；真实 GitHub Actions、Registry、镜像构建/推送、Release 验证未执行（`Pending`，不标 Abandoned，见 §4.2） |
 
 ## 4. 已放弃（Abandoned）功能
 
@@ -110,7 +110,7 @@
 | 漏洞扫描（依赖/安全质量门禁） | `Pending` | 未执行；与 SBOM/cosign/SLSA 等供应链增强不同，属于待执行质量门禁。 |
 | GitHub Actions 实际运行验证 | `Pending` | 工作流代码已实现并通过本地静态/模拟测试；真实 Actions 运行未执行，不得宣称已验证。 |
 | GHCR 镜像构建、推送及 Digest 验证 | `Pending` | 构建/推送/digest 真实流程未执行；本地脚本/断言测试通过不等于已执行。 |
-| Release 流程验证 | `Pending` | 真实 Release 创建/上传/下载/校验未执行；release workflow 代码与静态测试已存在。 |
+| Release 流程验证 | `Pending` | 真实 Release 创建/上传/下载/校验与 Candidate → Promote（含 `release-promotion` Environment、Immutable Release、GHCR 同 digest retag）未执行；本地 workflow 代码与离线契约测试（`scripts/test-ci-release-workflow.sh`）已具备，但不等于远程验收通过；legacy `release-image.yml` 远程已禁用（P0-A 外部证据），删除仍 Pending。 |
 
 ## 5. 0.1.0（M0 受控试点）当前范围与阻断
 

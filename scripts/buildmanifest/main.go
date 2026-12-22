@@ -60,7 +60,7 @@ type ProjectInfo struct {
 type UpstreamInfo struct {
 	Tag           string `json:"tag"`
 	Commit        string `json:"commit"`
-	LockSHA256    string `json:"lock_sha256"`
+	LockSHA256    string `json:"lock_sha256"` // SHA-256 of repo upstream.lock maintenance baseline; not the build snapshot
 	AssembledHead string `json:"assembled_head"`
 }
 type PatchFile struct {
@@ -191,7 +191,7 @@ func newFlagSet(name string, o *options, withBinary bool, stderr io.Writer) *fla
 	fs.StringVar(&o.baseImage, "base-image", "", "official base image reference with @sha256: digest")
 	fs.StringVar(&o.basePlatform, "base-platform", "linux/amd64", "base image platform")
 	fs.StringVar(&o.ldflags, "ldflags", "", "go build -ldflags value")
-	fs.StringVar(&o.expectGoVersion, "expect-go-version", "", "expected GOVERSION (default from upstream.lock)")
+	fs.StringVar(&o.expectGoVersion, "expect-go-version", "", "expected GOVERSION from assembled go.mod")
 	fs.StringVar(&o.target, "target", targetPackage, "build target package")
 	fs.BoolVar(&o.trimpath, "trimpath", true, "build uses -trimpath")
 	fs.BoolVar(&o.buildvcs, "buildvcs", false, "build uses -buildvcs value")
@@ -280,18 +280,19 @@ func computeManifest(o *options, r resolved) Manifest {
 	ldflags := splitFields(o.ldflags)
 	require(len(ldflags) > 0, "-ldflags is required")
 	base := parseBaseImage(o.baseImage, o.basePlatform)
-	lockRaw, lock := parseLock(filepath.Join(r.root, "upstream.lock"))
-	tag, commit := firstNonEmpty(o.upstreamTag, lock["upstream_tag"]), firstNonEmpty(o.upstreamCommit, lock["upstream_commit"])
+	// upstream.lock is the repo maintenance baseline, not the build snapshot.
+	// Its digest is recorded for schema compatibility, but tag/commit/Go must
+	// come from explicit snapshot inputs and never from the lock file.
+	lockRaw := val(os.ReadFile(filepath.Join(r.root, "upstream.lock")))
+	tag, commit := o.upstreamTag, o.upstreamCommit
+	require(tag != "", "upstream tag is required")
+	require(commit != "", "upstream commit is required")
 	require(validateTag(tag) == nil, "invalid upstream tag %q", tag)
 	require(isCommit(commit), "upstream commit %q is not a full lowercase hex commit", commit)
 	expectGo := o.expectGoVersion
-	if expectGo == "" {
-		lockGo := lock["go_version"]
-		require(lockGo != "", "upstream.lock has no go_version; pass -expect-go-version")
-		expectGo = lockGo
-		if !strings.HasPrefix(expectGo, "go") {
-			expectGo = "go" + expectGo
-		}
+	require(expectGo != "", "-expect-go-version is required")
+	if !strings.HasPrefix(expectGo, "go") {
+		expectGo = "go" + expectGo
 	}
 	projCommit := gitOut(r.root, "rev-parse", "HEAD")
 	require(isCommit(projCommit), "project HEAD %q is not a full lowercase hex commit", projCommit)
@@ -336,20 +337,7 @@ func computeManifest(o *options, r resolved) Manifest {
 		BaseImage: base,
 	}
 }
-func parseLock(path string) ([]byte, map[string]string) {
-	raw := val(os.ReadFile(path))
-	out := map[string]string{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = trimASCII(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, ":"); ok {
-			out[trimASCII(k)] = trimASCII(v)
-		}
-	}
-	return raw, out
-}
+
 func collectPatches(root string) (PatchesInfo, map[string]bool) {
 	rawSeries := val(os.ReadFile(filepath.Join(root, "patches", "series")))
 	var names []string
@@ -789,12 +777,4 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

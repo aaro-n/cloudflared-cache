@@ -2,7 +2,7 @@
 
 接入 cloudflared 上游的最小补丁。
 
-本仓库不保存上游代码。`scripts/assemble.sh` 会按 `upstream.lock` 的 tag + commit 拉取上游到 `.build/<tag>/`，复制仓库根 `cache/`，然后按顺序应用本目录补丁。
+本仓库不保存上游代码。`scripts/assemble.sh` 会按显式 tag + `EXPECTED_UPSTREAM_COMMIT`（由 `detect-upstream.sh` 固定）拉取上游到 `.build/<tag>/`，复制仓库根 `cache/`，然后按顺序应用本目录补丁；`upstream.lock` 仅作维护基线。
 
 ## 文件
 
@@ -28,7 +28,7 @@
 ## 生成/更新
 
 ```sh
-./scripts/assemble.sh 2026.12.0
+EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
 # 在 .build/2026.12.0/ 中编辑目标文件
 ./scripts/make-patches.sh 2026.12.0
 ./scripts/check-patch-boundary.sh 2026.12.0

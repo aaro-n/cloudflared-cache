@@ -1,7 +1,7 @@
 # Candidate Record 设计冻结（阶段 2B / D60 简化修订）
 
-- 日期：2026-12-19（原 2B 冻结）；2026-12-21（D60 简化修订，待独立复审）
-- 状态：Accepted（原始 2B 设计已冻结并验收；2026-12-21 按 D60 简化职责与字段约定，待独立复审）
+- 日期：2026-12-19（原 2B 冻结）；2026-12-21（D60 简化修订）；2026-12-22（现行实现采用 `candidate-record-v2`）
+- 状态：Accepted（原始 2B 设计已冻结；2026-12-21 按 D60 简化职责与字段约定；本地现行实现为 `candidate-record-v2`，旧 `candidate-record-v1` 仅历史只读兼容且不自动转换；远程发布验收仍 Pending）
 - 范围：简化后的 Candidate Record 职责、字段约定、校验边界、持久化与后续实现边界
 - 关联：D59、D60、`docs/review/release-system-freeze.md`、`docs/review/phase-2c-design-freeze.md`、`build-input-manifest-v2`、`image-identity-record-v2`
 - 边界：本文件只冻结设计；不修改 Go 实现、workflow、构建脚本、manifest/identity 契约或 `cache/`

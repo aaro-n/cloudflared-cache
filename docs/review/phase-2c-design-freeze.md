@@ -1,9 +1,9 @@
 # 阶段 2C 发布系统设计冻结（阶段 2C-0 / D60 简化修订）
 
-- 日期：2026-12-20（原 2C-0 冻结）；2026-12-21（D60 简化修订，待独立复审）
-- 状态：Accepted（原 2C-0 设计已冻结；2026-12-21 按 D60 四项决策简化，待独立复审；阶段 2C 尚未实施简化后的调整）
+- 日期：2026-12-20（原 2C-0 冻结）；2026-12-21（D60 简化修订）；2026-12-22（D61 上游版本选择修订）
+- 状态：Accepted（原 2C-0 设计已冻结；D60/D61 修订已进入本地实现与契约测试收口：candidate-image.yml、promote-release.yml、candidate-record-v2、scripts/test-ci-release-workflow.sh；远程验收 O-3/O-6/O-8 与真实 Actions/GHCR/Immutable Release 仍 Pending，不得视为已验收）
 - 范围：D59 发布顺序、简化后的 Candidate/Promote workflow 设计、GitHub Environment 审批、Release 资产与不可变发布、Git project tag 验证、同 digest retag、失败与重试语义、阶段 2C 实施边界与验收标准
-- 关联：D59、D60、`docs/review/release-system-freeze.md`、`docs/review/candidate-record-v1-design.md`、D40、D41、D51、`build-input-manifest-v2`、`image-identity-record-v2`
+- 关联：D59、D60、D61、`docs/review/release-system-freeze.md`、`docs/review/candidate-record-v1-design.md`、D40、D41、D51、`build-input-manifest-v2`、`image-identity-record-v2`
 - 边界：本文件只冻结设计与平台要求；**不修改** Go 实现、GitHub Actions workflow、Dockerfile、shell 脚本、测试、GitHub App、Repository Settings、Rulesets、Environment 或任何远程状态
 - 修订：2026-12-21 按 D60 删除独立审批证据、自定义 publication progress、recovery/completion 证据链、双 Git ref 唯一性协议与 Promote 通用编译禁令；删除相应预构建 helper 交付契约；Candidate Record 仅保留身份与验证结果
 - 说明：本文件中的状态值只使用 `Accepted`、`Pending`、`Blocked`、`Superseded`。标记为 `Pending` 或 `Blocked` 的事项不得在阶段 2C 实施时被当作已经确认或已验证。
@@ -36,11 +36,11 @@
 | 编号 | 决策主题 | 状态 | 冻结内容 | 待验证/阻塞说明 |
 | --- | --- | --- | --- | --- |
 | 2C-D1 | 最终完成证据唯一性、`completion_id` 与双 ref | Superseded（D60） | 删除 `recovery-evidence-v1`、`promotion-completion-v1`、`completion_id` 及 version authority ref / completion_id ref 双 Git ref 唯一性协议；不再定义独立最终 evidence bundle 或最终化登记 ref。重试和状态判断改用 GitHub Release、Release 资产、OCI digest、Immutable Releases 实际状态及幂等查询/冲突处理 | 无设计阻塞；对应实现不得再按旧双 ref 协议推进 |
-| 2C-D2 | GitHub Environment | Accepted | 固定 Environment 名称 `release-promotion`；正式晋升 workflow 必须引用；启用 Required reviewers；限制默认发布分支；允许单人审批，即 `aaro-n` 可审批自己触发的 Promote（`prevent_self_review=false`）；尽可能关闭管理员绕过；候选构建 workflow 不得使用该 Environment | 仓库默认分支从本地只读解析 `refs/remotes/origin/HEAD` 当前为 `main`；实施前仍须从 GitHub 仓库设置确认；实际 Environment 配置在实施阶段完成（Pending） |
+| 2C-D2 | GitHub Environment | Accepted | 固定 Environment 名称 `release-promotion`；正式晋升 workflow 必须引用；启用 Required reviewers；限制默认发布分支；允许单人审批，即 `aaro-n` 可审批自己触发的 Promote（`prevent_self_review=false`）；尽可能关闭管理员绕过；候选构建 workflow 不得使用该 Environment | 仓库默认分支从本地只读解析 `refs/remotes/origin/HEAD` 当前为 `main`；本地 `promote-release.yml` release job 已引用该 Environment 并由契约测试覆盖；GitHub 远程 Environment 实际配置/Required reviewers/Ruleset 仍未验证（Pending，P0-C 远程验收） |
 | 2C-D3 | 正式 Release 资产与 Immutable Releases | Accepted | 正式 Release 只保存发布前可确定的审计快照，不包含审批证据、发布后状态、最终完成证明或恢复证据；启用 GitHub Immutable Releases；流程为创建 Draft → 上传资产 → 下载校验 → 发布 → 验证不可变状态 → 更新 `latest`；Draft 创建、资产上传不算正式 Release 完成；不向已发布 Release 回写最终状态。`build-input-manifest-v2.json` 保持为内部 `build-manifest.json` 的逐字节别名 | GitHub Immutable Releases 在当前仓库的可用性/计划支持及 Draft 行为仍待实施前确认（O-6，Pending） |
-| 2C-D4 | 上游版本输入 | Accepted | Candidate workflow 仅 `workflow_dispatch`；`upstream_version` 可选字符串；留空解析最新官方 stable；指定时只接受精确官方 `x.y.z` stable，排除 RC/preview/dev；必须验证官方稳定 tag、对应 commit 与实际组装源码中的 Go 版本；一次 run 固定完整快照，中途不重解析 | `detect-upstream.sh` 当前只解析最新 stable；显式指定版本解析与校验需在实施阶段补充并通过测试（实施任务 Pending） |
+| 2C-D4 | 上游版本输入 | Superseded（D61） | 原允许可选 `upstream_version` 指定旧 stable；2026-12-22 由 D61 取代：Candidate/Test 均只使用 GitHub Releases API 验证为已正式发布的最新 stable `x.y.z`（排除 draft/prerelease/未发布 tag），删除 `upstream_version` 手动输入，禁止指定旧版本；固定同一 tag/commit 快照 | 已按 D61 删除 `upstream_version` 输入并实现 GitHub Release 发布状态校验；Promote 流程不变 |
 | 2C-D5 | 独立审批证据 `approval-evidence-v1` | Superseded（D60） | 删除 `approval-evidence-v1` 独立审批证据 schema 与长期留存绑定；审批门禁使用 GitHub Environment；审计依据使用 GitHub 原生审批记录、deployment/audit 日志；接受平台现有保留期限，不建立额外长期归档机制 | 原 O-1 阻塞解除（Superseded）；不再要求独立绑定并长期保存候选 digest |
-| 2C-D6 | 同 digest retag | Pending | 同 digest 不变与禁止重建候选镜像原则 Accepted；以候选 digest 为输入身份；不重新构建；不改变镜像 manifest；正式 tag 必须指向候选 digest；更新后重新查询候选 tag 与正式 tag，digest 不相等立即失败；多架构必须验证 OCI index digest | 优先验证 `crane tag`，备选 `skopeo copy --all --preserve-digests`；工具未在 GHCR 实测前不得冻结选型，列 O-3 为 Pending |
+| 2C-D6 | 同 digest retag | Pending | 同 digest 不变与禁止重建候选镜像原则 Accepted；以候选 digest 为输入身份；不重新构建；不改变镜像 manifest；正式 tag 必须指向候选 digest；更新后重新查询候选 tag 与正式 tag，digest 不相等立即失败；多架构必须验证 OCI index digest | 优先验证 `crane tag`，备选 `skopeo copy --all --preserve-digests`；工具未在 GHCR 实测前不得冻结选型，列 O-3 为 Pending。现状：本地 `candidaterecord retag-formal` / `update-latest` 使用 `go-containerregistry` 原样复用 manifest/index descriptor 并通过 fake registry 测试；与冻结的 crane/skopeo 备选存在工具差异，真实 GHCR 行为仍待 O-3 验收确认 |
 | 2C-D7 | Legacy workflow 移除 | Accepted | 最终移除 `.github/workflows/release-image.yml` 的直接发布入口；新架构为 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`；旧 workflow 不得通过 `push v*`、schedule 或其他入口直接发布正式镜像；新流程验收前旧入口不得绕过审批；新流程验收后删除旧文件并保留历史 runs；不得长期保留第二条正式发布通道 | 删除动作属于阶段 2C 实施，不在本轮执行；迁移顺序为先用新流程/保护措施阻断旧入口绕过审批，再完成新流程验收并删除旧文件（实施 Pending） |
 
 ## 3. D59 发布顺序与历史关系
@@ -302,10 +302,10 @@ Git project tag `refs/tags/v<project.version>` 与 GHCR OCI image tag 是两个�
 
 ## 12. 阶段 2C 实施边界与顺序
 
-- 阶段 2C-A、2C-B、2C-C 已收口成果保持不变；本轮不修改其代码、测试或 workflow。其中依赖已删除机制（审批证据、progress、recovery/completion/双 ref、预构建 helper 交付）的代码调整范围，待冻结文档复审通过后单独盘点并授权，不在本轮执行。
-- 阶段 2C-D（Promote/Recover workflow 与 GitHub 配置）保持暂停；后续若获授权，按本文件简化后的契约实施，不实施已删除机制。
-- 阶段 2C-E（workflow 合约测试、legacy 清理、最终验收）仍待后续授权。
-- 每一步均需单独获得实施授权；不得借文档修订直接删改代码或 workflow。
+- 阶段 2C-A、2C-B、2C-C 已收口成果保持不变。
+- 阶段 2C-D：本地 Candidate / Promote workflow（`candidate-image.yml`、`promote-release.yml`）与 `candidate-record-v2` 已实现并通过本地离线契约测试；GitHub Environment 远程配置、真实 Actions/GHCR/Immutable Release 验收仍 Pending（O-3/O-6，需另行授权 P0-C 远程验收）。
+- 阶段 2C-E：本地 Workflow Contract Tests 已补齐（`scripts/test-ci-release-workflow.sh`，由 `verify.sh` 执行）；legacy `release-image.yml` 按 2C-D7 已远程禁用（P0-A 外部证据，本地无法核验）、本地文件保留，待新流程远程验收后删除文件并保留历史 runs（O-8 删除实施 Pending）。
+- 每一步均需单独获得实施授权；本文件不授权 Git/远程写操作，不将本地测试 PASS 写成远程验收 PASS。
 
 ## 13. 阶段 2C 验收标准
 
@@ -353,7 +353,7 @@ Git project tag `refs/tags/v<project.version>` 与 GHCR OCI image tag 是两个�
 - [ ] `promote-release.yml` 仅 `workflow_dispatch`；prepare 只读；正式 job 受 Environment 保护且最小权限；不重新构建候选镜像或改变候选 digest。
 - [ ] 不再要求预构建 helper bundle、`promote-helper-v1-*.tar` 资产或 `io.cloudflared-cache.promote.helper.sha256` label。
 - [ ] `test-image.yml` 仅推送 `:test`；三通道隔离测试通过。
-- [ ] 旧 `release-image.yml` 的 `push v*`、schedule、direct latest/legacy Release 路径被阻断并最终删除；旧 tag 防误触发测试通过；历史 workflow runs 保留。
+- [ ] 旧 `release-image.yml` 的 `push v*`、schedule、direct latest/legacy Release 路径被阻断并最终删除；旧 tag 防误触发测试通过；历史 workflow runs 保留。（现状：P0-A 维护者确认远程已禁用（外部证据，本地无法核验）；本地文件保留；最终删除待新流程远程验收后执行）
 - [ ] 更新并新增 CI helper/workflow 合约测试：trigger、permission、Environment、无候选重建、同 digest retag、no-clobber、Release 资产与 checksums、Git project tag 校验、平台状态幂等重试、legacy 阻断。
 - [ ] 所有本地门禁：`gofmt`、`go vet`、定向 `go test -race`、`scripts/check-decisions.sh`、file size、`test-ci-scripts.sh`、`test-ci-build-flow.sh`、完整 `scripts/verify.sh 2026.12.2`、`git diff --check` 通过；远程 None/受控验证按单独授权执行。
 
@@ -368,7 +368,7 @@ Git project tag `refs/tags/v<project.version>` 与 GHCR OCI image tag 是两个�
 | O-5 | `build-input-manifest-v2.json` 与内部 `build-manifest.json` 文件名映射 | Accepted | 无设计阻塞；内部身份字段不变，Release 资产别名逐字节/SHA-256 校验 | 保留 `identity.manifest.file=build-manifest.json`；`build-input-manifest-v2.json` 作为发布资产别名，checksums 覆盖实际别名 |
 | O-6 | GitHub Immutable Releases 在当前仓库的可用性/计划支持及 Draft 资产行为 | Pending | 阻塞正式 Release 流程启用不可变配置；不阻塞本地工具设计 | 在仓库设置/受控测试中确认支持情况；若不支持，须另行记录替代不可变保证与决策 |
 | O-7 | 原 `publication-progress-v2` Go 实现与 v1 版本分派 | Superseded（D60） | 不阻塞；progress 机制已删除 | 现有实现保持不变，后续授权时清理已删除机制；不得新增 progress schema |
-| O-8 | `release-image.yml` legacy 入口绕过审批阻断与最终删除 | Accepted（规则）；Pending（实施） | 未阻断前不得让任何正式发布路径绕过审批；新流程验收后才删除文件 | 实施阶段先阻断旧入口，新流程验收后删除并保留历史 runs |
+| O-8 | `release-image.yml` legacy 入口绕过审批阻断与最终删除 | Accepted（规则）；Pending（删除实施） | 未阻断前不得让任何正式发布路径绕过审批；新流程验收后才删除文件 | 实施阶段先阻断旧入口，新流程验收后删除并保留历史 runs。现状：P0-A 维护者确认远程已禁用（外部证据，本地只读无法核验）；本地文件按 2C-D7 保留，新流程不得调用；最终删除仍 Pending |
 
 ### 14.1 与历史记录及既有实现的关系
 

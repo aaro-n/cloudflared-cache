@@ -4,8 +4,18 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-LOCK_TAG="$(awk -F': *' '/^upstream_tag:/{print $2}' upstream.lock)"
-TAG="${1:-$LOCK_TAG}"
+TAG="${1:-${UPSTREAM_TAG:-}}"
+[ -n "$TAG" ] || { echo "error: missing upstream tag" >&2; exit 2; }
+case "$TAG" in
+	'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._+-]* | *..*)
+	echo "error: invalid upstream tag: $TAG" >&2
+	exit 2
+	;;
+esac
+if [ "${#TAG}" -gt 64 ]; then
+	echo "error: invalid upstream tag: $TAG" >&2
+	exit 2
+fi
 DEST="$ROOT/.build/$TAG"
 
 if [ ! -d "$DEST" ]; then

@@ -4,9 +4,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-LOCK_TAG="$(awk -F': *' '/^upstream_tag:/{print $2}' upstream.lock)"
-LOCK_COMMIT="$(awk -F': *' '/^upstream_commit:/{print $2}' upstream.lock)"
-TAG="${1:-$LOCK_TAG}"
+TAG="${1:-${UPSTREAM_TAG:-}}"
+[ -n "$TAG" ] || { echo "error: missing upstream tag" >&2; exit 2; }
 DEST="$ROOT/.build/$TAG"
 
 if [ ! -d "$DEST" ]; then
@@ -20,13 +19,13 @@ gen() {
 	name="$1"
 	path="$2"
 	out="patches/$name.patch"
-	if git -C "$DEST" diff --quiet "$LOCK_COMMIT" -- "$path"; then
+	if git -C "$DEST" diff --quiet HEAD -- "$path"; then
 		if [ -e "$out" ]; then
 			rm -f "$out"
 			echo "removed $out"
 		fi
 	else
-		git -C "$DEST" diff "$LOCK_COMMIT" -- "$path" > "$out"
+		git -C "$DEST" diff HEAD -- "$path" > "$out"
 		echo "wrote $out"
 	fi
 }

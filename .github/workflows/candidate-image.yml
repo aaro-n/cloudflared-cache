@@ -9,11 +9,6 @@ name: candidate-image
 on:
   workflow_dispatch:
     inputs:
-      upstream_version:
-        description: "Exact official stable upstream x.y.z (empty = newest stable)"
-        required: false
-        default: ""
-        type: string
       candidate_version:
         description: "Candidate version <project.version>-rc.<N> (e.g. 0.1.0-rc.1)"
         required: true
@@ -81,13 +76,8 @@ jobs:
       - name: Detect stable upstream snapshot
         id: upstream
         env:
-          REQUESTED_UPSTREAM_VERSION: ${{ inputs.upstream_version }}
-        run: |
-          if [ -n "$REQUESTED_UPSTREAM_VERSION" ]; then
-            ./scripts/detect-upstream.sh "$REQUESTED_UPSTREAM_VERSION"
-          else
-            ./scripts/detect-upstream.sh
-          fi
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/detect-upstream.sh
 
       - name: Export fixed build identity
         run: |

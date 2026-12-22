@@ -619,7 +619,7 @@ T5 新增 `store_stream.go`（推送式流写入）、`store_staged.go`（`publi
 仓库根目录没有 `go.mod`；所有 Go 测试、覆盖率、vet 和 build 命令都必须在组装后的上游模块目录执行。
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
 cd .build/2026.12.0
 export GOTOOLCHAIN=go1.27.4
 export GOSUMDB=sum.golang.org

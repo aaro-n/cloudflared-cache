@@ -144,7 +144,7 @@
 本仓库根目录没有 `go.mod`，Go 命令必须在组装目录执行；不能在仓库根目录直接运行 `go test ./cache/...`。标准本地验证：
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
 cd .build/2026.12.0
 export GOTOOLCHAIN=go1.27.4
 export GOSUMDB=sum.golang.org

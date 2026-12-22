@@ -7,7 +7,41 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-TAG="${1:-$(awk -F': *' '/^upstream_tag:/{print $2}' upstream.lock)}"
+TAG="${1:-${UPSTREAM_TAG:-}}"
+[ -n "$TAG" ] || { echo "error: missing upstream tag" >&2; exit 2; }
+case "$TAG" in
+	'' | [!A-Za-z0-9]* | *[!A-Za-z0-9._+-]* | *..*)
+	echo "error: invalid upstream tag: $TAG" >&2
+	exit 2
+	;;
+esac
+if [ "${#TAG}" -gt 64 ]; then
+	echo "error: invalid upstream tag: $TAG" >&2
+	exit 2
+fi
+EXPECTED_COMMIT="${EXPECTED_UPSTREAM_COMMIT:-}"
+if [ -z "$EXPECTED_COMMIT" ]; then
+	echo "error: EXPECTED_UPSTREAM_COMMIT is required" >&2
+	exit 1
+fi
+case "$EXPECTED_COMMIT" in
+	*[!0-9a-f]*)
+	echo "error: invalid EXPECTED_UPSTREAM_COMMIT: $EXPECTED_COMMIT" >&2
+	exit 1
+	;;
+esac
+if [ "${#EXPECTED_COMMIT}" -ne 40 ] && [ "${#EXPECTED_COMMIT}" -ne 64 ]; then
+	echo "error: invalid EXPECTED_UPSTREAM_COMMIT: $EXPECTED_COMMIT" >&2
+	exit 1
+fi
+if [ -n "${UPSTREAM_TAG:-}" ] && [ "$UPSTREAM_TAG" != "$TAG" ]; then
+	echo "error: UPSTREAM_TAG=$UPSTREAM_TAG does not match verify tag $TAG" >&2
+	exit 1
+fi
+if [ -n "${UPSTREAM_COMMIT:-}" ] && [ "$UPSTREAM_COMMIT" != "$EXPECTED_COMMIT" ]; then
+	echo "error: UPSTREAM_COMMIT=$UPSTREAM_COMMIT does not match EXPECTED_UPSTREAM_COMMIT=$EXPECTED_COMMIT" >&2
+	exit 1
+fi
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
 export GOSUMDB="${GOSUMDB:-off}"
 
@@ -19,7 +53,9 @@ echo "== decision register =="
 
 echo "== CI helper tests =="
 sh ./scripts/test-ci-scripts.sh
+sh ./scripts/test-ci-upstream-selection.sh
 sh ./scripts/test-ci-build-flow.sh
+sh ./scripts/test-ci-release-workflow.sh
 
 echo "== helper Go tests =="
 go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/strictjson.go scripts/buildmanifest/main_test.go
@@ -37,16 +73,14 @@ if [ "${VERIFY_SKIP_ASSEMBLE:-0}" = "1" ]; then
 		echo "error: VERIFY_SKIP_ASSEMBLE=1 but .build/$TAG is missing" >&2
 		exit 2
 	fi
-	if [ -n "${EXPECTED_UPSTREAM_COMMIT:-}" ]; then
-		GOT="$(git -C ".build/$TAG" rev-parse HEAD 2>/dev/null || true)"
-		if [ "$(git -C ".build/$TAG" cat-file -t "$GOT" 2>/dev/null || true)" != "commit" ]; then
-			echo "error: preassembled HEAD $GOT is not a commit object" >&2
-			exit 1
-		fi
-		if [ "$GOT" != "$EXPECTED_UPSTREAM_COMMIT" ]; then
-			echo "error: preassembled commit $GOT does not match expected $EXPECTED_UPSTREAM_COMMIT" >&2
-			exit 1
-		fi
+	GOT="$(git -C ".build/$TAG" rev-parse HEAD 2>/dev/null || true)"
+	if [ "$(git -C ".build/$TAG" cat-file -t "$GOT" 2>/dev/null || true)" != "commit" ]; then
+		echo "error: preassembled HEAD $GOT is not a commit object" >&2
+		exit 1
+	fi
+	if [ "$GOT" != "$EXPECTED_COMMIT" ]; then
+		echo "error: preassembled commit $GOT does not match expected $EXPECTED_COMMIT" >&2
+		exit 1
 	fi
 else
 	echo "== assemble $TAG =="

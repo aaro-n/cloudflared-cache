@@ -52,6 +52,8 @@ jobs:
 
       - name: Detect latest stable upstream
         id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/detect-upstream.sh
 
       - name: Export fixed build identity
@@ -368,6 +370,8 @@ jobs:
 
       - name: Re-check upstream for drift before push
         id: drift
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           OUT="$(GITHUB_OUTPUT= ./scripts/detect-upstream.sh)"

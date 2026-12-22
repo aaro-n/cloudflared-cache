@@ -2,7 +2,7 @@
 
 > 目标：仓库只保存本项目代码（cache/、patches/、scripts/、docs/），不保存上游源码；上游代码在 CI/发布时按 tag 拉取并组装。
 >
-> **当前状态（2026-12-18 构建流程修订）：** 当前维护基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。测试镜像 workflow 跟随上游**最新 stable**，但每次运行先通过 `detect-upstream.sh` 固定本次 tag/commit，并在运行内校验组装 commit 与官方基础镜像 `linux/amd64` RepoDigest；`upstream.lock` 仅作维护基线与 manifest 身份记录（`changed` 不阻止构建）。`Dockerfile` 无 `CLOUDFLARED_IMAGE` 默认值，须显式提供 `repo@sha256:<64 hex>`（由共享 `scripts/image-identity.sh resolve-base-image` 与 buildmanifest 校验）。本地检测/组装/边界脚本已存在；两个镜像构建工作流已存在并随 ACC-2B-2/3 做静态/模拟验证；自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述保留为历史草案。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)。
+> **当前状态（2026-12-22 D61 上游选择修订）：** 当前维护基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。Test Image 与 Candidate workflow 均通过 `detect-upstream.sh` 从 GitHub Releases API 验证并选择**最新已正式发布 stable**（`draft=false`、`prerelease=false`、存在 `published_at`，排除未发布 tag 与旧版本），再从 Git tags 解析并固定本次 tag/commit；`assemble.sh`/`verify.sh`/buildmanifest 要求显式 tag 与 `EXPECTED_UPSTREAM_COMMIT`，Go 从 `.build/<tag>/go.mod` 读取。`upstream.lock` **仅作维护基线**，不选择构建版本；build manifest 的 `lock_sha256` 只是维护基线文件摘要，不属于构建上游身份快照。`Dockerfile` 无 `CLOUDFLARED_IMAGE` 默认值，须显式提供 `repo@sha256:<64 hex>`（由共享 `scripts/image-identity.sh resolve-base-image` 与 buildmanifest 校验）。本地检测/组装/边界脚本已存在；两个镜像构建工作流已存在并随 ACC-2B-2/3 做静态/模拟验证；自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述保留为历史草案。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)。
 > 相关需求：UPSTREAM-001～012；相关决策：D40、D41。
 
 ## 1. 架构前提
@@ -90,6 +90,8 @@
 
 ## 4. 检测与组装流程
 
+> 2026-12-22 D61 更新：当前检测链路先调用 GitHub Releases API 验证最新已正式发布 stable（排除 draft/prerelease 与无 `published_at` 的 release，API 异常 fail-closed），再从 Git tags 解析对应 commit 并固定；`upstream.lock` 仅作维护基线，不决定构建版本。下列每日 cron / 自动同步 PR 流程为已 Abandoned 的历史草案；实际 Test/Candidate 构建每次显式固定快照并要求 `EXPECTED_UPSTREAM_COMMIT`。
+
 ```text
 每日定时（cron）
   |
@@ -128,13 +130,13 @@ patched_at: 2026-12-09T00:00:00Z
 
 注意：tag 理论上可移动，**必须同时固定 commit SHA**；组装时校验 `rev-parse HEAD` 与所选 commit 一致。
 
-测试镜像构建（`.github/workflows/test-image.yml`）：每次运行先由 `detect-upstream.sh` 解析最新 stable 的 tag/commit，将该快照导出为 `UPSTREAM_TAG` / `UPSTREAM_COMMIT`，并以 `EXPECTED_UPSTREAM_COMMIT` + `REQUIRE_EXPECTED_UPSTREAM_COMMIT=1` 传给 `assemble.sh`；随后通过 `scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"` 解析官方基础镜像 RepoDigest（要求 `linux/amd64` 且 digest 引用与 tag 一致），生成 manifest、构建与发布校验。`upstream.lock` 与 `changed` 仅作维护基线/提示，不阻止测试镜像跟随最新 stable；若补丁应用、测试或基础镜像身份任一失败，工作流在 push 前失败，不覆盖上一次成功的 `:test`。发布 job 串行执行并在推送前重新核对最新 stable 与 `origin/main`，不匹配则跳过推送。
+测试镜像构建（`.github/workflows/test-image.yml`）：每次运行先由 `detect-upstream.sh` 通过 GitHub Releases API 校验最新正式发布 stable，并从 Git tags 解析其 commit，将该快照导出为 `UPSTREAM_TAG` / `UPSTREAM_COMMIT`，并以 `EXPECTED_UPSTREAM_COMMIT` + `REQUIRE_EXPECTED_UPSTREAM_COMMIT=1` 传给 `assemble.sh`；随后通过 `scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"` 解析官方基础镜像 RepoDigest（要求 `linux/amd64` 且 digest 引用与 tag 一致），生成 manifest、构建与发布校验。`upstream.lock` 与 `changed` 仅作维护基线/提示，不选择构建版本、不阻止测试镜像跟随最新 stable；若补丁应用、测试或基础镜像身份任一失败，工作流在 push 前失败，不覆盖上一次成功的 `:test`。发布 job 串行执行并在推送前重新核对最新 stable 与 `origin/main`，不匹配则跳过推送。Workflow 调用 `detect-upstream.sh` 时传入 `GH_TOKEN`（`contents: read`）以查询 GitHub Releases API；本地执行需已认证的 `gh` 或 `GH_TOKEN`。
 
 2026-12-12 核实：`2026.12.0` 是 annotated tag，tag 对象为 `cf9568565b199c1b9ad1d37422778837fed28886`，其解引用 commit 为 `735442ba3f83806cb7e9c350d94b1b3904de1638`；`upstream.lock` 记录的是解引用后的 commit。
 
-测试镜像的 Go 工具链版本同样随本次候选固定：workflow 在组装上游后调用共享 `scripts/resolve-go-version.sh` 读取 `.build/<tag>/go.mod` 的 `go` 指令（例如 `2026.12.2` 要求 `1.27.5`），将该精确版本传给 `actions/setup-go`，并以 `-expect-go-version` 传给 `scripts/buildmanifest`；实际 `GOVERSION` 记录在 build manifest 与镜像身份中。`upstream.lock` 的 `go_version` 是维护基线，不阻止测试镜像跟随最新 stable。
+测试镜像的 Go 工具链版本同样随本次候选固定：workflow 在组装上游后调用共享 `scripts/resolve-go-version.sh` 读取 `.build/<tag>/go.mod` 的 `go` 指令（例如 `2026.12.2` 要求 `1.27.5`），将该精确版本传给 `actions/setup-go`，并以 `-expect-go-version` 传给 `scripts/buildmanifest`；实际 `GOVERSION` 记录在 build manifest 与镜像身份中。`upstream.lock` 的 `go_version` 仅作维护基线，buildmanifest 不再从中回退获取 Go 版本，也不阻止测试镜像跟随最新 stable。
 
-`test-image.yml` 与 `release-image.yml` 均通过 `scripts/verify.sh` 执行同一套构建验证门禁（文件规模、决策校验、CI helper 测试、补丁边界、构建、测试、cache race/vet 与二进制构建），release 构建同样使用 `resolve-go-version.sh` 与 `resolve-base-image` helper，不再固定旧 Go 版本或使用弱于测试镜像的 gate。workflow 权限保持最小化：test-image 的 contents 只读且仅推送 `:test`，release-image 仅在 build job 获得 contents/packages 写权限并使用独立 `ghcr-release-push` 通道。正式 RC/Stable 候选与审批规则仍按 D59 后续阶段实施；真实 GitHub Actions/GHCR 验证保持 Pending。
+`test-image.yml`、`candidate-image.yml` 与 `promote-release.yml` 均通过 `scripts/verify.sh` 执行同一套构建验证门禁（文件规模、决策校验、CI helper 测试、上游选择/发布状态校验、补丁边界、构建、测试、cache race/vet 与二进制构建）；candidate 与 promote 使用 `resolve-go-version.sh` 与 `resolve-base-image` helper，不固定旧 Go 版本。workflow 权限保持最小化：test-image 的 contents 只读且仅推送 `:test`；candidate 仅推送 candidate OCI tag 与 Pre-release；promote 的 release job 使用 `release-promotion` Environment 与写权限，复用已验证 candidate digest 更新正式 tag/Release/`latest`（不重建镜像）。legacy `release-image.yml` 远程已禁用（P0-A 外部证据，本地无法核验），本地文件按 2C-D7 保留待新流程验收后删除；新 workflow 不调用它。本地契约测试（`scripts/test-ci-upstream-selection.sh`、`scripts/test-ci-release-workflow.sh`）已补齐；真实 GitHub Actions/GHCR/Release 远程验收保持 Pending。
 
 ## 5. GitHub Actions 草案
 

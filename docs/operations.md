@@ -10,14 +10,14 @@
 先组装上游与 cache，再在 `.build/<tag>/` 中构建：
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
 cd .build/2026.12.0
 GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build -o cloudflared ./cmd/cloudflared
 ```
 
 ### 1.1 从 GitHub Releases 获取发布产物
 
-目标是由本项目组装仓库发布 GitHub Releases（D41），版本命名 `v<上游tag>-cache.<n>`，例如 `v2026.12.0-cache.1`。当前 release-image workflow 代码存在，但真实 GitHub Actions / GHCR 镜像构建、推送、Digest 与 Release 流程验证状态为 `Pending`（未执行，不得宣称已验证）；尚无已验证的可下载发行产物；以下文件清单与校验步骤保留为目标流程记录（多架构与 SBOM 已 `Abandoned`，不包含在 0.1.0 产物中）：
+目标是由本项目组装仓库发布 GitHub Releases（D41/D59/D60/D61）。新发布流程由 Candidate → Promote 生成正式 `v<project.version>` tag（如 `v0.1.0`），正式 Release 资产固定为 `build-input-manifest-v2.json`、`candidate-record-v2.json`、`git-project-tag-pre-release.json` 与 `checksums.sha256`。旧 `v<上游tag>-cache.<n>`（如 `v2026.12.0-cache.1`）命名与 legacy `release-image.yml` 直接发布入口仅作历史且远程已禁用（P0-A 外部证据，本地文件按 2C-D7 保留待新流程验收后删除）。真实 GitHub Actions / GHCR 镜像构建、推送、Digest 与 Release 流程验证状态仍为 `Pending`（未执行，不得宣称已验证）；尚无已验证的可下载发行产物。以下旧文件清单与校验步骤保留为目标/历史记录（多架构与 SBOM 已 `Abandoned`，不包含在 0.1.0 产物中）：
 
 - `cloudflared-linux-amd64`
 - `build-manifest.json`、`image-identity.json`

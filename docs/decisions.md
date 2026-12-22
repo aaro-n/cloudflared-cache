@@ -61,8 +61,9 @@
 | D56 | CFG-006 配置来源接线：两阶段（文件选择 / 字段合并）；CLI 仅为文件选择器，D43 的 CLI 字段层保留但当前为空；空内容按 D43 第 4 条视为 `{}`（修实现偏差，不改 D43）；保留来源级 CFG-004 互斥；D55 错误边界不变 | Accepted（2026-12-15） |
 | D57 | M0-DEC-1 配置与 T7 依赖决策冻结：MAX_STALE 方案 A；0.1.0 = M0 受控试点；PD-02 A（仅无 CE）；PD-04 Set-Cookie 不持久化；PD-05/PD-12/PD-14 确认既有保守行为；PD-17 fail-closed 不补 Date；PD-19 A（404/410 立即逻辑注销、无负缓存）；U-06/U-12 与 304 重新准入不变量 | Accepted（2026-12-15） |
 | D58 | 诊断可观测性：`X-Cloudflared-Cache` 三态（HIT/MISS/BYPASS）默认开启、`status_header`/`TUNNEL_CACHE_STATUS_HEADER` 独立控制；清理源站伪造同名头且不入 metadata；旧 `x_cache_header`/T10 保持 `Abandoned`；补齐静态结构化日志（DEBUG 请求/再验证/写入/未存储，INFO 生命周期/恢复，WARN 存储只读/损坏/关闭未完成）且无敏感字段 | Accepted（2026-12-18） |
-| D59 | 发布系统契约冻结（0.1.0 起）：项目版本与上游稳定版分离；上游 `x.y.z` 稳定版固定快照与 Go 动态解析；统一构建/完整门禁；测试/RC/Stable 隔离；候选身份记录（candidate-record-v1）为正式晋升唯一依据；人工审批后仅对同一候选 digest 添加正式 tag，不重新构建候选 | Accepted（2026-12-19；部分条款由 D60 修订） |
+| D59 | 发布系统契约冻结（0.1.0 起）：项目版本与上游稳定版分离；上游 `x.y.z` 稳定版固定快照与 Go 动态解析；统一构建/完整门禁；测试/RC/Stable 隔离；候选身份记录（candidate-record-v1）为正式晋升唯一依据；人工审批后仅对同一候选 digest 添加正式 tag，不重新构建候选 | Accepted（2026-12-19；部分条款由 D60、D61 修订） |
 | D60 | 发布流程四项简化：Candidate Record 仅保留候选身份与构建/验证结果；删除独立审批证据 `approval-evidence-v1`（使用 GitHub Environment 与原生审计）；删除 `recovery-evidence-v1`、`promotion-completion-v1`、`completion_id`、双 Git ref、最终 evidence bundle 与独立 `promotion-proof-v1` 资产（使用平台实际状态与幂等操作）；取消 Promote 通用 Go 编译禁令但保持候选 digest 不变 | Accepted（2026-12-21） |
+| D61 | 上游版本选择固定为 Cloudflare 官方最新已正式发布稳定 Release（GitHub Releases API 验证 `draft=false`、`prerelease=false` 与 `published_at`，再从 Git tag 解析并固定 commit；禁止手动指定旧 stable），覆盖原 2C-D4 的显式旧版本能力 | Accepted（2026-12-22） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -759,9 +760,11 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 
 ### D59 发布系统契约冻结（Accepted）
 
-状态：**Accepted（2026-12-19，维护者批准阶段 0 冻结；2026-12-20 阶段 2C-0 修订正式发布顺序）；2026-12-21 部分条款由 D60 简化修订。** 取代 D41 的发布命名与发布流程部分及 D51 的发布基线选择；保留 D40 的独立组装模型、D41 的官方镜像固定 digest + COPY 二进制方向。详细契约见 [`docs/review/release-system-freeze.md`](review/release-system-freeze.md)，阶段 2C 冻结设计见 [`docs/review/phase-2c-design-freeze.md`](review/phase-2c-design-freeze.md)。
+状态：**Accepted（2026-12-19，维护者批准阶段 0 冻结；2026-12-20 阶段 2C-0 修订正式发布顺序）；2026-12-21 部分条款由 D60 简化修订；2026-12-22 上游版本选择由 D61 修订。** 取代 D41 的发布命名与发布流程部分及 D51 的发布基线选择；保留 D40 的独立组装模型、D41 的官方镜像固定 digest + COPY 二进制方向。详细契约见 [`docs/review/release-system-freeze.md`](review/release-system-freeze.md)，阶段 2C 冻结设计见 [`docs/review/phase-2c-design-freeze.md`](review/phase-2c-design-freeze.md)。
 
 > **2026-12-21 D60 修订说明：** 本决策以下正文与修订记录中涉及独立审批证据 `approval-evidence-v1`、自定义 `publication-progress-v1`/`publication-progress-v2` 状态机、最终 `published` 候选记录、最终 evidence bundle、`recovery-evidence-v1`、`promotion-completion-v1`、`completion_id`、version authority ref / completion_id ref 双 Git ref 唯一性协议、Promote 禁止 Go 编译及预构建 helper 交付的条款，均已被 D60 删除或取代，不再属于现行契约，仅保留历史追溯。正式发布顺序、候选身份与验证绑定、同 digest 晋升、GitHub Environment 人工审批、Release 不可变与资产校验、失败不可覆盖原则继续有效；冲突内容以 D60 及已同步修订的三份设计冻结文档为准。
+
+> **2026-12-22 D61 修订说明：** 本决策第 2 节原允许“最新或显式指定 `x.y.z` 稳定版”的能力已废止，现固定为 Cloudflare 官方最新已正式发布 stable（GitHub Releases API 校验 `draft=false`、`prerelease=false`、`published_at`，禁止手动指定旧版本）。第 3、4 节中 `candidate-record-v1` 的审批记录/状态历史、`publication-progress-v2` 等治理机制已由 D60 删除或取代；现行实现采用 `candidate-record-v2`，`candidate-record-v1` 仅历史只读兼容且不自动转换。以下原文保留为历史追溯，冲突时以 D60、D61 与已同步修订的设计冻结文档为准。
 
 > 2026-12-19：D1、D39 的历史取代链仅经由 D51、D41 延续至本决策；D59 不整体取代 D1/D39 中未被 D51/D41 及本决策覆盖的其他历史条款。
 >
@@ -787,22 +790,22 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 
 **2. 上游与统一构建验证**
 
-- 只接受 Cloudflare 官方已发布的最新/显式指定 `x.y.z` 稳定版，通过 `detect-upstream.sh` 解析固定 tag 与 peeled commit；排除 main/master、RC、preview 与非正式 tag。一次构建 run 只解析一次并固定 tag/commit，组装、测试、候选与发布全程使用同一 snapshot。
+- 只接受 Cloudflare 官方**最新已正式发布**的 `x.y.z` 稳定版（2026-12-22 D61 修订；原“显式指定”旧版本能力已废止），通过 `detect-upstream.sh` 以 GitHub Releases API 校验 `draft=false`、`prerelease=false`、`published_at` 后解析固定 tag 与 peeled/lightweight commit；排除 draft/prerelease/未发布 tag、main/master、RC、preview 与非正式 tag。一次构建 run 只解析一次并固定 tag/commit，组装、测试、候选与发布全程使用同一 snapshot；API 失败或无法确认发布状态时 fail-closed，不得回退旧版本。
 - 手动发布（项目代码/功能变化）与跟随上游（发现新稳定版）必须共用同一条统一构建/验证逻辑；禁止 test 与 release 使用两套门禁。构建/验证逻辑集中复用，候选推送与正式晋升分开，避免为抽象拆出多层 workflow。
 - 正式发布门禁至少与测试镜像一致：上游 commit 校验、补丁应用与 patch boundary、从 `go.mod` 解析并精确安装/校验 Go、cache 测试/race/vet、`verify.sh`、`scripts/check-decisions.sh`、file size、CI helper 脚本测试及二进制/身份 manifest 校验；测试失败必须停止，不得进入候选或正式发布。
 - 上游版本更新不等于项目发布：发现新稳定版并测试通过只生成验证/候选产物，不得自动移动 `latest` 或发布正式 Stable；上游稳定版未变化时不重复完整发布流程。
 
 **3. 候选身份记录与隔离**
 
-- 候选身份记录 `candidate-record-v1` 作为正式晋升的**唯一依据**；`:test` 是可变测试标签，不能作为发布身份。候选记录固定在对应 GitHub Pre-release（候选版本 tag，如 `v0.1.0-rc.1`）的验证资产中，至少记录：项目版本与 commit、候选版本、上游 stable tag/commit、Go 版本、build manifest SHA-256、候选镜像 digest/引用、二进制 SHA-256、平台、测试结果与 workflow run ID、候选状态与状态历史、审批记录（审批人、审批时间、GitHub Environment、workflow run 标识）。
-- 候选状态至少包含 `built`、`verified`、`approved`、`published`、`failed`；允许的转换仅为 `built→verified`（构建、测试通过且身份完整）、`built→failed`（构建或测试失败）、`verified→approved`（人工审批通过）、`verified→failed`（晋升前校验或发布失败）、`approved→published`（同一 digest 完成正式晋升及验证）、`approved→failed`（晋升或发布失败）。`failed` 与 `published` 为终态；禁止状态回退、`built` 直接进入 `approved`、`failed` 晋升；普通失败重试（构建/测试失败、候选身份错误、不满足恢复条件的失败）必须生成新的候选版本和记录，不得覆盖原失败记录；但 `formal_tag_created=completed` 且 digest 未确认不匹配等满足明确恢复条件的发布中断不是候选重试，原 `failed` 候选记录保持终态且不可改写，可在新 workflow run 中通过 `recovery-evidence-v1` 链对同一候选 digest/正式 OCI image tag 继续未完成步骤（详见 `phase-2c-design-freeze.md` §5.3 与 `candidate-record-v1-design.md` §3.6）。两条路径均不得覆盖原失败记录。只有身份核心字段完整、测试通过且状态为 `verified`/`approved` 的候选才可进入正式晋升；`failed` 或身份不一致的记录不可晋升；审批后 digest 校验失败必须 fail-closed 停止正式晋升并记录失败。身份核心字段在候选固化后不可变更。
+- 【历史条款：审批记录/状态历史/恢复链部分由 D60 取代；现行实现为 `candidate-record-v2`，`candidate-record-v1` 仅历史只读兼容且不自动转换】候选身份记录 `candidate-record-v1` 作为正式晋升的**唯一依据**；`:test` 是可变测试标签，不能作为发布身份。候选记录固定在对应 GitHub Pre-release（候选版本 tag，如 `v0.1.0-rc.1`）的验证资产中，至少记录：项目版本与 commit、候选版本、上游 stable tag/commit、Go 版本、build manifest SHA-256、候选镜像 digest/引用、二进制 SHA-256、平台、测试结果与 workflow run ID、候选状态与状态历史、审批记录（审批人、审批时间、GitHub Environment、workflow run 标识）。
+- 【历史条款：由 D60 删除，不再属于现行契约】候选状态至少包含 `built`、`verified`、`approved`、`published`、`failed`；允许的转换仅为 `built→verified`（构建、测试通过且身份完整）、`built→failed`（构建或测试失败）、`verified→approved`（人工审批通过）、`verified→failed`（晋升前校验或发布失败）、`approved→published`（同一 digest 完成正式晋升及验证）、`approved→failed`（晋升或发布失败）。`failed` 与 `published` 为终态；禁止状态回退、`built` 直接进入 `approved`、`failed` 晋升；普通失败重试（构建/测试失败、候选身份错误、不满足恢复条件的失败）必须生成新的候选版本和记录，不得覆盖原失败记录；但 `formal_tag_created=completed` 且 digest 未确认不匹配等满足明确恢复条件的发布中断不是候选重试，原 `failed` 候选记录保持终态且不可改写，可在新 workflow run 中通过 `recovery-evidence-v1` 链对同一候选 digest/正式 OCI image tag 继续未完成步骤（详见 `phase-2c-design-freeze.md` §5.3 与 `candidate-record-v1-design.md` §3.6）。两条路径均不得覆盖原失败记录。只有身份核心字段完整、测试通过且状态为 `verified`/`approved` 的候选才可进入正式晋升；`failed` 或身份不一致的记录不可晋升；审批后 digest 校验失败必须 fail-closed 停止正式晋升并记录失败。身份核心字段在候选固化后不可变更。
 - 测试候选（`:test`）、RC 候选与正式 Stable 通道严格隔离；自动触发（schedule、PR、workflow_dispatch 的非审批路径）不得写入 `latest`、正式项目 tag 或正式 GitHub Release。
-- 新发布流程使用 `publication-progress-v2` 记录正式晋升步骤顺序 `formal_tag_created` → `formal_tag_digest_verified` → `release_created` → `latest_updated`；`publication-progress-v1` 仅用于历史记录读取/验证，不得用于新候选、新晋升或新恢复流程。
+- 【历史条款：由 D60 删除，不再属于现行契约】新发布流程使用 `publication-progress-v2` 记录正式晋升步骤顺序 `formal_tag_created` → `formal_tag_digest_verified` → `release_created` → `latest_updated`；`publication-progress-v1` 仅用于历史记录读取/验证，不得用于新候选、新晋升或新恢复流程。
 
 **4. 正式晋升与人工审批**
 
-- 正式发布不得重新编译、重新构建镜像或把新产物称为已验证候选。必须基于已审批候选：验证候选记录/资产/manifest/镜像 labels 与内嵌二进制 → 通过 GitHub Environment（required reviewers）人工审批 → 对同一候选镜像 digest 添加正式 GHCR OCI image tag（如 `v0.1.0`）→ 校验 digest 未变化 → 校验项目 Git tag `refs/tags/v0.1.0` 目标 commit 等于候选 `identity.project.commit` → 创建正式 GitHub Release（先创建 Draft、上传发布前审计快照并校验，再发布 Release 并验证不可变发布状态；Draft 创建和上传不算 `release_created`）并复核资产 → 最后更新 `latest` 指向同一候选 digest 并验证。正式 Release 只保存发布前快照（`approved` 候选记录、审批证据、proof、发布前 progress 快照、manifest/checksums），四步全部完成后的最终 `published` 记录与全 completed progress 独立不可覆盖保存，不得回写 immutable Release；本地最终记录写入失败按 finalization 重试规则处理，不构成第五个外部发布步骤。
-- `release_created` 暂时无法确认（API/验证信息不足）必须保持 `pending`；已确认 Release 身份、Git project tag 目标 commit 或资产不匹配且无法在不修改已发布 Release 的前提下修复时标记不可恢复 `failed` 并禁止自动恢复；只有已发布 Release 身份/commit/资产验证通过且后续独立步骤未完成或可安全重新验证时才允许恢复；`latest_updated` 失败可在固定 digest、原始 proof 与原始 run 绑定不变时恢复。
+- 【历史条款：审批证据、proof、progress、最终 published 记录与双 ref 部分由 D60 删除；现行正式 Release 只保存发布前快照】正式发布不得重新编译、重新构建镜像或把新产物称为已验证候选。必须基于已审批候选：验证候选记录/资产/manifest/镜像 labels 与内嵌二进制 → 通过 GitHub Environment（required reviewers）人工审批 → 对同一候选镜像 digest 添加正式 GHCR OCI image tag（如 `v0.1.0`）→ 校验 digest 未变化 → 校验项目 Git tag `refs/tags/v0.1.0` 目标 commit 等于候选 `identity.project.commit` → 创建正式 GitHub Release（先创建 Draft、上传发布前审计快照并校验，再发布 Release 并验证不可变发布状态；Draft 创建和上传不算 `release_created`）并复核资产 → 最后更新 `latest` 指向同一候选 digest 并验证。正式 Release 只保存发布前快照（`approved` 候选记录、审批证据、proof、发布前 progress 快照、manifest/checksums），四步全部完成后的最终 `published` 记录与全 completed progress 独立不可覆盖保存，不得回写 immutable Release；本地最终记录写入失败按 finalization 重试规则处理，不构成第五个外部发布步骤。
+- 【历史条款：恢复证据链与 progress 由 D60 删除，不再属于现行契约】`release_created` 暂时无法确认（API/验证信息不足）必须保持 `pending`；已确认 Release 身份、Git project tag 目标 commit 或资产不匹配且无法在不修改已发布 Release 的前提下修复时标记不可恢复 `failed` 并禁止自动恢复；只有已发布 Release 身份/commit/资产验证通过且后续独立步骤未完成或可安全重新验证时才允许恢复；`latest_updated` 失败可在固定 digest、原始 proof 与原始 run 绑定不变时恢复。
 - 正式发布 job 使用独立权限与人工审批环境；自动 workflow 不具备写正式 tag/`latest` 的权限。无可验证候选或审批记录时 fail-closed，不得回退为重新构建。
 - 失败与回滚以不可变候选/正式 digest 和前一个正式版本为准；不得覆盖已有正式 tag；部分推送/发布失败必须明确报告状态与已推进 tag。
 
@@ -823,6 +826,19 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 **补充删除：** 独立 `promotion-proof-v1.json` 资产及其 schema、生成和校验要求；正式 OCI image tag 必须指向预期候选 digest 的约束仍保留，不新增替代 proof schema 或证明机制。
 
 范围：仅修改 `docs/review/phase-2c-design-freeze.md`、`docs/review/candidate-record-v1-design.md`、`docs/review/release-system-freeze.md` 与本文档；不修改代码、测试、workflow、Dockerfile、配置或已收口的 2C-A/B/C 实现；不执行 Git、GitHub、GHCR 或远程操作。
+
+> 2026-12-22 实施状态补充：D60 简化后的本地实现已采用 `candidate-record-v2`（旧 `candidate-record-v1` 仅历史只读兼容、不自动转换）；`candidate-image.yml` / `promote-release.yml` 与离线契约测试已按 D60/D61 收口，真实 Actions/GHCR/Immutable Release 远程验收仍 Pending。
+
+### D61 上游版本固定为最新已正式发布稳定 Release（Accepted）
+
+状态：**Accepted（2026-12-22，维护者批准，覆盖原 2C-D4 中允许手动指定旧 stable 版本的能力）。**
+
+1. Test Image、Candidate 与正式定时更新只使用 Cloudflare 官方**最新已正式发布**的稳定版 `x.y.z`；不得人为指定旧版本，不得使用未正式发布的 tag、main/master tip、RC/preview/dev。
+2. 正式发布状态必须以 GitHub Releases API 为证据：只接受 `draft=false`、`prerelease=false` 且存在 `published_at` 的 release；无法查询、返回异常或无法确认发布状态时 fail-closed，不得回退旧版本。Git tag 名称符合 `x.y.z` 不等于已正式发布。
+3. 选定 release tag 后，从 Git tags 解析对应 commit（annotated tag 取 peeled commit，lightweight tag 取指向 commit），固定 tag + commit 作为本次构建快照；tag/commit 无法对应时 fail-closed。
+4. 一次构建只解析一次快照，后续组装、测试、manifest 与镜像元数据使用同一 snapshot；构建脚本必须显式提供 tag 与 `EXPECTED_UPSTREAM_COMMIT`，缺失快照信息时 fail-closed。
+5. `upstream.lock` 保留为本项目维护基线，不决定构建版本、不提供 Go 版本回退；Go 版本从固定快照的 `.build/<tag>/go.mod` 读取。build manifest 的 `lock_sha256` 仅记录维护基线文件摘要，不属于构建上游身份快照。
+6. 不改变 Candidate → Promote 的制品身份、digest 与 `release-promotion` 审批规则；Promote 不重新解析上游版本或重建候选镜像。
 
 ## 3. 已确认的决策（2026-12-05）
 

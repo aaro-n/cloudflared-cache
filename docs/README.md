@@ -153,7 +153,7 @@
 - 验证（2026-12-12）：在 `2026.12.0` / commit `735442ba...` / Go 1.27.4 上执行 `./scripts/verify.sh 2026.12.0` 通过（覆盖 T4a–T4f + T5 测试）；另执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go test -race -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go vet ./cache/...`。当前工作区 HEAD `cf55a72` 且包含本冻结包文档改动，未提交，不是 CI artifact；合并前须在目标提交上重跑。详见 `docs/verification.md`。
 - 历史文档说明：`architecture-review/`、`phase0-recon.md`、`docs/audits/`、带日期的验证/实施记录保留其原始基线，不回写；当前验收基线以 D51 和 `upstream.lock` 为准。
 - 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口；PD-02/12/17 等在对应后续阶段决定。T9 PROBE Deferred。
-- 上游 CI/每日同步 PR、漏洞扫描和完整发布流程尚未落地；test-image/release-image 工作流已存在。
+- 上游 CI/每日同步 PR、漏洞扫描和完整发布流程尚未落地；workflow 为 test-image / candidate-image / promote-release（legacy release-image 远程已禁用，本地文件保留待新流程验收后删除）。
 
 ## 文档变更记录
 

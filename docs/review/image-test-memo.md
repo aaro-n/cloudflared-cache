@@ -2,7 +2,7 @@
 
 本说明用于在**独立测试环境**验证测试候选镜像，**不影响生产隧道或现有数据**。当前目标是实机验证缓存核心链路（MISS/HIT、变体、再验证/失效、并发、恢复、生命周期），不是发布 0.1.0，也不创建正式 Release。
 
-- 测试候选上游（每次运行动态固定）：`test-image.yml` 每次运行以 `./scripts/detect-upstream.sh` 发现的最新 stable 为候选，并在该次运行内固定 tag、commit 与官方基础镜像 digest；不固定跟随某一版本。`upstream.lock` 当前记录维护基线 `2026.12.0` / `735442ba3f83806cb7e9c350d94b1b3904de1638`（仅作基线与 manifest 身份记录，不阻止测试镜像跟随最新 stable）；2026-12-18 本地检测 latest 为 `2026.12.2` / `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`（`changed=true`）。
+- 测试候选上游（每次运行动态固定）：`test-image.yml` 每次运行以 `./scripts/detect-upstream.sh` 发现的最新 stable 为候选，并在该次运行内固定 tag、commit 与官方基础镜像 digest；不固定跟随某一版本。`upstream.lock` 当前记录维护基线 `2026.12.0` / `735442ba3f83806cb7e9c350d94b1b3904de1638`（仅作基线与 manifest `lock_sha256` 摘要记录，不决定构建版本、不阻止测试镜像跟随最新 stable）；2026-12-18 本地检测 latest 为 `2026.12.2` / `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`（`changed=true`）。
 - 测试镜像（已确认）：`ghcr.io/aaro-n/cloudflared-cache:test`（仅测试标签；不覆盖 `:latest` 或 `:v<upstream>-cache.<n>` 正式标签）。
 - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:latest` 与 `:v<upstream>-cache.<n>`（本说明不涉及，不创建 Release）。
 - 完整测试矩阵与验收基线以 `docs/testing.md`、`docs/requirements.md`、`docs/feature-status.md` 为准；本说明只做部署与实机操作编排，不维护第二份测试规范。

@@ -1,10 +1,10 @@
 # 发布系统契约冻结（0.1.0 起）
 
-- 日期：2026-12-19（阶段 0 冻结）；2026-12-20（阶段 2C-0 顺序修订）；2026-12-21（D60 简化修订，待独立复审）
-- 修订：2026-12-21 按 D60 简化 Candidate Record 职责、删除独立审批证据、删除自定义 progress/recovery/completion/双 ref 机制、取消 Promote 通用编译禁令；详见 `docs/review/phase-2c-design-freeze.md`
-- 状态：Accepted（维护者批准阶段 0 冻结；对应 D59，并按 D60 修订）
+- 日期：2026-12-19（阶段 0 冻结）；2026-12-20（阶段 2C-0 顺序修订）；2026-12-21（D60 简化修订）；2026-12-22（D61 上游版本选择修订）
+- 修订：2026-12-21 按 D60 简化 Candidate Record 职责、删除独立审批证据、删除自定义 progress/recovery/completion/双 ref 机制、取消 Promote 通用编译禁令；2026-12-22 按 D61 固定最新已正式发布 stable；详见 `docs/review/phase-2c-design-freeze.md`
+- 状态：Accepted（维护者批准阶段 0 冻结；对应 D59，并按 D60、D61 修订；Candidate/Promote 本地实现与离线契约测试已收口，真实 Actions/GHCR/Release 远程验收仍 Pending）
 - 范围：发布身份、版本命名、上游稳定版选择、统一构建验证、候选记录、测试/RC/Stable 隔离、正式晋升与人工审批、失败回滚
-- 关联决策：D40（独立组装模型）、D41（固定 digest 镜像 + COPY 二进制方向，命名/流程由 D59 取代）、D51（0.1.0 基线由 D59 取代）、D59、D60、D52/D57（Linux-only 与平台边界）
+- 关联决策：D40（独立组装模型）、D41（固定 digest 镜像 + COPY 二进制方向，命名/流程由 D59 取代）、D51（0.1.0 基线由 D59 取代）、D59、D60、D61、D52/D57（Linux-only 与平台边界）
 - 阶段 0 边界：**只冻结契约与文档**；不修改 workflow、脚本、Dockerfile、构建系统、`cache/`、`patches/`、`.build/` 或 `upstream.lock`
 
 > **D60 简化修订（2026-12-21，现行）：**
@@ -41,18 +41,19 @@
 
 ## 2. 上游稳定版选择
 
-1. 只接受 Cloudflare 官方已发布的最新或显式指定 `x.y.z` 稳定发行版。
-2. 通过 `scripts/detect-upstream.sh` 从官方仓库 tags 解析 `refs/tags/x.y.z` 与其 peeled commit；`x.y.z` 正则天然排除 `-rc`/prerelease 与 `^{}` 行。
-3. 明确排除 `main`/`master` 分支 tip、RC、preview、非正式 tag，不因上游分支出现新提交而触发发布流程。
+1. 只接受 Cloudflare 官方**最新已正式发布**的 `x.y.z` 稳定发行版；不得手动指定旧稳定版（2026-12-22 D61 覆盖原 2C-D4 的显式旧版本能力）。
+2. 通过 `scripts/detect-upstream.sh` 先以 GitHub Releases API 验证正式发布状态（`draft=false`、`prerelease=false` 且存在 `published_at`），再从官方仓库 Git tags 解析该 tag 的 peeled commit；`x.y.z` 正则排除 `-rc`/prerelease 与 `^{}` 行。Git tag 存在不等于已正式发布，API 失败或无法确认时 fail-closed、不得回退旧版本。
+3. 明确排除 `main`/`master` 分支 tip、RC、preview、非正式 tag 与未发布 Release 的 tag，不因上游分支出现新提交而触发发布流程。
 4. 单次构建 run 只解析一次 tag 与 commit，并将解析结果固定传给组装、测试、候选与发布全部步骤；后续步骤不得重新解析浮动 tag。
 5. 上游稳定版未变化时不重复执行完整发布流程。
 6. 上游发布新稳定版只触发适配验证与候选生成，**不等于项目发布**；不得自动移动 `latest` 或发布正式 Stable。
 
-现状记录（阶段 0 只读核对）：
+现状记录（2026-12-22 D61 实施后）：
 
-- `scripts/detect-upstream.sh` 已实现稳定版 tag 选择、peeled commit 解析与 `changed` 信息输出；`upstream.lock` 不一致不阻断运行（维护基线语义），符合上述分离原则。
+- `scripts/detect-upstream.sh` 通过 GitHub Releases API 校验正式发布状态后选择最新已发布 stable，并从 Git tags 解析 peeled/lightweight commit；`changed` 输出为信息性（与 `upstream.lock` 维护基线比较），不阻断运行，也不用于选择构建版本。
 - `.github/workflows/test-image.yml` 已按 run 固定 `UPSTREAM_TAG`/`UPSTREAM_COMMIT`/`EXPECTED_UPSTREAM_COMMIT`，并从 `.build/$UPSTREAM_TAG/go.mod` 解析 Go 版本。
-- `.github/workflows/release-image.yml` 仍存在审查发现的 P1/P2 项（固定 Go `1.27.4`、门禁弱于测试镜像、schedule/dispatch 直接推送 `latest`、旧 tag 命名等），由后续阶段修复，不在本阶段改动。
+- `.github/workflows/release-image.yml`（legacy）：**远程已禁用（P0-A 维护者确认的外部证据，本地只读审查无法独立核验）；本地文件按 2C-D7 保留，等待新流程远程验收后删除**。本地文件仍保留审查发现的 P1/P2 项（固定 Go `1.27.4`、门禁弱于测试镜像、schedule/dispatch 直接推送 `latest`、旧 tag 命名等），不再属于新正式路径；test-image / candidate-image / promote-release 不得调用它或 `image-identity.sh publish-release`，本地 P0-B 契约测试覆盖该隔离。
+- `.github/workflows/candidate-image.yml` 与 `.github/workflows/promote-release.yml`：本地实现与 `scripts/test-ci-release-workflow.sh` 离线契约测试已收口（Candidate 只发布 candidate tag/Pre-release，Promote 经 `release-promotion` Environment 复用 candidate digest、验证 immutable Release 后更新 `latest`）；真实 GitHub Actions / GHCR / Immutable Release 远程验收仍 Pending（O-3/O-6）。
 
 ## 3. 统一构建与验证门禁
 
@@ -60,7 +61,7 @@
 
 统一流程至少包含：
 
-1. 查询并固定官方稳定版 tag/commit（显式指定版本时同样校验为已发布稳定版）。
+1. 查询并固定官方最新已发布稳定版 tag/commit（必须验证 GitHub Release 已正式发布；不接受手动指定旧版本）。
 2. 按固定 commit 拉取上游源码组装：复制 `cache/`、应用 `patches/`（`scripts/assemble.sh`，校验 `EXPECTED_UPSTREAM_COMMIT`）。
 3. 从组装后的 `go.mod` 解析 Go 版本（要求 `x.y.z`），精确安装并校验实际 Go 版本；不得使用本地默认 Go，也不得固定旧版本。
 4. 执行完整门禁：
@@ -77,7 +78,9 @@
 5. 生成可追溯测试结果与 build manifest；任何门禁失败必须停止，不得进入候选或正式发布。
 6. 构建/验证逻辑集中复用，候选推送与正式晋升分开；不为抽象拆成多层复杂 workflow，避免跨 job artifact/permission 边界不清。
 
-## 4. 候选记录（`candidate-record-v1`）
+## 4. 候选记录（`candidate-record-v1` 历史只读；现行实现为 `candidate-record-v2`）
+
+> 2026-12-21 D60 简化后，现行 `scripts/candidaterecord` 使用并校验 `candidate-record-v2`；旧 `candidate-record-v1` 仅作历史只读兼容，不自动转换，不用于新 Candidate / Promote 流程。本节以下 `candidate-record-v1` 文字保留为原设计记录。
 
 1. 候选记录是候选制品身份与验证结果的记录，用于正式晋升前核对候选制品；可变的 `:test` 标签和 `:latest` 标签不得作为身份证据。
 2. 候选记录固定在对应该候选版本（如 `v0.1.0-rc.1`）的 GitHub Pre-release 验证资产中，保留信息至少包含：

@@ -96,21 +96,21 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── scripts/                  # 上游检测/组装/门禁、buildmanifest、imageidentity
 ├── .github/                  # test-image/release-image 工作流（真实 CI/GHCR/Release 验证 Pending）
 ├── docs/                     # 需求、决策、架构、配置、测试、运维、功能状态与上游维护
-├── upstream.lock             # 上游 tag + commit + go 版本
+├── upstream.lock             # 维护基线（不决定构建快照）
 ├── .build/                   # 组装产物与上游代码（git 忽略）
 └── README.md
 ```
 
 `cache/` 是本仓库的自有包；组装时复制到上游模块内，成为 `github.com/cloudflare/cloudflared/cache`，因此 `go build ./...`、`go test ./...` 按普通包工作，不需要 `replace`/`go.work`/overlay。当前仓库有 6 个补丁文件（0001–0006）与 `patches/series`，每次组装都必须重新验证补丁。
 
-上游代码不进入本仓库：目标流程是按 `upstream.lock` 的 tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41）。test-image/release-image 工作流已存在；自动上游同步 PR 已 `Abandoned`；真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行，不得宣称已验证）。
+上游代码不进入本仓库：目标流程是按 `detect-upstream.sh` 从 GitHub Releases 校验并固定的最新已正式发布 stable tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41/D61）。`upstream.lock` 仅作维护基线，不决定构建版本。test-image/release-image 工作流已存在；自动上游同步 PR 已 `Abandoned`；真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行，不得宣称已验证）。
 
 ## 构建与测试
 
 仓库不含上游代码。先组装，再构建/测试：
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/assemble.sh 2026.12.0
+GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
 cd .build/2026.12.0
 GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build ./...
 GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test ./cache/...
