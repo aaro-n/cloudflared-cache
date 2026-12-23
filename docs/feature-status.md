@@ -70,8 +70,8 @@
 | 构建身份记录（`build-input-manifest-v1`） | `Accepted`（随 ACC-2B-1/2） | `scripts/buildmanifest/main.go` + `main_test.go`；workflows `write → build → finalize → verify` | 本地测试通过；真实 Actions 未验证 |
 | 镜像身份记录（历史 `image-identity-record-v1`；现行 `image-identity-record-v2`） | `Accepted`（随 ACC-2B-3；现行实现为 v2） | `scripts/imageidentity/main.go`（`record`/`verify-record`）；`scripts/image-identity.sh`；`docs/acceptance/ACC-2B-3-acceptance.md` | 历史验收记录保留 v1 事实；当前 workflow/校验使用 `image-identity-record-v2`；记录不是数字签名；真实 Registry/push 执行未验证 |
 | identity bundle（`SHA256SUMS` + manifest + record + binary） | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`（`verify-bundle`）、`scripts/image-identity.sh`、`scripts/test-ci-scripts.sh` | 本地 fake docker/gh 集成测试通过；真实 Release 未验证 |
-| Test / Candidate / Promote workflow 绑定 | `Accepted`（代码/本地契约测试） | `.github/workflows/test-image.yml`、`.github/workflows/candidate-image.yml`、`.github/workflows/promote-release.yml`、`scripts/test-ci-scripts.sh`、`scripts/test-ci-release-workflow.sh`、`scripts/test-ci-candidate-workflow.sh`、`scripts/test-ci-ancestry-git.sh`、`docs/acceptance/ACC-2B-acceptance.md`、`ACC-2B-3-acceptance.md` | test-image 与 Candidate/Promote 本地代码与离线契约测试通过，含 Candidate main-only、Promote main-ancestry 与双阶段 image/project repository 绑定；legacy `.github/workflows/release-image.yml` 远程已禁用（P0-A 外部证据，本地无法核验），文件按 2C-D7 保留待新流程验收后删除；真实 GitHub Actions、Registry、镜像构建/推送、Release 验证未执行（`Pending`，不标 Abandoned，见 §4.2） |
-| 只读 upstream-check 定时检查与 Workers AI 兼容性门禁 | `Implemented / Pending Review` | `.github/workflows/upstream-check.yml`、`.github/workflows/ai-gate-check.yml`、`scripts/upstream-watch.sh`、`scripts/check-project-release.sh`、`scripts/ai-compatibility-gate.sh`、`scripts/ai-gate-validate.sh`、`scripts/ai-gate-lib.sh`、`scripts/candidaterecord/upstream_inspect.go`；`scripts/candidaterecord/upstream_inspect_test.go`、`scripts/test-ci-upstream-watch.sh`、`scripts/test-ci-ai-gate.sh` | 只读 schedule + main manual 检查；正式项目 Release 前置、OCI manifest/index+config（不下载 layers）、tag+SHA 比较；真实 Cloudflare Workers AI `/ai/run` 检查（HTTP/`success`/`result.response`/模型 JSON/Gate schema，全部异常 UNCERTAIN；PASS/FAIL/UNCERTAIN 仅只读评估）；不构建/不创建 Candidate/不触发 Promote/不写正式 tag/latest；离线 fake API/Registry 测试通过，真实 GitHub Actions/GHCR/Release 与真实 AI 调用验收 `Pending`，见 `docs/review/upstream-watch-design.md` |
+| Test / Candidate / Promote workflow 绑定 | `Accepted`（代码/本地契约测试 + 2026-12-23 首次远程验证） | `.github/workflows/test-image.yml`、`.github/workflows/candidate-image.yml`、`.github/workflows/promote-release.yml`、`scripts/test-ci-scripts.sh`、`scripts/test-ci-release-workflow.sh`、`scripts/test-ci-candidate-workflow.sh`、`scripts/test-ci-ancestry-git.sh`、`docs/acceptance/ACC-2B-acceptance.md`、`ACC-2B-3-acceptance.md` | test-image 与 Candidate/Promote 本地代码与离线契约测试通过，含 Candidate main-only、Promote main-ancestry 与双阶段 image/project repository 绑定；2026-12-23 首次远程验证通过（test-image `51378308090`、candidate-image `51379496933`、promote-release `51381240541`/recover `51383614485`）；legacy `.github/workflows/release-image.yml` 远程已禁用，文件按 2C-D7 保留待验收后删除；详细证据见 §4.2 |
+| 只读 upstream-check 定时检查与 Workers AI 兼容性门禁 | `Implemented`（2026-12-23 首次远程验证） | `.github/workflows/upstream-check.yml`、`.github/workflows/ai-gate-check.yml`、`scripts/upstream-watch.sh`、`scripts/check-project-release.sh`、`scripts/ai-compatibility-gate.sh`、`scripts/ai-gate-validate.sh`、`scripts/ai-gate-lib.sh`、`scripts/upstream-change-summary.sh`、`scripts/candidaterecord/upstream_inspect.go`；`scripts/candidaterecord/upstream_inspect_test.go`、`scripts/test-ci-upstream-watch.sh`、`scripts/test-ci-ai-gate.sh` | 只读 schedule + main manual 检查；正式项目 Release 前置、OCI manifest/index+config（不下载 layers）、tag+SHA 比较；真实 Cloudflare Workers AI `/ai/run` 检查（含只读 upstream compare 变更摘要与补丁目标 diff；异常统一 UNCERTAIN；PASS/FAIL/UNCERTAIN 仅只读评估）；不构建/不创建 Candidate/不触发 Promote/不写正式 tag/latest；离线 fake API/Registry 测试通过；2026-12-23 真实 `ai-gate-check` 返回合法 PASS（run `51378328818`），upstream-check 在无正式 Release 时 `no_project_release`（`51363200331`，未访问 GHCR），正式 Release 后 `skip_unchanged`（`51384616707`），见 `docs/review/upstream-watch-design.md` |
 
 ## 4. 已放弃（Abandoned）功能
 
@@ -100,19 +100,19 @@
 | PD-02 / PD-04 `evidence_status` | 历史事实：`needed`（未取得） | 缺失的外部证据从未取得，不得声称已补齐；D57 已接受该证据缺口。 | Decision Register / evidence.md 保留历史字段与事实，不改为 sufficient/completed。 |
 | E-002 / E-003 外部采样执行（含测试隧道部署、观测代理、GTS/Edge 真实采样、ACC-2A 采样执行） | 不在 0.1.0 范围（非产品功能；不作为 0.1.0 阻断） | 采样执行不再属于 0.1.0 工作范围；不影响 PD-02/PD-04 已接受的保守行为与 RCP-05 状态。 | 不部署、不采样、不作为 0.1.0 交付阻断；保留 `e002-*`/`e003-*` 计划、ACC-2A Accepted 方案与历史文档。 |
 
-## 4.2 待执行的验收、质量门禁与发布验证（Pending）
+## 4.2 验收、质量门禁与发布验证
 
-以下为验证/发布交付证据，**不是未实现产品功能，不得标 Abandoned**；当前未执行或未关闭：
+以下为验证/发布交付证据，**不是未实现产品功能，不得标 Abandoned**；已完成项给出远程运行证据，未完成项保持 `Pending`：
 
 | 项目 | 状态 | 说明 |
 | --- | --- | --- |
 | T11 完整 v1 强化、性能基准与发布前运维门槛 | `Pending` | 完整 v1 阶段的质量/性能/运维门禁；不属于 0.1.0（M0 受控试点）准入条件（见 `schedule.md` §2/§4）。已实现的故障注入、race 与存储测试证据保留在对应功能下；不恢复完整 T11 范围。 |
 | T13 GoToSocial 真实端到端验证 | `Pending` | 0.1.0 只要求最小真实环境验证：GoToSocial `/assets` smoke 与 `/fileserver` 默认零读写（`schedule.md` §2 M0 专用门禁），当前未执行；完整 GTS-001..006/上游回归属于后续完整 v1 范围。不得声称 E2E 已通过。 |
 | 漏洞扫描（依赖/安全质量门禁） | `Pending` | 未执行；与 SBOM/cosign/SLSA 等供应链增强不同，属于待执行质量门禁。 |
-| GitHub Actions 实际运行验证 | `Pending` | 工作流代码已实现并通过本地静态/模拟测试；真实 Actions 运行未执行，不得宣称已验证。 |
-| GHCR 镜像构建、推送及 Digest 验证 | `Pending` | 构建/推送/digest 真实流程未执行；本地脚本/断言测试通过不等于已执行。 |
-| Release 流程验证 | `Pending` | 真实 Release 创建/上传/下载/校验与 Candidate → Promote（含 `release-promotion` Environment、Immutable Release、GHCR 同 digest retag）未执行；本地 workflow 代码与离线契约测试（`scripts/test-ci-release-workflow.sh`）已具备，但不等于远程验收通过；legacy `release-image.yml` 远程已禁用（P0-A 外部证据），删除仍 Pending。 |
-| 只读 upstream-check 与 Workers AI 远程验收 | `Pending` | `upstream-check.yml`、`ai-gate-check.yml` 与离线 fake API/fake Registry/fake Cloudflare 测试已在本地产出；真实 schedule/manual Actions、GHCR 只读访问、正式 Release 前置、无 layer 下载与真实 Cloudflare Workers AI 调用仍需远程验证；不得以本地 fake 测试代替真实 AI 结果或声称已通过远程验收。 |
+| GitHub Actions 实际运行验证 | `Implemented` | 2026-12-23 首次远程验证通过：test-image run `51378308090`（commit `1e1f5d7`）、ai-gate-check run `51378328818`、candidate-image run `51379496933`、promote-release run `51381240541`/`51383614485`、upstream-check run `51384616707`；证明 Actions 编排、门禁与发布链可实际运行。 |
+| GHCR 镜像构建、推送及 Digest 验证 | `Implemented` | 2026-12-23 远程验证通过：`:test` 发布成功；Candidate `v0.1.0-rc.1` 与正式 `v0.1.0`/`latest` 均指向 digest `sha256:e8e0d414511080c73a7780250a034cadcb75b04fc16275b691d1459d15b6d37d`；upstream-check 只读 `latest` manifest/config 返回 `skip_unchanged`。 |
+| Release 流程验证 | `Implemented` | 2026-12-23 首次正式发布完成：Candidate Pre-release `v0.1.0-rc.1` → `release-promotion` Environment 审批 → 正式 OCI tag `v0.1.0` 同 digest、Git project tag `v0.1.0` 指向 `1e1f5d7`、GitHub Release `v0.1.0` 非 Draft/非 Pre-release 且 `immutable: true`、4 个冻结资产通过 `gh release verify`/`verify-asset`；首次 Promote 因 attestation 尚未就绪在 immutable verify 失败，按既定幂等 `mode=recover` 重验通过并最后由同一 digest 更新 `latest`。legacy `release-image.yml` 仍保持隔离，删除仍 Pending。 |
+| 只读 upstream-check 与 Workers AI 远程验收 | `Implemented` | 2026-12-23 远程验证通过：`ai-gate-check` 真实 Cloudflare Workers AI 返回合法 `PASS`（run `51378328818`）；正式 Release 前 upstream-check run `51363200331` 返回 `no_project_release`（未访问 GHCR）；正式 Release 后 upstream-check run `51384616707` 读取 `latest` 返回 `skip_unchanged`；均保持只读且不自动创建 Candidate/Promote/latest。 |
 
 ## 5. 0.1.0（M0 受控试点）当前范围与阻断
 
@@ -126,7 +126,7 @@
 2. T7 保留的过程偏差：阶段 7 TDD 红灯证据缺失（P3 留档，不改变 `Accepted` 结论）；生产维护已覆盖退休回收、普通 bodyRetry、trashRetry 与 ENOSPC/EDQUOT writable 恢复；PD-02/PD-04 外部采样不在 0.1.0 范围，不再是 0.1.0 交付阻断，但不得声称缺失证据已取得。
 3. CFG-006 已 Accepted 但保留证据边界：cache 层已有 C6-MC-10 解码镜像与 `SetupWithSources → Engine.Config/StoreReady` 接线测试，组装二进制已验证非法主 YAML/重复 `cache:` fail-fast；`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3。
 3a. D55/F1：`Engine.Close` 在 ctx 约束下等待 sampler 退出（无 deadline 时 5s 上限），停止后 tick 不再写快照；Orchestrator `CloseBounded`/`WaitForShutdown` 集成测试仍受 B-4 约束保留为 P3 证据限制。
-4. 发布交付验证（`Pending`，未执行）：GitHub Actions 实际运行验证、GHCR 镜像构建/推送/Digest 验证、Release 流程验证；未执行前不得宣称发布链已验证。
+4. 发布交付验证（已完成，2026-12-23）：GitHub Actions 实际运行、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 与 `latest` 更新已完成首次远程验证（test-image `51378308090`、ai-gate-check `51378328818`、candidate-image `51379496933`、promote-release `51381240541`/recover `51383614485`、upstream-check `51384616707`；正式 digest `sha256:e8e0d414511080c73a7780250a034cadcb75b04fc16275b691d1459d15b6d37d`）；legacy `release-image.yml` 删除仍 Pending。
 5. T13 最小真实环境验证（`Pending`，未执行）：GoToSocial `/assets` smoke 与 `/fileserver` 默认零读写（`schedule.md` §2 M0 专用门禁）；完整 T13 E2E 属于后续范围，不因 0.1.0 恢复。不得冒充已完成。
 5a. T11 完整 v1 强化/性能基准属于完整 v1 阶段（`schedule.md` §2/§4），**不是 0.1.0 准入条件**；0.1.0 不恢复完整 T11 范围。
 5b. D58 VPS 真实环境验证（`Pending`，未执行）：验证 `X-Cloudflared-Cache` 三态标头、`TUNNEL_CACHE_STATUS_HEADER=false`、伪造头清理、关键结构化日志及存储降级/恢复行为；未执行前不得将 D58 标为 `Accepted`。
