@@ -157,6 +157,13 @@ case "$http_code" in
 	*) http_code="000" ;;
 esac
 if [ "$http_code" != "200" ]; then
+	err_code=""
+	if jq -e '((.errors | type) == "array") and ((.errors | length) > 0) and ((.errors[0].code | type) == "number")' "$response_file" >/dev/null 2>&1; then
+		err_code="$(jq -r '.errors[0].code' "$response_file")"
+	fi
+	if [ -n "$err_code" ]; then
+		emit_uncertain "Cloudflare API HTTP status ${http_code} (error code ${err_code})" "$evaluator"
+	fi
 	emit_uncertain "Cloudflare API HTTP status ${http_code}" "$evaluator"
 fi
 
