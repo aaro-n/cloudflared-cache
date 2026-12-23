@@ -57,6 +57,9 @@ if [ -n "${FAKE_CF_CAPTURE_DIR:-}" ]; then
 	if [ -n "$header_file" ] && [ -f "$header_file" ] && grep -Eq '^Authorization: Bearer [^[:space:]]+$' "$header_file"; then
 		printf 'present\n' > "$FAKE_CF_CAPTURE_DIR/auth-header-present"
 	fi
+	if [ -n "$header_file" ] && [ -f "$header_file" ] && grep -Eq '^cf-aig-gateway-id: [^[:space:]]+$' "$header_file"; then
+		printf 'present\n' > "$FAKE_CF_CAPTURE_DIR/gateway-header-present"
+	fi
 fi
 if [ "${FAKE_CF_CURL_RC:-0}" != 0 ]; then
 	exit "$FAKE_CF_CURL_RC"
@@ -88,6 +91,14 @@ set_model_response() {
 	jq -n --arg response "$model_output" \
 		'{success:true,errors:[],messages:[],result:{response:$response}}' > "$RESP"
 }
+set_model_response_object() {
+	jq -n --argjson response "$1" \
+		'{success:true,errors:[],messages:[],result:{response:$response}}' > "$RESP"
+}
+set_model_response_choices_only() {
+	jq -n --arg content "$1" \
+		'{success:true,errors:[],messages:[],result:{choices:[{index:0,message:{role:"assistant",content:$content}}]}}' > "$RESP"
+}
 gate_run() {
 	( cd "$ROOT" && env -i \
 		PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
@@ -116,16 +127,17 @@ run_and_validate() {
 reset_gate
 set_model_response '{"result":"PASS","reason":"no known compatibility issue"}'
 result="$(run_and_validate "PASS case")"
-if [ "$result" = "PASS" ] &&
-	jq -e --arg model "$MODEL" --arg gateway "$GATEWAY" '
+	if [ "$result" = "PASS" ] &&
+	jq -e --arg model "$MODEL" '
 		.model == $model and
 		(.input.max_tokens | type) == "number" and
 		(.input.messages | length) == 2 and
 		(.input.messages[0].role == "system") and
 		(.input.messages[1].role == "user") and
-		(.options.gateway.id == $gateway)
+		(.options == null)
 	' "$CAP/request.json" >/dev/null 2>&1 &&
 	[ -f "$CAP/auth-header-present" ] &&
+	[ -f "$CAP/gateway-header-present" ] &&
 	grep -Fq -- "--header @$TMP" "$LOG" &&
 	! grep -Fq "$SECRET" "$LOG"; then
 	ok "AI gate: PASS response parsed, request format valid, token not exposed"
@@ -139,6 +151,46 @@ if jq -e --arg evaluator "cloudflare-workers-ai/$MODEL" '
 	ok "AI gate: output matches strict Gate schema with evaluator and digest"
 else
 	bad "AI gate: output schema invalid: $(cat "$OUT")"
+fi
+
+# --- Object-valued result.response (Cloudflare parses JSON model output) -----
+reset_gate
+set_model_response_object '{"result":"PASS","reason":"object response parsed"}'
+result="$(run_and_validate "object response")"
+if [ "$result" = "PASS" ] &&
+	jq -e '.result == "PASS" and .reason == "object response parsed"' "$OUT" >/dev/null 2>&1; then
+	ok "AI gate: object-valued result.response accepted"
+else
+	bad "AI gate: object-valued result.response not accepted: $result"
+fi
+
+reset_gate
+set_model_response_object '{"result":"UNCERTAIN","reason":"insufficient evidence"}'
+result="$(run_and_validate "object UNCERTAIN")"
+if [ "$result" = "UNCERTAIN" ] &&
+	jq -e '.result == "UNCERTAIN" and .reason == "insufficient evidence"' "$OUT" >/dev/null 2>&1; then
+	ok "AI gate: object-valued UNCERTAIN preserved"
+else
+	bad "AI gate: object-valued UNCERTAIN not preserved: $result"
+fi
+
+reset_gate
+set_model_response_object '{"result":"PASS","reason":"x","extra":1}'
+if [ "$(run_and_validate "object extra key")" = "UNCERTAIN" ]; then
+	ok "AI gate: object response with extra keys rejected"
+else
+	bad "AI gate: object response with extra keys accepted"
+fi
+
+# --- Choices-only fallback response shape -----------------------------------
+reset_gate
+set_model_response_choices_only '{"result":"FAIL","reason":"choices fallback"}'
+result="$(run_and_validate "choices fallback")"
+if [ "$result" = "FAIL" ] &&
+	jq -e '.result == "FAIL" and .reason == "choices fallback"' "$OUT" >/dev/null 2>&1; then
+	ok "AI gate: choices message content fallback accepted"
+else
+	bad "AI gate: choices message content fallback failed: $result"
 fi
 
 # --- FAIL / UNCERTAIN model states ------------------------------------------

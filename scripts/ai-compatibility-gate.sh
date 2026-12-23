@@ -123,7 +123,6 @@ Evaluate compatibility and return only the JSON object."
 
 jq -n \
 	--arg model "$CF_AI_MODEL" \
-	--arg gateway "$CF_AI_GATEWAY_ID" \
 	--arg system "$system_message" \
 	--arg user "$user_message" \
 	'{
@@ -134,10 +133,12 @@ jq -n \
 				{role: "user", content: $user}
 			],
 			max_tokens: 512
-		},
-		options: {gateway: {id: $gateway}}
+		}
 	}' > "$request_file"
-printf 'Authorization: Bearer %s\n' "$CF_API_TOKEN" > "$header_file"
+{
+	printf 'Authorization: Bearer %s\n' "$CF_API_TOKEN"
+	printf 'cf-aig-gateway-id: %s\n' "$CF_AI_GATEWAY_ID"
+} > "$header_file"
 
 endpoint="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/run"
 curl_rc=0
@@ -171,15 +172,36 @@ if ! jq -e '
 	(type == "object") and
 	(.success == true) and
 	((.errors | type) == "array") and
-	((.result | type) == "object") and
-	((.result.response | type) == "string") and
-	((.result.response | length) > 0)
+	((.result | type) == "object")
 ' "$response_file" >/dev/null 2>&1; then
 	emit_uncertain "Cloudflare API response is invalid or unsuccessful" "$evaluator"
 fi
-if ! jq -r '.result.response' "$response_file" > "$model_file" 2>/dev/null; then
-	emit_uncertain "cannot extract model output from Cloudflare response" "$evaluator"
-fi
+response_type="$(jq -r '.result.response | type' "$response_file" 2>/dev/null || printf 'null')"
+case "$response_type" in
+	string)
+		jq -r '.result.response' "$response_file" > "$model_file" 2>/dev/null ||
+			emit_uncertain "cannot extract model output from Cloudflare response" "$evaluator"
+		[ -s "$model_file" ] ||
+			emit_uncertain "Cloudflare API response result.response is empty" "$evaluator"
+		;;
+	object)
+		jq -c '.result.response' "$response_file" > "$model_file" 2>/dev/null ||
+			emit_uncertain "cannot extract model output from Cloudflare response" "$evaluator"
+		;;
+	*)
+		if jq -e '
+			((.result.choices | type) == "array") and
+			((.result.choices | length) > 0) and
+			((.result.choices[0].message.content | type) == "string") and
+			((.result.choices[0].message.content | length) > 0)
+		' "$response_file" >/dev/null 2>&1; then
+			jq -r '.result.choices[0].message.content' "$response_file" > "$model_file" 2>/dev/null ||
+				emit_uncertain "cannot extract model output from Cloudflare response" "$evaluator"
+		else
+			emit_uncertain "Cloudflare API response is missing model output" "$evaluator"
+		fi
+		;;
+esac
 if ! jq -es '
 	(length == 1) and
 	((.[0] | type) == "object") and
