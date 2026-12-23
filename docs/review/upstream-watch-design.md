@@ -36,11 +36,11 @@
    - 凭据仅通过环境变量传入（`GHCR_READ_TOKEN` 来自 Actions `GITHUB_TOKEN`）；日志、输出、错误均不包含 token。
 3. 调用 `scripts/detect-upstream.sh` 获取 Cloudflare 最新已正式发布 stable tag 与 peeled commit；不回退 `upstream.lock`。
 4. 同时比较 tag 与 revision：完全相同为 `skip_unchanged`；任一不同为 changed。
-5. changed 时先调用只读 `scripts/upstream-change-summary.sh` 通过 GitHub compare API 获取 `latest_tag...upstream_tag` 的有界变更摘要（commit 标题与文件路径），再调用 `scripts/ai-compatibility-gate.sh`（Cloudflare Workers AI）与 `scripts/ai-gate-validate.sh`：
+5. changed 时先调用只读 `scripts/upstream-change-summary.sh` 通过 GitHub compare API 获取 `latest_tag...upstream_tag` 的有界变更摘要（commit 标题、文件路径、补丁目标文件 diff），再调用 `scripts/ai-compatibility-gate.sh`（Cloudflare Workers AI）与 `scripts/ai-gate-validate.sh`：
    - 通过 GitHub Secrets 注入 `CF_API_TOKEN`、`CF_ACCOUNT_ID`，GitHub Variables 注入 `CF_AI_GATEWAY_ID`、`CF_AI_MODEL`；token 只经环境变量传入临时 header 文件（`umask 077`），不进入命令行参数、日志、输出或错误。
    - `POST https://api.cloudflare.com/client/v4/accounts/<CF_ACCOUNT_ID>/ai/run`，body 含 `model`、`input.messages`、`input.max_tokens`（`max_tokens=512`）；Gateway 通过 `cf-aig-gateway-id` 请求头发送。
    - 校验 HTTP 状态码必须为 200、Cloudflare `success == true`、`result` 为对象；从 `result.response`（字符串或对象）或 `result.choices[0].message.content` 回退提取模型输出，严格解析 JSON `{result,reason}`，结果仅允许 `PASS`、`FAIL`、`UNCERTAIN`（`BLOCKER` 仅作为历史兼容别名）。
-   - 模型输入包含上游身份、项目补丁目标文件与变更摘要；摘要缺失/非法在调用 API 前即 fail-closed 为 `UNCERTAIN`。
+   - 模型输入包含上游身份、项目补丁目标文件、项目补丁摘录与变更摘要（含补丁目标文件上游 diff）；摘要缺失/非法在调用 API 前即 fail-closed 为 `UNCERTAIN`。
    - 最终输出严格 Gate schema：`{result, reason, inputs_digest, evaluator}`；`inputs_digest` 覆盖比较输入与变更摘要，`evaluator` 为 `cloudflare-workers-ai/<CF_AI_MODEL>`（缺配置时为 `not-configured`）。
    - 配置缺失/非法、curl 超时或非零、HTTP 非 200、Cloudflare `success=false`、响应为空/非法 JSON、缺少模型输出、模型输出非法 JSON、Gate schema 非法、未知字段、非法 result 全部映射为 `UNCERTAIN`。
    - 只有合法 `PASS` 才允许进入后续人工 Candidate 步骤；`FAIL`/`UNCERTAIN` 均阻断。Watcher 本身仍不自动创建 Candidate 或触发 Promote：`PASS` 仅输出 `changed_ai_pass` 供人工启动 Candidate 使用。

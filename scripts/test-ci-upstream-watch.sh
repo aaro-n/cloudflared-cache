@@ -59,7 +59,7 @@ case " $* " in
 		if [ -n "${FAKE_UPSTREAM_COMPARE_FILE:-}" ]; then
 			cat "$FAKE_UPSTREAM_COMPARE_FILE"
 		else
-			printf '%s\n' '{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":"aaaaaaaaaaaa","message":"TUN-test: sample upstream change"}],"files":["cmd/cloudflared/tunnel/cmd.go"],"file_count":1}'
+			printf '%s\n' '{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":"aaaaaaaaaaaa","commit":{"message":"TUN-test: sample upstream change"}}],"files":[{"filename":"cmd/cloudflared/tunnel/cmd.go","status":"modified","additions":1,"deletions":1,"patch":"@@ sample @@"}],"file_count":1}'
 		fi
 		exit 0
 		;;

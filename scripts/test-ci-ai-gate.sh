@@ -221,6 +221,8 @@ if [ "$result" = "PASS" ] &&
 	jq -e '
 		(.input.messages[1].content | contains("TUN-test: sample change")) and
 		(.input.messages[1].content | contains("Project patched upstream files")) and
+		(.input.messages[1].content | contains("Project patches (excerpt)")) and
+		(.input.messages[1].content | contains("diff --git")) and
 		(.input.messages[1].content | contains("cmd/cloudflared/tunnel/cmd.go")) and
 		(.input.messages[0].content | contains("upstream change summary"))
 	' "$CAP/request.json" >/dev/null 2>&1; then

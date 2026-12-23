@@ -1,8 +1,8 @@
 #!/bin/sh
 # Read-only upstream change summary for the AI compatibility gate.
 # Fetches the GitHub compare API for two published stable tags and prints a
-# bounded JSON summary (commit subjects and changed file paths).
-# Never prints credentials.
+# bounded JSON summary (commit subjects, changed file paths, and diffs for
+# files touched by project patches). Never prints credentials.
 set -eu
 
 if [ "$#" -ne 2 ]; then
@@ -11,6 +11,7 @@ if [ "$#" -ne 2 ]; then
 fi
 latest_tag="$1"
 upstream_tag="$2"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 valid_tag() {
 	printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
@@ -27,7 +28,7 @@ fi
 
 if [ "$latest_tag" = "$upstream_tag" ]; then
 	jq -n --arg latest "$latest_tag" --arg upstream "$upstream_tag" \
-		'{status:"identical",latest_tag:$latest,upstream_tag:$upstream,total_commits:0,commits:[],file_count:0,files:[]}'
+		'{status:"identical",latest_tag:$latest,upstream_tag:$upstream,total_commits:0,commits:[],file_count:0,files:[],patched_files:[]}'
 	exit 0
 fi
 
@@ -40,25 +41,35 @@ if ! command -v gh >/dev/null 2>&1; then
 	exit 1
 fi
 
-summary="$(gh api "repos/cloudflare/cloudflared/compare/${latest_tag}...${upstream_tag}" --jq '
+patch_targets="$(grep -hE '^\+\+\+ b/' "$ROOT"/patches/*.patch 2>/dev/null | sed 's#^+++ b/##' | sort -u || true)"
+targets_json="$(printf '%s\n' "$patch_targets" | jq -R . | jq -s .)"
+
+if ! raw="$(gh api "repos/cloudflare/cloudflared/compare/${latest_tag}...${upstream_tag}" 2>/dev/null)"; then
+	echo "error: failed to fetch upstream compare summary" >&2
+	exit 1
+fi
+if ! summary="$(printf '%s' "$raw" | jq -c --argjson targets "$targets_json" '
 	{
 		status: .status,
 		ahead_by: .ahead_by,
 		total_commits: .total_commits,
 		commits: ([.commits[]? | {sha: ((.sha // "")[0:12]), message: (((.commit.message // "") | split("\n")[0])[0:200])}] | .[0:50]),
 		files: ([.files[]? | .filename] | .[0:150]),
-		file_count: ((.files // []) | length)
+		file_count: ((.files // []) | length),
+		patched_files: ([.files[]? | select(.filename as $f | ($targets | index($f)) != null) |
+			{filename: .filename, status: .status, additions: .additions, deletions: .deletions, patch: ((.patch // "")[0:6000])}])
 	}
-' 2>/dev/null)" || {
-	echo "error: failed to fetch upstream compare summary" >&2
+' 2>/dev/null)"; then
+	echo "error: upstream compare summary is invalid" >&2
 	exit 1
-}
+fi
 if ! printf '%s' "$summary" | jq -e '
 	(type == "object") and
 	(.status | type == "string") and
 	(.total_commits | type == "number") and
 	(.commits | type == "array") and
 	(.files | type == "array") and
+	(.patched_files | type == "array") and
 	(.file_count | type == "number")
 ' >/dev/null 2>&1; then
 	echo "error: upstream compare summary is invalid" >&2

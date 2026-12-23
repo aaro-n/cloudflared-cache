@@ -129,6 +129,14 @@ patch_targets="$(grep -hE '^\+\+\+ b/' "$ROOT"/patches/*.patch 2>/dev/null | sed
 if [ -z "$patch_targets" ]; then
 	patch_targets="unknown"
 fi
+project_patches=""
+for patch_file in "$ROOT"/patches/*.patch; do
+	[ -f "$patch_file" ] || continue
+	project_patches="${project_patches}### ${patch_file##*/}
+$(cat "$patch_file")
+"
+done
+project_patches="$(printf '%s' "$project_patches" | head -c 12000)"
 
 project_version="unknown"
 if [ -f "$ROOT/VERSION" ]; then
@@ -137,7 +145,7 @@ if [ -f "$ROOT/VERSION" ]; then
 		project_version="$candidate_version"
 	fi
 fi
-system_message="You are the cloudflared-cache compatibility gate. Evaluate whether adopting the target upstream Cloudflared stable release is likely compatible with this project. Use the provided upstream identity, upstream change summary, and project patched file list as evidence. Return ONLY a single JSON object with no markdown and no extra text. The object must have exactly two string keys: result and reason. result must be one of PASS, FAIL, or UNCERTAIN. reason must be a short non-empty explanation. Use UNCERTAIN when evidence is insufficient or you are not confident."
+system_message="You are the cloudflared-cache compatibility gate. Evaluate whether adopting the target upstream Cloudflared stable release is likely compatible with this project. The project modifies only the files listed under 'Project patched upstream files' via the provided patch excerpts. Examine the upstream change summary (including patched_files diffs) for concrete conflicts with those patches or high-risk changes to cache-related paths. Deterministic assembly, build, and tests run downstream, so do not speculate beyond the provided evidence. Return ONLY a single JSON object with no markdown and no extra text. The object must have exactly two string keys: result and reason. result must be one of PASS, FAIL, or UNCERTAIN. PASS when no concrete incompatibility evidence is present, FAIL when the evidence shows a concrete conflict or breaking change, UNCERTAIN when evidence is missing, truncated, or ambiguous. reason must be a short non-empty explanation."
 user_message="Project: cloudflared-cache
 Project version: ${project_version}
 Current formal/latest upstream tag: ${latest_tag}
@@ -145,6 +153,8 @@ Current formal/latest upstream commit: ${latest_sha}
 Candidate target upstream tag: ${upstream_tag}
 Candidate target upstream commit: ${upstream_sha}
 Project patched upstream files: ${patch_targets}
+Project patches (excerpt):
+${project_patches}
 Upstream change summary (JSON):
 ${change_summary}
 Evaluate compatibility using this evidence and return only the JSON object."
