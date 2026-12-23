@@ -69,11 +69,17 @@ CF_AI_MODEL="${CF_AI_MODEL:-}"
 if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ] || [ -z "$CF_AI_GATEWAY_ID" ] || [ -z "$CF_AI_MODEL" ]; then
 	emit_uncertain "AI gate configuration is missing" "not-configured"
 fi
-if printf '%s' "$CF_API_TOKEN" | grep -q '[[:space:]]' ||
-	! printf '%s\n' "$CF_ACCOUNT_ID" | grep -Eq '^[A-Za-z0-9_-]{1,128}$' ||
-	! printf '%s\n' "$CF_AI_GATEWAY_ID" | grep -Eq '^[A-Za-z0-9_-]{1,128}$' ||
-	! printf '%s\n' "$CF_AI_MODEL" | grep -Eq '^[A-Za-z0-9@._/-]{1,200}$'; then
-	emit_uncertain "AI gate configuration is invalid" "not-configured"
+if printf '%s' "$CF_API_TOKEN" | grep -q '[[:space:]]'; then
+	emit_uncertain "AI gate configuration is invalid: CF_API_TOKEN contains whitespace" "not-configured"
+fi
+if ! printf '%s\n' "$CF_ACCOUNT_ID" | grep -Eq '^[A-Za-z0-9_-]{1,128}$'; then
+	emit_uncertain "AI gate configuration is invalid: CF_ACCOUNT_ID format" "not-configured"
+fi
+if ! printf '%s\n' "$CF_AI_GATEWAY_ID" | grep -Eq '^[A-Za-z0-9_-]{1,128}$'; then
+	emit_uncertain "AI gate configuration is invalid: CF_AI_GATEWAY_ID format" "not-configured"
+fi
+if ! printf '%s\n' "$CF_AI_MODEL" | grep -Eq '^[A-Za-z0-9@._/-]{1,200}$'; then
+	emit_uncertain "AI gate configuration is invalid: CF_AI_MODEL format" "not-configured"
 fi
 evaluator="cloudflare-workers-ai/${CF_AI_MODEL}"
 

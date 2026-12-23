@@ -79,6 +79,8 @@ jobs:
             echo "- reason: $(jq -r '.reason' "$OUT")"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "AI compatibility result=${RESULT}"
+          echo "AI gate evaluator=$(jq -r '.evaluator' "$OUT")"
+          echo "AI gate reason=$(jq -r '.reason' "$OUT")"
           if [ "$RESULT" != "PASS" ]; then
             echo "AI gate blocked: ${RESULT}" >&2
             exit 1
