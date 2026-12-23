@@ -79,6 +79,7 @@ reset_gate() {
 	ACCOUNT_VAL=$ACCOUNT
 	GATEWAY_VAL=$GATEWAY
 	MODEL_VAL=$MODEL
+	SUMMARY_FILE=""
 	HTTP_CODE=200
 	CURL_RC=0
 	LATEST_TAG=2026.12.0
@@ -100,17 +101,32 @@ set_model_response_choices_only() {
 		'{success:true,errors:[],messages:[],result:{choices:[{index:0,message:{role:"assistant",content:$content}}]}}' > "$RESP"
 }
 gate_run() {
-	( cd "$ROOT" && env -i \
-		PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
-		FAKE_CF_LOG="$LOG" FAKE_CF_RESPONSE_FILE="$RESP" FAKE_CF_CAPTURE_DIR="$CAP" \
-		FAKE_CF_HTTP_CODE="${HTTP_CODE:-200}" FAKE_CF_CURL_RC="${CURL_RC:-0}" \
-		CF_API_TOKEN="${TOKEN_VAL-}" CF_ACCOUNT_ID="${ACCOUNT_VAL-}" \
-		CF_AI_GATEWAY_ID="${GATEWAY_VAL-}" CF_AI_MODEL="${MODEL_VAL-}" \
-		sh ./scripts/ai-compatibility-gate.sh \
+	if [ -n "${SUMMARY_FILE:-}" ]; then
+		env -i \
+			PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
+			FAKE_CF_LOG="$LOG" FAKE_CF_RESPONSE_FILE="$RESP" FAKE_CF_CAPTURE_DIR="$CAP" \
+			FAKE_CF_HTTP_CODE="${HTTP_CODE:-200}" FAKE_CF_CURL_RC="${CURL_RC:-0}" \
+			CF_API_TOKEN="${TOKEN_VAL-}" CF_ACCOUNT_ID="${ACCOUNT_VAL-}" \
+			CF_AI_GATEWAY_ID="${GATEWAY_VAL-}" CF_AI_MODEL="${MODEL_VAL-}" \
+			sh ./scripts/ai-compatibility-gate.sh \
 			--latest-tag "${LATEST_TAG:-2026.12.0}" \
 			--latest-sha "${LATEST_SHA:-735442ba3f83806cb7e9c350d94b1b3904de1638}" \
 			--upstream-tag "${UPSTREAM_TAG:-2026.12.2}" \
-			--upstream-sha "${UPSTREAM_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}" )
+			--upstream-sha "${UPSTREAM_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}" \
+			--change-summary-file "$SUMMARY_FILE"
+	else
+		env -i \
+			PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
+			FAKE_CF_LOG="$LOG" FAKE_CF_RESPONSE_FILE="$RESP" FAKE_CF_CAPTURE_DIR="$CAP" \
+			FAKE_CF_HTTP_CODE="${HTTP_CODE:-200}" FAKE_CF_CURL_RC="${CURL_RC:-0}" \
+			CF_API_TOKEN="${TOKEN_VAL-}" CF_ACCOUNT_ID="${ACCOUNT_VAL-}" \
+			CF_AI_GATEWAY_ID="${GATEWAY_VAL-}" CF_AI_MODEL="${MODEL_VAL-}" \
+			sh ./scripts/ai-compatibility-gate.sh \
+			--latest-tag "${LATEST_TAG:-2026.12.0}" \
+			--latest-sha "${LATEST_SHA:-735442ba3f83806cb7e9c350d94b1b3904de1638}" \
+			--upstream-tag "${UPSTREAM_TAG:-2026.12.2}" \
+			--upstream-sha "${UPSTREAM_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"
+	fi
 }
 run_and_validate() {
 	label="$1"
@@ -191,6 +207,45 @@ if [ "$result" = "FAIL" ] &&
 	ok "AI gate: choices message content fallback accepted"
 else
 	bad "AI gate: choices message content fallback failed: $result"
+fi
+
+# --- Change summary evidence injection and validation --------------------------
+reset_gate
+cat > "$TMP/summary.json" <<'JSON'
+{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":"abcdef123456","message":"TUN-test: sample change"}],"files":["cmd/cloudflared/tunnel/cmd.go"],"file_count":1}
+JSON
+SUMMARY_FILE="$TMP/summary.json"
+set_model_response '{"result":"PASS","reason":"summary reviewed"}'
+result="$(run_and_validate "change summary")"
+if [ "$result" = "PASS" ] &&
+	jq -e '
+		(.input.messages[1].content | contains("TUN-test: sample change")) and
+		(.input.messages[1].content | contains("Project patched upstream files")) and
+		(.input.messages[1].content | contains("cmd/cloudflared/tunnel/cmd.go")) and
+		(.input.messages[0].content | contains("upstream change summary"))
+	' "$CAP/request.json" >/dev/null 2>&1; then
+	ok "AI gate: upstream change summary injected into model input"
+else
+	bad "AI gate: upstream change summary not injected: $result"
+fi
+
+reset_gate
+printf 'not-json\n' > "$TMP/bad-summary.json"
+SUMMARY_FILE="$TMP/bad-summary.json"
+set_model_response '{"result":"PASS","reason":"must not be used"}'
+if [ "$(run_and_validate "invalid change summary")" = "UNCERTAIN" ] && [ ! -s "$LOG" ]; then
+	ok "AI gate: invalid change summary rejected before API call"
+else
+	bad "AI gate: invalid change summary reached API call"
+fi
+
+reset_gate
+SUMMARY_FILE="$TMP/missing-summary.json"
+set_model_response '{"result":"PASS","reason":"must not be used"}'
+if [ "$(run_and_validate "missing change summary")" = "UNCERTAIN" ] && [ ! -s "$LOG" ]; then
+	ok "AI gate: missing change summary rejected before API call"
+else
+	bad "AI gate: missing change summary reached API call"
 fi
 
 # --- FAIL / UNCERTAIN model states ------------------------------------------

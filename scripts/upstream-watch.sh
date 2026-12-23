@@ -149,12 +149,18 @@ AI gate: NOT RUN (unchanged)"
 	exit 0
 fi
 
-# 5. Changed: run the fixed AI gate placeholder. No auto Candidate/Promote.
+# 5. Changed: fetch read-only upstream change summary and run the fixed AI gate.
+# No auto Candidate/Promote.
+CHANGE_SUMMARY_FILE="$WATCH_TMP/upstream-change-summary.json"
+if ! ./scripts/upstream-change-summary.sh "$OLD_TAG" "$NEW_TAG" > "$CHANGE_SUMMARY_FILE"; then
+	fail_watch "failed to fetch upstream change summary"
+fi
 run_ai_gate "$ROOT/scripts/ai-compatibility-gate.sh" \
 	--latest-tag "$OLD_TAG" \
 	--latest-sha "$OLD_SHA" \
 	--upstream-tag "$NEW_TAG" \
-	--upstream-sha "$NEW_SHA"
+	--upstream-sha "$NEW_SHA" \
+	--change-summary-file "$CHANGE_SUMMARY_FILE"
 EVALUATOR_DISPLAY="${AI_GATE_EVALUATOR:-not-configured}"
 AI_EVALUATION_LINE="AI compatibility evaluation: completed"
 if [ "$EVALUATOR_DISPLAY" = "not-configured" ]; then

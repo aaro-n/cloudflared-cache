@@ -36,12 +36,13 @@
    - 凭据仅通过环境变量传入（`GHCR_READ_TOKEN` 来自 Actions `GITHUB_TOKEN`）；日志、输出、错误均不包含 token。
 3. 调用 `scripts/detect-upstream.sh` 获取 Cloudflare 最新已正式发布 stable tag 与 peeled commit；不回退 `upstream.lock`。
 4. 同时比较 tag 与 revision：完全相同为 `skip_unchanged`；任一不同为 changed。
-5. changed 时调用 `scripts/ai-compatibility-gate.sh`（Cloudflare Workers AI）与 `scripts/ai-gate-validate.sh`：
+5. changed 时先调用只读 `scripts/upstream-change-summary.sh` 通过 GitHub compare API 获取 `latest_tag...upstream_tag` 的有界变更摘要（commit 标题与文件路径），再调用 `scripts/ai-compatibility-gate.sh`（Cloudflare Workers AI）与 `scripts/ai-gate-validate.sh`：
    - 通过 GitHub Secrets 注入 `CF_API_TOKEN`、`CF_ACCOUNT_ID`，GitHub Variables 注入 `CF_AI_GATEWAY_ID`、`CF_AI_MODEL`；token 只经环境变量传入临时 header 文件（`umask 077`），不进入命令行参数、日志、输出或错误。
-   - `POST https://api.cloudflare.com/client/v4/accounts/<CF_ACCOUNT_ID>/ai/run`，body 含 `model`、`input.messages`、`input.max_tokens`（`max_tokens=512`）与 `options.gateway.id`。
-   - 校验 HTTP 状态码必须为 200、Cloudflare `success == true`、`result` 为对象、`result.response` 为非空字符串；从模型输出中严格解析 JSON `{result,reason}`，结果仅允许 `PASS`、`FAIL`、`UNCERTAIN`（`BLOCKER` 仅作为历史兼容别名）。
-   - 最终输出严格 Gate schema：`{result, reason, inputs_digest, evaluator}`；`inputs_digest` 为四个比较输入规范化摘要，`evaluator` 为 `cloudflare-workers-ai/<CF_AI_MODEL>`（缺配置时为 `not-configured`）。
-   - 配置缺失/非法、curl 超时或非零、HTTP 非 200、Cloudflare `success=false`、响应为空/非法 JSON、缺少 `result.response`、模型输出非法 JSON、Gate schema 非法、未知字段、非法 result 全部映射为 `UNCERTAIN`。
+   - `POST https://api.cloudflare.com/client/v4/accounts/<CF_ACCOUNT_ID>/ai/run`，body 含 `model`、`input.messages`、`input.max_tokens`（`max_tokens=512`）；Gateway 通过 `cf-aig-gateway-id` 请求头发送。
+   - 校验 HTTP 状态码必须为 200、Cloudflare `success == true`、`result` 为对象；从 `result.response`（字符串或对象）或 `result.choices[0].message.content` 回退提取模型输出，严格解析 JSON `{result,reason}`，结果仅允许 `PASS`、`FAIL`、`UNCERTAIN`（`BLOCKER` 仅作为历史兼容别名）。
+   - 模型输入包含上游身份、项目补丁目标文件与变更摘要；摘要缺失/非法在调用 API 前即 fail-closed 为 `UNCERTAIN`。
+   - 最终输出严格 Gate schema：`{result, reason, inputs_digest, evaluator}`；`inputs_digest` 覆盖比较输入与变更摘要，`evaluator` 为 `cloudflare-workers-ai/<CF_AI_MODEL>`（缺配置时为 `not-configured`）。
+   - 配置缺失/非法、curl 超时或非零、HTTP 非 200、Cloudflare `success=false`、响应为空/非法 JSON、缺少模型输出、模型输出非法 JSON、Gate schema 非法、未知字段、非法 result 全部映射为 `UNCERTAIN`。
    - 只有合法 `PASS` 才允许进入后续人工 Candidate 步骤；`FAIL`/`UNCERTAIN` 均阻断。Watcher 本身仍不自动创建 Candidate 或触发 Promote：`PASS` 仅输出 `changed_ai_pass` 供人工启动 Candidate 使用。
 6. 新增 `.github/workflows/ai-gate-check.yml`：仅 `workflow_dispatch`、只读 `contents: read`，输入基准 `latest_tag`/`latest_sha` 并调用 `detect-upstream.sh` 解析最新 stable 后执行 AI gate；不拥有 Candidate/Promote/Release/Tag/GHCR 写权限，结果非 PASS 时以失败退出供人工记录。
 7. GitHub Actions Summary 明确记录状态、旧/新 tag 与 revision、latest manifest/config digest 与 AI gate 状态，不记录 token。
@@ -50,5 +51,5 @@
 
 - `scripts/candidaterecord/upstream_inspect_test.go`：fake OCI Registry 请求路径断言，覆盖 OCI/Docker manifest、OCI index/Docker manifest list、平台唯一性、缺失/错误 config、401/403/404/5xx/超时、非法 labels 与“不请求 layer blob”。
 - `scripts/test-ci-upstream-watch.sh`：正式 Release 兼容性/分页/API 失败、watcher 状态机、tag+SHA 比较、AI parser（测试替身 PASS/FAIL/BLOCKER/UNCERTAIN）、缺失配置 UNCERTAIN、全流程副作用隔离、workflow 只读契约；已接入 `scripts/verify.sh`。
-- `scripts/test-ci-ai-gate.sh`：fake Cloudflare API 成功 PASS/FAIL/UNCERTAIN、HTTP 非 200、`success=false`、超时、空响应、非法 API JSON、非法模型输出/Gate schema、配置缺失/非法、token 不泄漏、request 格式（model/input.messages/input.max_tokens/options.gateway.id）与 workflow 只读契约；已接入 `scripts/verify.sh`。
+- `scripts/test-ci-ai-gate.sh`：fake Cloudflare API 成功 PASS/FAIL/UNCERTAIN、HTTP 非 200、`success=false`、超时、空响应、非法 API JSON、非法模型输出/Gate schema、配置缺失/非法、对象/choices 响应形态、变更摘要注入与非法摘要拒绝、token 不泄漏、request 格式（model/input.messages/input.max_tokens + `cf-aig-gateway-id` header）与 workflow 只读契约；已接入 `scripts/verify.sh`。
 - 本地离线测试通过不等于真实 GitHub Actions / GHCR / Immutable Release 验收通过；以上远程验收保持 `Pending`。

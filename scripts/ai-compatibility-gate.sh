@@ -21,12 +21,14 @@ latest_tag=""
 latest_sha=""
 upstream_tag=""
 upstream_sha=""
+change_summary_file=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--latest-tag) [ "$#" -ge 2 ] || exit 2; latest_tag="$2"; shift 2 ;;
 		--latest-sha) [ "$#" -ge 2 ] || exit 2; latest_sha="$2"; shift 2 ;;
 		--upstream-tag) [ "$#" -ge 2 ] || exit 2; upstream_tag="$2"; shift 2 ;;
 		--upstream-sha) [ "$#" -ge 2 ] || exit 2; upstream_sha="$2"; shift 2 ;;
+		--change-summary-file) [ "$#" -ge 2 ] || exit 2; change_summary_file="$2"; shift 2 ;;
 		*) echo "error: unknown argument" >&2; exit 2 ;;
 	esac
 done
@@ -105,6 +107,29 @@ model_file="$tmp_dir/model.json"
 gate_file="$tmp_dir/gate.json"
 curl_err="$tmp_dir/curl.err"
 
+if [ -n "$change_summary_file" ]; then
+	if [ ! -f "$change_summary_file" ]; then
+		emit_uncertain "upstream change summary file is missing" "$evaluator"
+	fi
+	summary_size="$(wc -c < "$change_summary_file" | tr -d ' ')"
+	if [ "$summary_size" -le 0 ] || [ "$summary_size" -gt 65536 ]; then
+		emit_uncertain "upstream change summary is empty or too large" "$evaluator"
+	fi
+	if ! jq -e . "$change_summary_file" >/dev/null 2>&1; then
+		emit_uncertain "upstream change summary is not valid JSON" "$evaluator"
+	fi
+	change_summary="$(jq -c . "$change_summary_file")"
+else
+	change_summary='{"status":"unavailable","reason":"no upstream change summary was provided"}'
+fi
+summary_sha="$(printf '%s' "$change_summary" | sha256sum | awk '{print $1}')"
+inputs_digest="$(printf '%s\n%s\n%s\n%s\n%s\n' \
+	"$latest_tag" "$latest_sha" "$upstream_tag" "$upstream_sha" "$summary_sha" | sha256sum | awk '{print $1}')"
+patch_targets="$(grep -hE '^\+\+\+ b/' "$ROOT"/patches/*.patch 2>/dev/null | sed 's#^+++ b/##' | sort -u | tr '\n' ' ' || true)"
+if [ -z "$patch_targets" ]; then
+	patch_targets="unknown"
+fi
+
 project_version="unknown"
 if [ -f "$ROOT/VERSION" ]; then
 	candidate_version="$(tr -d '\r\n' < "$ROOT/VERSION")"
@@ -112,14 +137,17 @@ if [ -f "$ROOT/VERSION" ]; then
 		project_version="$candidate_version"
 	fi
 fi
-system_message="You are the cloudflared-cache compatibility gate. Evaluate whether adopting the target upstream Cloudflared stable release is likely compatible with this project. Return ONLY a single JSON object with no markdown and no extra text. The object must have exactly two string keys: result and reason. result must be one of PASS, FAIL, or UNCERTAIN. reason must be a short non-empty explanation. Use UNCERTAIN when evidence is insufficient or you are not confident."
+system_message="You are the cloudflared-cache compatibility gate. Evaluate whether adopting the target upstream Cloudflared stable release is likely compatible with this project. Use the provided upstream identity, upstream change summary, and project patched file list as evidence. Return ONLY a single JSON object with no markdown and no extra text. The object must have exactly two string keys: result and reason. result must be one of PASS, FAIL, or UNCERTAIN. reason must be a short non-empty explanation. Use UNCERTAIN when evidence is insufficient or you are not confident."
 user_message="Project: cloudflared-cache
 Project version: ${project_version}
 Current formal/latest upstream tag: ${latest_tag}
 Current formal/latest upstream commit: ${latest_sha}
 Candidate target upstream tag: ${upstream_tag}
 Candidate target upstream commit: ${upstream_sha}
-Evaluate compatibility and return only the JSON object."
+Project patched upstream files: ${patch_targets}
+Upstream change summary (JSON):
+${change_summary}
+Evaluate compatibility using this evidence and return only the JSON object."
 
 jq -n \
 	--arg model "$CF_AI_MODEL" \

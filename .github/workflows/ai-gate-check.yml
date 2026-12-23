@@ -51,12 +51,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/detect-upstream.sh
 
+      - name: Fetch read-only upstream change summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST_TAG: ${{ inputs.latest_tag }}
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
+        run: ./scripts/upstream-change-summary.sh "$LATEST_TAG" "$UPSTREAM_TAG" > "$RUNNER_TEMP/upstream-change-summary.json"
+
       - name: Run Cloudflare Workers AI compatibility gate
         env:
           LATEST_TAG: ${{ inputs.latest_tag }}
           LATEST_SHA: ${{ inputs.latest_sha }}
           UPSTREAM_TAG: ${{ steps.upstream.outputs.tag }}
           UPSTREAM_SHA: ${{ steps.upstream.outputs.commit }}
+          CHANGE_SUMMARY_FILE: ${{ runner.temp }}/upstream-change-summary.json
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_AI_GATEWAY_ID: ${{ vars.CF_AI_GATEWAY_ID }}
@@ -68,7 +76,8 @@ jobs:
             --latest-tag "$LATEST_TAG" \
             --latest-sha "$LATEST_SHA" \
             --upstream-tag "$UPSTREAM_TAG" \
-            --upstream-sha "$UPSTREAM_SHA" > "$OUT"
+            --upstream-sha "$UPSTREAM_SHA" \
+            --change-summary-file "$CHANGE_SUMMARY_FILE" > "$OUT"
           RESULT="$(sh ./scripts/ai-gate-validate.sh "$OUT")"
           {
             echo "### AI compatibility gate"

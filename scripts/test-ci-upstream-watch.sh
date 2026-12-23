@@ -54,6 +54,17 @@ set -eu
 printf 'gh %s\n' "$*" >> "${FAKE_GH_LOG:?}"
 [ "${1:-}" = "api" ] || { echo "fake gh: unsupported command" >&2; exit 1; }
 case " $* " in
+	*"repos/${FAKE_UPSTREAM_GH_REPO}/compare/"*)
+		[ "${FAKE_COMPARE_GH_RC:-0}" = 0 ] || { echo "fake gh: compare API failure" >&2; exit "${FAKE_COMPARE_GH_RC}"; }
+		if [ -n "${FAKE_UPSTREAM_COMPARE_FILE:-}" ]; then
+			cat "$FAKE_UPSTREAM_COMPARE_FILE"
+		else
+			printf '%s\n' '{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":"aaaaaaaaaaaa","message":"TUN-test: sample upstream change"}],"files":["cmd/cloudflared/tunnel/cmd.go"],"file_count":1}'
+		fi
+		exit 0
+		;;
+esac
+case " $* " in
 	*" --paginate "*) ;;
 	*) echo "fake gh: missing --paginate" >&2; exit 1 ;;
 esac
@@ -105,13 +116,16 @@ while [ "$#" -gt 0 ]; do
 		*) shift ;;
 	esac
 done
-if [ -n "${FAKE_CF_CAPTURE_DIR:-}" ]; then
-	mkdir -p "$FAKE_CF_CAPTURE_DIR"
-	[ -z "$data" ] || cp "$data" "$FAKE_CF_CAPTURE_DIR/request.json"
-	if [ -n "$header_file" ] && [ -f "$header_file" ] && grep -Eq '^Authorization: Bearer [^[:space:]]+$' "$header_file"; then
-		printf 'present\n' > "$FAKE_CF_CAPTURE_DIR/auth-header-present"
+	if [ -n "${FAKE_CF_CAPTURE_DIR:-}" ]; then
+		mkdir -p "$FAKE_CF_CAPTURE_DIR"
+		[ -z "$data" ] || cp "$data" "$FAKE_CF_CAPTURE_DIR/request.json"
+		if [ -n "$header_file" ] && [ -f "$header_file" ] && grep -Eq '^Authorization: Bearer [^[:space:]]+$' "$header_file"; then
+			printf 'present\n' > "$FAKE_CF_CAPTURE_DIR/auth-header-present"
+		fi
+		if [ -n "$header_file" ] && [ -f "$header_file" ] && grep -Eq '^cf-aig-gateway-id: [^[:space:]]+$' "$header_file"; then
+			printf 'present\n' > "$FAKE_CF_CAPTURE_DIR/gateway-header-present"
+		fi
 	fi
-fi
 if [ "${FAKE_CF_CURL_RC:-0}" != 0 ]; then exit "$FAKE_CF_CURL_RC"; fi
 [ -z "$out" ] || cp "${FAKE_CF_RESPONSE_FILE:?}" "$out"
 [ -z "$writeout" ] || printf '%s' "${FAKE_CF_HTTP_CODE:-200}"
@@ -171,11 +185,13 @@ reset_state() {
 	printf '%s\n' "$UPSTREAM_ROW" > "$UPSTREAM_RELEASES"
 	FAKE_PROJECT_GH_RC=0
 	FAKE_UPSTREAM_GH_RC=0
+	FAKE_COMPARE_GH_RC=0
+	FAKE_UPSTREAM_COMPARE_FILE=
 	FAKE_OCI_RC=0
 	FAKE_OCI_TAG=2026.12.2
 	FAKE_OCI_SHA=$UP_SHA
 	FAKE_OCI_RAW=
-	export FAKE_PROJECT_GH_RC FAKE_UPSTREAM_GH_RC FAKE_OCI_RC FAKE_OCI_TAG FAKE_OCI_SHA FAKE_OCI_RAW
+	export FAKE_PROJECT_GH_RC FAKE_UPSTREAM_GH_RC FAKE_COMPARE_GH_RC FAKE_UPSTREAM_COMPARE_FILE FAKE_OCI_RC FAKE_OCI_TAG FAKE_OCI_SHA FAKE_OCI_RAW
 	W_CF_API_TOKEN=
 	W_CF_ACCOUNT_ID=
 	W_CF_AI_GATEWAY_ID=
@@ -207,6 +223,8 @@ watch_run() {
 		FAKE_UPSTREAM_RELEASES_FILE="$UPSTREAM_RELEASES" \
 		FAKE_PROJECT_GH_RC="${FAKE_PROJECT_GH_RC:-0}" \
 		FAKE_UPSTREAM_GH_RC="${FAKE_UPSTREAM_GH_RC:-0}" \
+		FAKE_COMPARE_GH_RC="${FAKE_COMPARE_GH_RC:-0}" \
+		FAKE_UPSTREAM_COMPARE_FILE="${FAKE_UPSTREAM_COMPARE_FILE:-}" \
 		FAKE_OCI_RC="${FAKE_OCI_RC:-0}" \
 		FAKE_OCI_TAG="${FAKE_OCI_TAG:-2026.12.2}" \
 		FAKE_OCI_SHA="${FAKE_OCI_SHA:-$UP_SHA}" \
@@ -468,6 +486,7 @@ for ai_state in PASS FAIL; do
 	W_CF_ACCOUNT_ID=acc123
 	W_CF_AI_GATEWAY_ID=gw-test
 	W_CF_AI_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast
+	W_CF_CAPTURE_DIR="$TMP/capture-$ai_state"
 	if [ "$ai_state" = PASS ]; then
 		want_status=changed_ai_pass
 		want_gate='AI gate: PASS (cloudflare-workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast)'
@@ -481,6 +500,11 @@ for ai_state in PASS FAIL; do
 		grep -Fq "$want_gate" "$SUMMARY" &&
 		grep -Fq 'Automatic Candidate creation: NOT RUN' "$SUMMARY" &&
 		[ -s "$LOG_DIR/curl.log" ] &&
+		[ -f "$W_CF_CAPTURE_DIR/gateway-header-present" ] &&
+		jq -e '
+			(.input.messages[1].content | contains("TUN-test: sample upstream change")) and
+			(.input.messages[1].content | contains("Project patched upstream files"))
+		' "$W_CF_CAPTURE_DIR/request.json" >/dev/null 2>&1 &&
 		! grep -Fq 'secret-watch-cf-token' "$SUMMARY" "$OUTPUT" "$LOG_DIR/watch.err" "$LOG_DIR/curl.log"; then
 		: # ok
 	else
@@ -489,6 +513,21 @@ for ai_state in PASS FAIL; do
 	assert_watcher_readonly "watcher AI $ai_state"
 done
 ok "watcher state: configured Cloudflare gate PASS/FAIL results mapped (PASS=changed_ai_pass, FAIL=blocked)"
+
+reset_state
+FAKE_OCI_TAG=2026.12.1
+W_CF_API_TOKEN=secret-watch-cf-token
+W_CF_ACCOUNT_ID=acc123
+W_CF_AI_GATEWAY_ID=gw-test
+W_CF_AI_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast
+FAKE_COMPARE_GH_RC=1
+if watch_run >/dev/null 2>"$LOG_DIR/watch.err"; then
+	bad "watcher: upstream compare failure accepted"
+elif [ "$(status_of)" != "error" ]; then
+	bad "watcher: upstream compare failure status incorrect ($(status_of))"
+else
+	ok "watcher: upstream compare API failure fails closed"
+fi
 reset_state
 
 # Upstream detection failures fail closed.
