@@ -54,6 +54,7 @@
 - `.github/workflows/test-image.yml` 已按 run 固定 `UPSTREAM_TAG`/`UPSTREAM_COMMIT`/`EXPECTED_UPSTREAM_COMMIT`，并从 `.build/$UPSTREAM_TAG/go.mod` 解析 Go 版本。
 - `.github/workflows/release-image.yml`（legacy）：**远程已禁用（P0-A 维护者确认的外部证据，本地只读审查无法独立核验）；本地文件按 2C-D7 保留，等待新流程远程验收后删除**。本地文件仍保留审查发现的 P1/P2 项（固定 Go `1.27.4`、门禁弱于测试镜像、schedule/dispatch 直接推送 `latest`、旧 tag 命名等），不再属于新正式路径；test-image / candidate-image / promote-release 不得调用它或 `image-identity.sh publish-release`，本地 P0-B 契约测试覆盖该隔离。
 - `.github/workflows/candidate-image.yml` 与 `.github/workflows/promote-release.yml`：本地实现与 `scripts/test-ci-release-workflow.sh` 离线契约测试已收口（Candidate 只发布 candidate tag/Pre-release，Promote 经 `release-promotion` Environment 复用 candidate digest、验证 immutable Release 后更新 `latest`）；真实 GitHub Actions / GHCR / Immutable Release 远程验收仍 Pending（O-3/O-6）。
+- `.github/workflows/upstream-check.yml` 与 `.github/workflows/ai-gate-check.yml`（2026-12-23 补充）：只读 schedule + main manual 检查；先要求本项目存在正式 Release，再只读 OCI manifest/index/config（不下载 layers）比较 upstream tag+SHA；变化时调用真实 Cloudflare Workers AI 兼容性 gate（Secrets/Variables 注入，异常统一 UNCERTAIN；PASS/FAIL 仅只读状态），不自动创建 Candidate、不触发 Promote、不写正式 tag/Release/latest；`ai-gate-check.yml` 为 manual-only 只读验证入口。设计见 `docs/review/upstream-watch-design.md`；真实 Actions/GHCR/Release 与真实 AI 调用远程验收 Pending。
 
 ## 3. 统一构建与验证门禁
 

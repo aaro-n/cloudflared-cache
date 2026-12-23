@@ -2,7 +2,7 @@
 
 > 目标：仓库只保存本项目代码（cache/、patches/、scripts/、docs/），不保存上游源码；上游代码在 CI/发布时按 tag 拉取并组装。
 >
-> **当前状态（2026-12-22 D61 上游选择修订）：** 当前维护基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。Test Image 与 Candidate workflow 均通过 `detect-upstream.sh` 从 GitHub Releases API 验证并选择**最新已正式发布 stable**（`draft=false`、`prerelease=false`、存在 `published_at`，排除未发布 tag 与旧版本），再从 Git tags 解析并固定本次 tag/commit；`assemble.sh`/`verify.sh`/buildmanifest 要求显式 tag 与 `EXPECTED_UPSTREAM_COMMIT`，Go 从 `.build/<tag>/go.mod` 读取。`upstream.lock` **仅作维护基线**，不选择构建版本；build manifest 的 `lock_sha256` 只是维护基线文件摘要，不属于构建上游身份快照。`Dockerfile` 无 `CLOUDFLARED_IMAGE` 默认值，须显式提供 `repo@sha256:<64 hex>`（由共享 `scripts/image-identity.sh resolve-base-image` 与 buildmanifest 校验）。本地检测/组装/边界脚本已存在；两个镜像构建工作流已存在并随 ACC-2B-2/3 做静态/模拟验证；自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述保留为历史草案。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)。
+> **当前状态（2026-12-22 D61 上游选择修订；2026-12-23 只读 upstream-check 补充）：** 当前维护基线为 D51：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4 时使用 `GOTOOLCHAIN=go1.27.4`。Test Image 与 Candidate workflow 均通过 `detect-upstream.sh` 从 GitHub Releases API 验证并选择**最新已正式发布 stable**（`draft=false`、`prerelease=false`、存在 `published_at`，排除未发布 tag 与旧版本），再从 Git tags 解析并固定本次 tag/commit；`assemble.sh`/`verify.sh`/buildmanifest 要求显式 tag 与 `EXPECTED_UPSTREAM_COMMIT`，Go 从 `.build/<tag>/go.mod` 读取。`upstream.lock` **仅作维护基线**，不选择构建版本；build manifest 的 `lock_sha256` 只是维护基线文件摘要，不属于构建上游身份快照。`Dockerfile` 无 `CLOUDFLARED_IMAGE` 默认值，须显式提供 `repo@sha256:<64 hex>`（由共享 `scripts/image-identity.sh resolve-base-image` 与 buildmanifest 校验）。当前 workflow 为 `test-image.yml`（push main / PR 只验证 / manual；**无 schedule**）、`candidate-image.yml`（manual-only、main-only）、`promote-release.yml`（manual-only、`release-promotion` Environment、同 digest 验证后最后更新 latest）与只读 `upstream-check.yml`（schedule + main manual，正式 Release 前置后只读 latest manifest/config，比较 upstream tag+SHA；变化时调用真实 Cloudflare Workers AI gate，异常统一 UNCERTAIN，PASS/FAIL 仅只读状态，不创建 Candidate/Promote/latest）与只读 manual-only `ai-gate-check.yml`；legacy `release-image.yml` 远程 disabled_manually，保留隔离待新流程验收后删除。自动上游同步 PR 流程为 **Abandoned**；漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 **Pending**（未执行，不得宣称已验证），不标 Abandoned。§5/§8 相关 workflow 描述为**历史/已废弃草案**，不是当前实现。UPSTREAM-001～012 不应标记为全部完成。功能状态见 [`feature-status.md`](feature-status.md)，只读 watcher 设计见 [`review/upstream-watch-design.md`](review/upstream-watch-design.md)。
 > 相关需求：UPSTREAM-001～012；相关决策：D40、D41。
 
 ## 1. 架构前提
@@ -75,11 +75,13 @@
 
 ## 3. 分支与提交策略
 
+> 下表 `v<上游tag>-cache.<n>` 与 `sync-check` 为历史草案；当前正式项目 tag 为 `v<project.version>`，候选为 `v<project.version>-rc.<N>`；实际入口见上文与 `docs/review/upstream-watch-design.md`。
+
 | 分支/标签 | 作用 |
 | --- | --- |
 | `main` | 通过测试的稳定版本 |
-| `v<上游tag>-cache.<n>` | 发布 tag |
-| `sync-check`（可选） | 上游新 tag 的兼容性报告分支 |
+| `v<上游tag>-cache.<n>` | 历史草案（当前不使用） |
+| `sync-check`（可选） | 历史草案（自动同步 PR 已 Abandoned） |
 
 提交拆分：
 
@@ -144,9 +146,13 @@ patched_at: 2026-12-09T00:00:00Z
 
 **Candidate 发布部分成功与人工恢复边界（C2-2B）：** `candidate-image.yml` 的 OCI Candidate tag push 成功后，若后续 `verify-bundle`、Candidate Record 创建/校验或 `gh release create` 失败，可能留下已推送的孤立 Candidate OCI tag（无对应 Pre-release/Candidate Record）。流程必须按失败处理，并在 workflow run 日志/事件记录中明确记录已完成的远程副作用（tag、digest、workflow run ID）与失败阶段；不得把部分成功描述为完整发布成功。自动重试不得覆盖已存在的 Candidate tag、Pre-release 或 Candidate Record；前置存在性检查会 fail-closed，当前不自动删除远程 Candidate tag，也不自动把失败 Candidate 转为成功。后续人工处理必须先只读核对 OCI tag 及其 digest、GitHub Pre-release 是否存在及其约定的五个资产（`candidate-record-v2.json`、`build-manifest.json`、`cloudflared-linux-amd64`、`image-identity.json`、`SHA256SUMS`）、Candidate Record 和对应 workflow run，再决定是否创建新的 candidate 版本（新的 `candidate_version`/RC 记录）；当前不实现自动清理、自动恢复或 Promote/Recover。
 
-## 5. GitHub Actions 草案
+**只读 upstream-check 与 Workers AI gate（2026-12-23 实施）：** 新增 `.github/workflows/upstream-check.yml`（仅 schedule 与 main workflow_dispatch；权限仅 `contents: read`、`packages: read`）与独立 watcher 脚本。流程先通过 `check-project-release.sh` 确认当前仓库存在正式 GitHub Release（排除 Draft/Candidate Pre-release；API/格式异常 fail-closed）；无正式 Release 时输出 `no_project_release` 并跳过，**不访问 GHCR**。存在后通过 `candidaterecord inspect-upstream` 只读取 `ghcr.io/<owner>/<repo>:latest` 的 manifest/index 与 config blob（不请求 layer），校验并提取 `io.cloudflared-cache.upstream.tag/revision`，再与 `detect-upstream.sh` 最新已正式发布 stable 的 tag 与 peeled commit 同时比较；全同 `skip_unchanged`（不运行 AI/不构建），任一不同或错误 fail-closed。变化时调用真实 Cloudflare Workers AI gate：Secrets `CF_API_TOKEN`/`CF_ACCOUNT_ID`、Variables `CF_AI_GATEWAY_ID`/`CF_AI_MODEL` 经环境变量注入；仅调用 `/accounts/<id>/ai/run`，校验 HTTP/Cloudflare `success`/`result.response`/模型输出 JSON/Gate schema；所有异常、超时、配置缺失、非法输出均输出 UNCERTAIN；PASS/FAIL/UNCERTAIN 仅只读评估状态，watcher 不构建、不推送、不创建 Candidate、不调用 Promote、不写正式 tag/Release/latest（PASS 仅输出 `changed_ai_pass` 供人工启动 Candidate）。另提供 manual-only 只读 `.github/workflows/ai-gate-check.yml` 单独执行 AI gate 验证。离线测试 `scripts/candidaterecord/upstream_inspect_test.go`、`scripts/test-ci-upstream-watch.sh`、`scripts/test-ci-ai-gate.sh` 已接入 `verify.sh`；真实 Actions/GHCR/Release 与真实 AI 调用远程验收保持 `Pending`。
 
-### 5.1 assemble.yml（定时检测 + 组装 + 测试）
+## 5. GitHub Actions 历史草案（已废弃，非当前实现）
+
+> **历史/已废弃**：以下 `assemble.yml` / `release.yml` 方案早于 D59/D60/D61 冻结，包含 schedule 自动组装、自动同步 PR 与直接 tag 发布，**不得按此配置或重新启用**。当前实现为 `test-image.yml`、`candidate-image.yml`、`promote-release.yml` 与只读 `upstream-check.yml`；自动上游同步 PR 为 `Abandoned`；legacy `release-image.yml` 远程禁用并保持隔离。
+
+### 5.1 assemble.yml（历史草案：定时检测 + 组装 + 测试）
 
 ```yaml
 name: upstream-assemble
@@ -257,7 +263,9 @@ AI 可以：分析、修改补丁、补测试、创建 PR。
 
 AI 不可以：删除失败测试、降低安全规则、自动合并未通过测试的 PR、自动发布。
 
-## 8. 发布流程
+## 8. 发布流程（历史草案，非当前实现）
+
+> **历史/已废弃**：以下多平台、`v<上游tag>-cache.<n>` tag、自动漏洞扫描/SBOM/cosign 等流程为早期草案，与冻结的 0.1.0 范围、版本命名、单一 linux/amd64 与 Candidate → Promote 流程不符。当前发布契约见 `docs/review/release-system-freeze.md`、`docs/review/phase-2c-design-freeze.md` 与 `docs/review/upstream-watch-design.md`。
 
 1. 检测到目标上游 tag 有新的（commit 也与 lock 不同）。
 2. GitHub Actions 拉取该 tag/commit 的上游代码到 `.build/`（不提交）。

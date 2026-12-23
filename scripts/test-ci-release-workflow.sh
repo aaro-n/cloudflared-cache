@@ -704,13 +704,20 @@ else
 fi
 
 # --- No other workflow can bypass Promote to formal channels ---
+# upstream-check.yml may read the formal :latest reference, but it must stay
+# read-only. All other non-Promote workflows may not mention :latest at all.
 bypass_ok=1
 for wf in "$ROOT"/.github/workflows/*.yml; do
 	base="${wf##*/}"
 	case "$base" in
 		release-image.yml | promote-release.yml) continue ;;
-	esac
-	if grep -Eq ':latest|update-latest|retag-formal|publish-release|release-promotion|FORMAL_TAG' "$wf"; then
+		esac
+	if [ "$base" = "upstream-check.yml" ]; then
+		if grep -Eq 'update-latest|retag-formal|publish-release|release-promotion|FORMAL_TAG|contents:[[:space:]]*write|packages:[[:space:]]*write' "$wf"; then
+			bad "workflow isolation: $base can write formal release/latest channels"
+			bypass_ok=0
+		fi
+	elif grep -Eq ':latest|update-latest|retag-formal|publish-release|release-promotion|FORMAL_TAG' "$wf"; then
 		bad "workflow isolation: $base can reach formal release/latest channels"
 		bypass_ok=0
 	fi
@@ -719,7 +726,7 @@ for wf in "$ROOT"/.github/workflows/*.yml; do
 		bypass_ok=0
 	fi
 done
-[ "$bypass_ok" = 1 ] && ok "workflow isolation: only promote-release can write formal release channels"
+[ "$bypass_ok" = 1 ] && ok "workflow isolation: only promote-release can write formal release channels (upstream-check read-only :latest allowed)"
 
 # --- Legacy release-image quarantine (remote disable is external P0-A evidence) ---
 if [ -f "$LW" ]; then

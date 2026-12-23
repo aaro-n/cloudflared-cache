@@ -1,18 +1,16 @@
 #!/bin/sh
-# Offline behavior tests for Candidate publish/pre-release steps: job/step order,
-# artifact/build identity gates, conflict protection and side-effect boundaries.
-# Uses isolated temporary state and fake go/git/gh/docker/candidaterecord.
+# Offline Candidate behavior tests using isolated fixture state and fakes.
 set -eu
-
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/cfc-candidate-workflow.XXXXXX")"
-cleanup() { rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
-
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+# GitHub Actions injects runner GITHUB_* context; clear it before fixtures use the same names.
+unset GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT GITHUB_ENV GITHUB_ACTOR GITHUB_WORKFLOW GITHUB_EVENT_NAME
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/cfc-candidate-workflow.XXXXXX")"; cleanup() { rm -rf "$TMP"; }; trap cleanup EXIT INT TERM
 fail=0
 ok() { printf 'ok - %s\n' "$1"; }
 bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
+if [ "${CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST:-0}" != 1 ]; then
+	env GITHUB_SHA="$(printf '%040s' '' | tr ' ' 9)" GITHUB_RUN_ID=424242 GITHUB_RUN_ATTEMPT=9 GITHUB_REF=refs/heads/polluted GITHUB_REPOSITORY=polluted/repo GITHUB_SERVER_URL=https://example.invalid CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST=1 sh "$0" >/dev/null 2>&1 && ok "candidate harness: inherited runner GITHUB_* environment isolated" || bad "candidate harness: inherited runner GITHUB_* environment leaked into fixture"
+fi
 CW="$ROOT/.github/workflows/candidate-image.yml"
 job_block() {
 	awk -v job="$1" '

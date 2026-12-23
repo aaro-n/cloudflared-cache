@@ -1,0 +1,190 @@
+#!/bin/sh
+# Cloudflare Workers AI compatibility gate.
+#
+# Inputs: --latest-tag/--latest-sha (current formal latest upstream identity)
+#         --upstream-tag/--upstream-sha (newly detected upstream stable identity)
+# Output: a single Gate JSON object matching scripts/ai-gate-validate.sh:
+#   result: PASS | FAIL | UNCERTAIN
+#   reason: non-empty string
+#   inputs_digest: sha256:<64 hex>
+#   evaluator: evaluator identifier
+#
+# Secrets are read only from environment variables (CF_API_TOKEN,
+# CF_ACCOUNT_ID) plus GitHub Variables (CF_AI_GATEWAY_ID, CF_AI_MODEL).
+# The token is never placed in command arguments, logs, output, or errors.
+# Every configuration/HTTP/API/model/schema failure yields UNCERTAIN.
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+latest_tag=""
+latest_sha=""
+upstream_tag=""
+upstream_sha=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--latest-tag) [ "$#" -ge 2 ] || exit 2; latest_tag="$2"; shift 2 ;;
+		--latest-sha) [ "$#" -ge 2 ] || exit 2; latest_sha="$2"; shift 2 ;;
+		--upstream-tag) [ "$#" -ge 2 ] || exit 2; upstream_tag="$2"; shift 2 ;;
+		--upstream-sha) [ "$#" -ge 2 ] || exit 2; upstream_sha="$2"; shift 2 ;;
+		*) echo "error: unknown argument" >&2; exit 2 ;;
+	esac
+done
+valid_tag() {
+	[ "${#1}" -le 64 ] && printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+}
+valid_sha() {
+	printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'
+}
+[ -n "$latest_tag" ] && valid_tag "$latest_tag" || exit 2
+[ -n "$upstream_tag" ] && valid_tag "$upstream_tag" || exit 2
+[ -n "$latest_sha" ] && valid_sha "$latest_sha" || exit 2
+[ -n "$upstream_sha" ] && valid_sha "$upstream_sha" || exit 2
+
+if ! command -v sha256sum >/dev/null 2>&1; then
+	printf '{"result":"UNCERTAIN","reason":"AI gate requires sha256sum","inputs_digest":"sha256:%064d","evaluator":"not-configured"}\n' 0
+	exit 0
+fi
+inputs_digest="$(printf '%s\n%s\n%s\n%s\n' \
+	"$latest_tag" "$latest_sha" "$upstream_tag" "$upstream_sha" | sha256sum | awk '{print $1}')"
+
+if ! command -v jq >/dev/null 2>&1; then
+	printf '{"result":"UNCERTAIN","reason":"AI gate requires jq","inputs_digest":"sha256:%s","evaluator":"not-configured"}\n' "$inputs_digest"
+	exit 0
+fi
+
+emit_uncertain() {
+	reason="$1"
+	evaluator="$2"
+	jq -n --arg result "UNCERTAIN" --arg reason "$reason" \
+		--arg inputs_digest "sha256:$inputs_digest" --arg evaluator "$evaluator" \
+		'{result:$result,reason:$reason,inputs_digest:$inputs_digest,evaluator:$evaluator}'
+	exit 0
+}
+
+CF_API_TOKEN="${CF_API_TOKEN:-}"
+CF_ACCOUNT_ID="${CF_ACCOUNT_ID:-}"
+CF_AI_GATEWAY_ID="${CF_AI_GATEWAY_ID:-}"
+CF_AI_MODEL="${CF_AI_MODEL:-}"
+if [ -z "$CF_API_TOKEN" ] || [ -z "$CF_ACCOUNT_ID" ] || [ -z "$CF_AI_GATEWAY_ID" ] || [ -z "$CF_AI_MODEL" ]; then
+	emit_uncertain "AI gate configuration is missing" "not-configured"
+fi
+if printf '%s' "$CF_API_TOKEN" | grep -q '[[:space:]]' ||
+	! printf '%s\n' "$CF_ACCOUNT_ID" | grep -Eq '^[A-Za-z0-9_-]{1,128}$' ||
+	! printf '%s\n' "$CF_AI_GATEWAY_ID" | grep -Eq '^[A-Za-z0-9_-]{1,128}$' ||
+	! printf '%s\n' "$CF_AI_MODEL" | grep -Eq '^[A-Za-z0-9@._/-]{1,200}$'; then
+	emit_uncertain "AI gate configuration is invalid" "not-configured"
+fi
+evaluator="cloudflare-workers-ai/${CF_AI_MODEL}"
+
+if ! command -v curl >/dev/null 2>&1; then
+	emit_uncertain "AI gate requires curl" "$evaluator"
+fi
+timeout_seconds="${CF_AI_TIMEOUT_SECONDS:-60}"
+case "$timeout_seconds" in
+	'' | *[!0-9]*) emit_uncertain "AI gate timeout configuration is invalid" "$evaluator" ;;
+esac
+if [ "$timeout_seconds" -le 0 ]; then
+	emit_uncertain "AI gate timeout configuration is invalid" "$evaluator"
+fi
+
+umask 077
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/cfc-ai-gate.XXXXXX")"
+cleanup() { rm -rf "$tmp_dir"; }
+trap cleanup EXIT INT TERM
+request_file="$tmp_dir/request.json"
+header_file="$tmp_dir/header.txt"
+response_file="$tmp_dir/response.json"
+model_file="$tmp_dir/model.json"
+gate_file="$tmp_dir/gate.json"
+curl_err="$tmp_dir/curl.err"
+
+project_version="unknown"
+if [ -f "$ROOT/VERSION" ]; then
+	candidate_version="$(tr -d '\r\n' < "$ROOT/VERSION")"
+	if printf '%s\n' "$candidate_version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+		project_version="$candidate_version"
+	fi
+fi
+system_message="You are the cloudflared-cache compatibility gate. Evaluate whether adopting the target upstream Cloudflared stable release is likely compatible with this project. Return ONLY a single JSON object with no markdown and no extra text. The object must have exactly two string keys: result and reason. result must be one of PASS, FAIL, or UNCERTAIN. reason must be a short non-empty explanation. Use UNCERTAIN when evidence is insufficient or you are not confident."
+user_message="Project: cloudflared-cache
+Project version: ${project_version}
+Current formal/latest upstream tag: ${latest_tag}
+Current formal/latest upstream commit: ${latest_sha}
+Candidate target upstream tag: ${upstream_tag}
+Candidate target upstream commit: ${upstream_sha}
+Evaluate compatibility and return only the JSON object."
+
+jq -n \
+	--arg model "$CF_AI_MODEL" \
+	--arg gateway "$CF_AI_GATEWAY_ID" \
+	--arg system "$system_message" \
+	--arg user "$user_message" \
+	'{
+		model: $model,
+		input: {
+			messages: [
+				{role: "system", content: $system},
+				{role: "user", content: $user}
+			],
+			max_tokens: 512
+		},
+		options: {gateway: {id: $gateway}}
+	}' > "$request_file"
+printf 'Authorization: Bearer %s\n' "$CF_API_TOKEN" > "$header_file"
+
+endpoint="https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/run"
+curl_rc=0
+http_code="$(curl --silent --show-error --max-time "$timeout_seconds" \
+	--request POST \
+	--header "@$header_file" \
+	--header "Content-Type: application/json" \
+	--data-binary "@$request_file" \
+	--output "$response_file" \
+	--write-out '%{http_code}' \
+	"$endpoint" 2>"$curl_err")" || curl_rc=$?
+if [ "$curl_rc" -ne 0 ]; then
+	emit_uncertain "Cloudflare API request failed (curl exit ${curl_rc})" "$evaluator"
+fi
+case "$http_code" in
+	[0-9][0-9][0-9]) ;;
+	*) http_code="000" ;;
+esac
+if [ "$http_code" != "200" ]; then
+	emit_uncertain "Cloudflare API HTTP status ${http_code}" "$evaluator"
+fi
+
+if ! jq -e '
+	(type == "object") and
+	(.success == true) and
+	((.errors | type) == "array") and
+	((.result | type) == "object") and
+	((.result.response | type) == "string") and
+	((.result.response | length) > 0)
+' "$response_file" >/dev/null 2>&1; then
+	emit_uncertain "Cloudflare API response is invalid or unsuccessful" "$evaluator"
+fi
+if ! jq -r '.result.response' "$response_file" > "$model_file" 2>/dev/null; then
+	emit_uncertain "cannot extract model output from Cloudflare response" "$evaluator"
+fi
+if ! jq -es '
+	(length == 1) and
+	((.[0] | type) == "object") and
+	((.[0] | keys | sort) == ["reason", "result"]) and
+	((.[0].result | type) == "string") and
+	((.[0].result == "PASS") or (.[0].result == "FAIL") or (.[0].result == "UNCERTAIN")) and
+	((.[0].reason | type) == "string") and
+	((.[0].reason | length) > 0) and
+	((.[0].reason | length) <= 2000)
+' "$model_file" >/dev/null 2>&1; then
+	emit_uncertain "model output failed gate schema validation" "$evaluator"
+fi
+model_result="$(jq -r '.result' "$model_file")"
+model_reason="$(jq -r '.reason' "$model_file")"
+jq -n --arg result "$model_result" --arg reason "$model_reason" \
+	--arg inputs_digest "sha256:$inputs_digest" --arg evaluator "$evaluator" \
+	'{result:$result,reason:$reason,inputs_digest:$inputs_digest,evaluator:$evaluator}' > "$gate_file"
+if ! sh "$ROOT/scripts/ai-gate-validate.sh" "$gate_file" >/dev/null 2>&1; then
+	emit_uncertain "gate output failed schema validation" "$evaluator"
+fi
+cat "$gate_file"

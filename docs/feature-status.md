@@ -71,6 +71,7 @@
 | 镜像身份记录（历史 `image-identity-record-v1`；现行 `image-identity-record-v2`） | `Accepted`（随 ACC-2B-3；现行实现为 v2） | `scripts/imageidentity/main.go`（`record`/`verify-record`）；`scripts/image-identity.sh`；`docs/acceptance/ACC-2B-3-acceptance.md` | 历史验收记录保留 v1 事实；当前 workflow/校验使用 `image-identity-record-v2`；记录不是数字签名；真实 Registry/push 执行未验证 |
 | identity bundle（`SHA256SUMS` + manifest + record + binary） | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`（`verify-bundle`）、`scripts/image-identity.sh`、`scripts/test-ci-scripts.sh` | 本地 fake docker/gh 集成测试通过；真实 Release 未验证 |
 | Test / Candidate / Promote workflow 绑定 | `Accepted`（代码/本地契约测试） | `.github/workflows/test-image.yml`、`.github/workflows/candidate-image.yml`、`.github/workflows/promote-release.yml`、`scripts/test-ci-scripts.sh`、`scripts/test-ci-release-workflow.sh`、`scripts/test-ci-candidate-workflow.sh`、`scripts/test-ci-ancestry-git.sh`、`docs/acceptance/ACC-2B-acceptance.md`、`ACC-2B-3-acceptance.md` | test-image 与 Candidate/Promote 本地代码与离线契约测试通过，含 Candidate main-only、Promote main-ancestry 与双阶段 image/project repository 绑定；legacy `.github/workflows/release-image.yml` 远程已禁用（P0-A 外部证据，本地无法核验），文件按 2C-D7 保留待新流程验收后删除；真实 GitHub Actions、Registry、镜像构建/推送、Release 验证未执行（`Pending`，不标 Abandoned，见 §4.2） |
+| 只读 upstream-check 定时检查与 Workers AI 兼容性门禁 | `Implemented / Pending Review` | `.github/workflows/upstream-check.yml`、`.github/workflows/ai-gate-check.yml`、`scripts/upstream-watch.sh`、`scripts/check-project-release.sh`、`scripts/ai-compatibility-gate.sh`、`scripts/ai-gate-validate.sh`、`scripts/ai-gate-lib.sh`、`scripts/candidaterecord/upstream_inspect.go`；`scripts/candidaterecord/upstream_inspect_test.go`、`scripts/test-ci-upstream-watch.sh`、`scripts/test-ci-ai-gate.sh` | 只读 schedule + main manual 检查；正式项目 Release 前置、OCI manifest/index+config（不下载 layers）、tag+SHA 比较；真实 Cloudflare Workers AI `/ai/run` 检查（HTTP/`success`/`result.response`/模型 JSON/Gate schema，全部异常 UNCERTAIN；PASS/FAIL/UNCERTAIN 仅只读评估）；不构建/不创建 Candidate/不触发 Promote/不写正式 tag/latest；离线 fake API/Registry 测试通过，真实 GitHub Actions/GHCR/Release 与真实 AI 调用验收 `Pending`，见 `docs/review/upstream-watch-design.md` |
 
 ## 4. 已放弃（Abandoned）功能
 
@@ -111,6 +112,7 @@
 | GitHub Actions 实际运行验证 | `Pending` | 工作流代码已实现并通过本地静态/模拟测试；真实 Actions 运行未执行，不得宣称已验证。 |
 | GHCR 镜像构建、推送及 Digest 验证 | `Pending` | 构建/推送/digest 真实流程未执行；本地脚本/断言测试通过不等于已执行。 |
 | Release 流程验证 | `Pending` | 真实 Release 创建/上传/下载/校验与 Candidate → Promote（含 `release-promotion` Environment、Immutable Release、GHCR 同 digest retag）未执行；本地 workflow 代码与离线契约测试（`scripts/test-ci-release-workflow.sh`）已具备，但不等于远程验收通过；legacy `release-image.yml` 远程已禁用（P0-A 外部证据），删除仍 Pending。 |
+| 只读 upstream-check 与 Workers AI 远程验收 | `Pending` | `upstream-check.yml`、`ai-gate-check.yml` 与离线 fake API/fake Registry/fake Cloudflare 测试已在本地产出；真实 schedule/manual Actions、GHCR 只读访问、正式 Release 前置、无 layer 下载与真实 Cloudflare Workers AI 调用仍需远程验证；不得以本地 fake 测试代替真实 AI 结果或声称已通过远程验收。 |
 
 ## 5. 0.1.0（M0 受控试点）当前范围与阻断
 
