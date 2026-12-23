@@ -66,7 +66,7 @@
 
 | Workflow | 触发 | 权限 | 职责 | 禁止 |
 | --- | --- | --- | --- | --- |
-| `.github/workflows/test-image.yml` | 保持现状（PR、push、schedule、手动等） | 顶层 `contents: read`；publish job 仅必要写权限 | 测试验证，仅推送 `:test` | 不写 `latest`、正式 tag、正式 Release |
+| `.github/workflows/test-image.yml` | 仅 `push`（main）、`pull_request`（仅验证，不发布）、`workflow_dispatch`（main 可发布 `:test`）；不配置 schedule | 顶层 `contents: read`；publish job 仅必要写权限 | 测试验证，仅推送 `:test` | 不写 `latest`、正式 tag、正式 Release；不因上游 Release 更新定时触发 |
 | `.github/workflows/candidate-image.yml` | **仅 `workflow_dispatch`** | 验证 job 只读；候选发布 job `contents: write`、`packages: write` | 固定上游快照、统一门禁、构建候选镜像、生成简化后的 Candidate Record 并固定到 Candidate Pre-release | 不写 `latest`、`v<project.version>`、正式 GitHub Release；不使用 `release-promotion` Environment |
 | `.github/workflows/promote-release.yml` | **仅 `workflow_dispatch`**（`mode=promote|recover`） | 顶层只读；prepare 只读；正式变更 job `environment: release-promotion`，最小 `contents/packages/actions` 权限 | 验证候选、GitHub Environment 人工审批、同 digest 正式 tag、digest 校验、正式 Release 发布与验证、更新 `latest`、按平台实际状态幂等重试 | 不得重新构建候选镜像、改变候选 digest、覆盖已发布正式版本；不绕过 Environment 审批 |
 | `.github/workflows/release-image.yml` | 最终删除/替换 | 不再保留 | 旧直接发布入口彻底移除 | 不允许旧 `push v*`、schedule 或其他入口继续直接发布正式镜像或 `latest` |

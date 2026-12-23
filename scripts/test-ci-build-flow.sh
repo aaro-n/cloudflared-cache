@@ -75,6 +75,65 @@ if grep -q '^    needs: verify$' "$TW" && grep -q 'group: ghcr-test-push' "$TW" 
 else
 	bad "test workflow: publish gating/concurrency/drift checks incomplete"
 fi
+# --- test-image triggers and publish gate: no schedule path ---
+tw_events_of() {
+	awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$1" |
+		awk '/^  [^[:space:]][^:]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' |
+		sort | tr '\n' ',' | sed 's/,$//'
+}
+tw_push_branches_of() {
+	awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$1" |
+		awk '/^  push:/{p=1;next} p && /^  [^[:space:]]/{exit} p' |
+		sed -n 's/^[[:space:]]*- //p' | tr '\n' ',' | sed 's/,$//'
+}
+tw_events="$(tw_events_of "$TW")"
+tw_push_branches="$(tw_push_branches_of "$TW")"
+if [ "$tw_events" = "pull_request,push,workflow_dispatch" ] && [ "$tw_push_branches" = "main" ] && ! grep -vE '^[[:space:]]*#' "$TW" | grep -qi 'schedule'; then
+	ok "test workflow: triggers are push(main), pull_request and workflow_dispatch only (no schedule)"
+else
+	bad "test workflow: unexpected triggers $tw_events push_branches=$tw_push_branches or schedule reference present"
+fi
+cat > "$TMP/tw-hyphen.yml" <<'EOF'
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  custom-event:
+permissions:
+  contents: read
+EOF
+tw_hyphen_events="$(tw_events_of "$TMP/tw-hyphen.yml")"
+if [ "$tw_hyphen_events" != "pull_request,push,workflow_dispatch" ] && printf '%s\n' "$tw_hyphen_events" | tr ',' '\n' | grep -qx 'custom-event'; then
+	ok "trigger parser: hyphenated event key is detected and rejected by the event-set check"
+else
+	bad "trigger parser: hyphenated event key missed: $tw_hyphen_events"
+fi
+publish_if="$(awk '
+	$0 == "  publish:" { injob=1; next }
+	injob && /^  [^[:space:]]/ { exit }
+	injob && /^    if: \|/ { cap=1; next }
+	cap && /^    [^[:space:]]/ { exit }
+	cap && /^      / { sub(/^      /, "", $0); print }
+' "$TW")"
+publish_expr="$(printf '%s\n' "$publish_if" | tr '\n' ' ' | sed "s/github\.event_name/name/g; s/github\.ref/ref/g; s/'/\"/g")"
+publish_awk="$TMP/publish-if.awk"
+printf 'BEGIN { if (%s) { exit 0 } else { exit 1 } }\n' "$publish_expr" > "$publish_awk"
+publish_allows() {
+	awk -v name="$1" -v ref="$2" -f "$publish_awk"
+}
+pub_bad=""
+publish_allows push refs/heads/main || pub_bad="${pub_bad} push-main-rejected"
+publish_allows workflow_dispatch refs/heads/main || pub_bad="${pub_bad} dispatch-main-rejected"
+if publish_allows pull_request refs/pull/1/merge; then pub_bad="${pub_bad} pull_request-allowed"; fi
+if publish_allows schedule refs/heads/main; then pub_bad="${pub_bad} schedule-allowed"; fi
+if publish_allows workflow_dispatch refs/heads/feature; then pub_bad="${pub_bad} non-main-dispatch-allowed"; fi
+if [ -z "$pub_bad" ] && ! printf '%s' "$publish_if" | grep -Eq '\bschedule\b' && printf '%s' "$publish_if" | grep -Fq "github.event_name != 'pull_request'"; then
+	ok "test workflow: publish condition allows only push / main dispatch, never pull_request or schedule"
+else
+	bad "test workflow: publish condition invalid:${pub_bad}"
+fi
 awk '/^      - name: Detect latest stable upstream/{d=NR} /^      - name: Assemble, verify, and gate/{a=NR} /^      - name: Resolve official base image by digest/{b=NR} /^      - name: Write build input manifest \(pending\)/{m=NR} /^      - name: Re-check upstream for drift before push/{r=NR} END{exit !(d&&a&&b&&m&&r&&d<a&&a<b&&b<m&&m<r)}' "$TW" || bad "test workflow: version/base/manifest/push step order not fail-closed"
 if grep -Fq 'Resolve required Go version' "$TW" && grep -Fq './scripts/resolve-go-version.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$TW" && grep -Fq 'go-version: ${{ needs.verify.outputs.go_version }}' "$TW" && ! has_literal_go_version "$TW" && [ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$TW")" = 3 ]; then
 	ok "test workflow: Go version comes from assembled go.mod and reaches setup-go/buildmanifest"

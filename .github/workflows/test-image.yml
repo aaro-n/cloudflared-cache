@@ -22,8 +22,6 @@ on:
       - main
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "0 4 * * *"
 
 permissions:
   contents: read
@@ -276,12 +274,11 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # Publish only for push/schedule, or a manual dispatch on main.
+    # Publish only for push, or a manual dispatch on main.
     # pull_request and manual runs on other branches verify but never push.
     if: |
       github.event_name != 'pull_request' && (
         github.event_name == 'push' ||
-        github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
       )
     runs-on: ubuntu-latest
