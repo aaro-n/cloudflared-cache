@@ -152,6 +152,11 @@ jobs:
               ;;
           esac
           RECORD="$CANDIDATE_DIR/candidate-record-v2.json"
+          normalize_project_repo() {
+            lower="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+            printf '%s\n' "$lower" | grep -Eq '^[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*/[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*$' || return 1
+            printf '%s\n' "$lower"
+          }
           RECORD_CANDIDATE_VERSION="$(jq -r '.identity.candidate_version' "$RECORD")"
           RECORD_PROJECT_VERSION="$(jq -r '.identity.project.version' "$RECORD")"
           RECORD_PROJECT_REPOSITORY="$(jq -r '.identity.project.repository' "$RECORD")"
@@ -168,13 +173,26 @@ jobs:
             echo "error: downloaded candidate record project.version does not match repository VERSION" >&2
             exit 1
           fi
-          if [ "$RECORD_PROJECT_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+          WORKFLOW_REPOSITORY_NORM="$(normalize_project_repo "$GITHUB_REPOSITORY")" || {
+            echo "error: workflow repository must be a full owner/repo" >&2
+            exit 1
+          }
+          RECORD_PROJECT_REPOSITORY_NORM="$(normalize_project_repo "$RECORD_PROJECT_REPOSITORY")" || {
+            echo "error: downloaded candidate record project.repository must be a full owner/repo" >&2
+            exit 1
+          }
+          if [ "$RECORD_PROJECT_REPOSITORY_NORM" != "$WORKFLOW_REPOSITORY_NORM" ]; then
             echo "error: downloaded candidate record project.repository does not match repository" >&2
             exit 1
           fi
           IMAGE_REPO="${RECORD_IMAGE_REF%@*}"
           if [ "${RECORD_IMAGE_REF##*@}" != "$RECORD_IMAGE_DIGEST" ] || [ "$IMAGE_REPO" = "$RECORD_IMAGE_REF" ]; then
             echo "error: candidate image.reference digest does not match image.digest" >&2
+            exit 1
+          fi
+          EXPECTED_IMAGE_REPO="ghcr.io/${WORKFLOW_REPOSITORY_NORM}"
+          if [ "$IMAGE_REPO" != "$EXPECTED_IMAGE_REPO" ]; then
+            echo "error: candidate image repository does not match project repository" >&2
             exit 1
           fi
           {
@@ -380,6 +398,11 @@ jobs:
               ;;
           esac
           RECORD="$CANDIDATE_DIR/candidate-record-v2.json"
+          normalize_project_repo() {
+            lower="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+            printf '%s\n' "$lower" | grep -Eq '^[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*/[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*$' || return 1
+            printf '%s\n' "$lower"
+          }
           RECORD_CANDIDATE_VERSION="$(jq -r '.identity.candidate_version' "$RECORD")"
           RECORD_PROJECT_VERSION="$(jq -r '.identity.project.version' "$RECORD")"
           RECORD_PROJECT_REPOSITORY="$(jq -r '.identity.project.repository' "$RECORD")"
@@ -388,9 +411,17 @@ jobs:
           RECORD_IMAGE_DIGEST="$(jq -r '.identity.image.digest' "$RECORD")"
           RECORD_IMAGE_CONFIG="$(jq -r '.identity.image.config_digest' "$RECORD")"
           RECORD_MEDIA_TYPE="$(jq -r '.image.media_type' "$CANDIDATE_DIR/image-identity.json")"
+          WORKFLOW_REPOSITORY_NORM="$(normalize_project_repo "$GITHUB_REPOSITORY")" || {
+            echo "error: workflow repository must be a full owner/repo" >&2
+            exit 1
+          }
+          RECORD_PROJECT_REPOSITORY_NORM="$(normalize_project_repo "$RECORD_PROJECT_REPOSITORY")" || {
+            echo "error: downloaded candidate record project.repository must be a full owner/repo" >&2
+            exit 1
+          }
           if [ "$RECORD_CANDIDATE_VERSION" != "$CANDIDATE_VERSION" ] ||
              [ "$RECORD_PROJECT_VERSION" != "$PROJECT_VERSION" ] ||
-             [ "$RECORD_PROJECT_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+             [ "$RECORD_PROJECT_REPOSITORY_NORM" != "$WORKFLOW_REPOSITORY_NORM" ]; then
             echo "error: downloaded candidate identity does not match workflow inputs/repository" >&2
             exit 1
           fi
@@ -399,10 +430,16 @@ jobs:
             echo "error: candidate image.reference digest does not match image.digest" >&2
             exit 1
           fi
+          EXPECTED_IMAGE_REPO="ghcr.io/${WORKFLOW_REPOSITORY_NORM}"
+          if [ "$IMAGE_REPO" != "$EXPECTED_IMAGE_REPO" ]; then
+            echo "error: candidate image repository does not match project repository" >&2
+            exit 1
+          fi
           {
             echo "CANDIDATE_DIR=${CANDIDATE_DIR}"
             echo "MANIFEST_SHA=${MANIFEST_SHA}"
             echo "PROJECT_COMMIT=${RECORD_PROJECT_COMMIT}"
+            echo "PROJECT_REPOSITORY=${RECORD_PROJECT_REPOSITORY_NORM}"
             echo "IMAGE_REF=${RECORD_IMAGE_REF}"
             echo "IMAGE_DIGEST=${RECORD_IMAGE_DIGEST}"
             echo "IMAGE_CONFIG_DIGEST=${RECORD_IMAGE_CONFIG}"
@@ -411,6 +448,101 @@ jobs:
             echo "FORMAL_IMAGE_REF=${IMAGE_REPO}:${FORMAL_TAG}"
             echo "LATEST_IMAGE_REF=${IMAGE_REPO}:latest"
           } >> "$GITHUB_ENV"
+
+      - name: Verify candidate commit is in main history
+        run: |
+          set -eu
+          normalize_project_repo() {
+            lower="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+            printf '%s\n' "$lower" | grep -Eq '^[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*/[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*$' || return 1
+            printf '%s\n' "$lower"
+          }
+          MAIN_REF="refs/remotes/origin/main"
+          PROJECT_REPOSITORY_NORM="$(normalize_project_repo "${PROJECT_REPOSITORY:-}")" || {
+            echo "error: candidate project repository must be a full owner/repo" >&2
+            exit 1
+          }
+          WORKFLOW_REPOSITORY_NORM="$(normalize_project_repo "${GITHUB_REPOSITORY:-}")" || {
+            echo "error: workflow repository must be a full owner/repo" >&2
+            exit 1
+          }
+          if [ "$PROJECT_REPOSITORY_NORM" != "$WORKFLOW_REPOSITORY_NORM" ]; then
+            echo "error: candidate project repository does not match workflow repository" >&2
+            exit 1
+          fi
+          COMMIT="${PROJECT_COMMIT:-}"
+          case "$COMMIT" in
+            '' | *[!0-9a-f]*) echo "error: candidate project commit must be a full lowercase hexadecimal commit" >&2; exit 1 ;;
+          esac
+          if [ "${#COMMIT}" -ne 40 ] && [ "${#COMMIT}" -ne 64 ]; then
+            echo "error: candidate project commit must be a full lowercase hexadecimal commit" >&2
+            exit 1
+          fi
+          SHALLOW="$(git rev-parse --is-shallow-repository)" || {
+            echo "error: cannot determine whether checkout history is shallow" >&2
+            exit 1
+          }
+          case "$SHALLOW" in
+            true)
+              if ! git fetch --no-tags --unshallow origin "+refs/heads/main:${MAIN_REF}"; then
+                echo "error: failed to fetch complete main history from origin" >&2
+                exit 1
+              fi
+              ;;
+            false)
+              if ! git fetch --no-tags origin "+refs/heads/main:${MAIN_REF}"; then
+                echo "error: failed to fetch current main history from origin" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "error: cannot determine whether checkout history is shallow" >&2
+              exit 1
+              ;;
+          esac
+          POST_FETCH_SHALLOW="$(git rev-parse --is-shallow-repository)" || {
+            echo "error: cannot determine whether checkout history is shallow after fetch" >&2
+            exit 1
+          }
+          if [ "$POST_FETCH_SHALLOW" != "false" ]; then
+            echo "error: main history is incomplete after fetch; refusing ancestry decision" >&2
+            exit 1
+          fi
+          if ! MAIN_COMMIT="$(git rev-parse --verify "${MAIN_REF}^{commit}")"; then
+            echo "error: cannot resolve fetched main commit" >&2
+            exit 1
+          fi
+          if ! REMOTE_OUT="$(git ls-remote origin refs/heads/main)"; then
+            echo "error: cannot query current remote main commit" >&2
+            exit 1
+          fi
+          REMOTE_HEAD="$(printf '%s\n' "$REMOTE_OUT" | awk '{print $1}')"
+          if [ -z "$REMOTE_HEAD" ] || [ "$REMOTE_HEAD" != "$MAIN_COMMIT" ]; then
+            echo "error: remote main changed during ancestry verification; retry required" >&2
+            exit 1
+          fi
+          if ! git cat-file -e "${COMMIT}^{commit}"; then
+            echo "error: candidate commit is missing from repository history" >&2
+            exit 1
+          fi
+          if ! RESOLVED_COMMIT="$(git rev-parse --verify "${COMMIT}^{commit}")"; then
+            echo "error: candidate commit does not resolve to a commit object" >&2
+            exit 1
+          fi
+          if [ "$RESOLVED_COMMIT" != "$COMMIT" ]; then
+            echo "error: candidate commit is not an exact commit object" >&2
+            exit 1
+          fi
+          ANCESTRY_RC=0
+          git merge-base --is-ancestor "$COMMIT" "$MAIN_REF" || ANCESTRY_RC=$?
+          if [ "$ANCESTRY_RC" -eq 1 ]; then
+            echo "error: candidate commit is not an ancestor of main" >&2
+            exit 1
+          fi
+          if [ "$ANCESTRY_RC" -ne 0 ]; then
+            echo "error: git merge-base failed while verifying main ancestry" >&2
+            exit 1
+          fi
 
       - name: Log in to GHCR
         env:

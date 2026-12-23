@@ -1,7 +1,7 @@
 # 阶段 2C 发布系统设计冻结（阶段 2C-0 / D60 简化修订）
 
-- 日期：2026-12-20（原 2C-0 冻结）；2026-12-21（D60 简化修订）；2026-12-22（D61 上游版本选择修订）
-- 状态：Accepted（原 2C-0 设计已冻结；D60/D61 修订已进入本地实现与契约测试收口：candidate-image.yml、promote-release.yml、candidate-record-v2、scripts/test-ci-release-workflow.sh；远程验收 O-3/O-6/O-8 与真实 Actions/GHCR/Immutable Release 仍 Pending，不得视为已验收）
+- 日期：2026-12-20（原 2C-0 冻结）；2026-12-21（D60 简化修订）；2026-12-22（D61 上游版本选择修订）；2026-12-23（C2-2B 后续：Candidate main-only、Promote main-ancestry 与镜像仓库绑定）
+- 状态：Accepted（原 2C-0 设计已冻结；D60/D61 及 2026-12-23 C2-2B 后续门禁已进入本地实现与契约测试收口：candidate-image.yml、promote-release.yml、candidate-record-v2、scripts/test-ci-release-workflow.sh；远程验收 O-3/O-6/O-8 与真实 Actions/GHCR/Immutable Release 仍 Pending，不得视为已验收）
 - 范围：D59 发布顺序、简化后的 Candidate/Promote workflow 设计、GitHub Environment 审批、Release 资产与不可变发布、Git project tag 验证、同 digest retag、失败与重试语义、阶段 2C 实施边界与验收标准
 - 关联：D59、D60、D61、`docs/review/release-system-freeze.md`、`docs/review/candidate-record-v1-design.md`、D40、D41、D51、`build-input-manifest-v2`、`image-identity-record-v2`
 - 边界：本文件只冻结设计与平台要求；**不修改** Go 实现、GitHub Actions workflow、Dockerfile、shell 脚本、测试、GitHub App、Repository Settings、Rulesets、Environment 或任何远程状态
@@ -67,8 +67,8 @@
 | Workflow | 触发 | 权限 | 职责 | 禁止 |
 | --- | --- | --- | --- | --- |
 | `.github/workflows/test-image.yml` | 仅 `push`（main）、`pull_request`（仅验证，不发布）、`workflow_dispatch`（main 可发布 `:test`）；不配置 schedule | 顶层 `contents: read`；publish job 仅必要写权限 | 测试验证，仅推送 `:test` | 不写 `latest`、正式 tag、正式 Release；不因上游 Release 更新定时触发 |
-| `.github/workflows/candidate-image.yml` | **仅 `workflow_dispatch`** | 验证 job 只读；候选发布 job `contents: write`、`packages: write` | 固定上游快照、统一门禁、构建候选镜像、生成简化后的 Candidate Record 并固定到 Candidate Pre-release | 不写 `latest`、`v<project.version>`、正式 GitHub Release；不使用 `release-promotion` Environment |
-| `.github/workflows/promote-release.yml` | **仅 `workflow_dispatch`**（`mode=promote|recover`） | 顶层只读；prepare 只读；正式变更 job `environment: release-promotion`，最小 `contents/packages/actions` 权限 | 验证候选、GitHub Environment 人工审批、同 digest 正式 tag、digest 校验、正式 Release 发布与验证、更新 `latest`、按平台实际状态幂等重试 | 不得重新构建候选镜像、改变候选 digest、覆盖已发布正式版本；不绕过 Environment 审批 |
+| `.github/workflows/candidate-image.yml` | **仅 `workflow_dispatch`**；仅允许 `refs/heads/main`，workflow checkout commit 必须等于 `github.sha`，非 main 在构建/上传/推送前 fail-closed | 验证 job 只读；候选发布 job `contents: write`、`packages: write` | 固定上游快照、统一门禁、构建候选镜像、独立校验 project/image repository 映射、生成简化后的 Candidate Record 并固定到 Candidate Pre-release | 不写 `latest`、`v<project.version>`、正式 GitHub Release；不使用 `release-promotion` Environment |
+| `.github/workflows/promote-release.yml` | **仅 `workflow_dispatch`**（`mode=promote|recover`） | 顶层只读；prepare 只读；正式变更 job `environment: release-promotion`，最小 `contents/packages/actions` 权限 | 验证候选、独立校验 project/image repository 映射与 main-ancestry、GitHub Environment 人工审批、同 digest 正式 tag、digest 校验、正式 Release 发布与验证、更新 `latest`、按平台实际状态幂等重试 | 不得重新构建候选镜像、改变候选 digest、覆盖已发布正式版本；不绕过 Environment 审批；main 历史不完整或 ancestry 不成立时 fail-closed |
 | `.github/workflows/release-image.yml` | 最终删除/替换 | 不再保留 | 旧直接发布入口彻底移除 | 不允许旧 `push v*`、schedule 或其他入口继续直接发布正式镜像或 `latest` |
 
 迁移要求：
@@ -79,6 +79,10 @@
 4. 所有官方稳定版输入必须固定，不在构建中途重新解析 tag/commit；候选构建不使用 `main`/`master` tip 替代 stable tag。
 5. 候选 workflow 仅 `workflow_dispatch`；任何自动触发（push、PR、schedule、上游监视）不得创建正式发布或移动 `latest`。
 6. Promote workflow 允许执行必要的 `go build`、`go run`、辅助工具编译和发布前验证；但不得通过编译重新生成候选镜像或替换已审批候选制品。
+7. Candidate 仅允许从仓库 `main` 分支创建；dispatch 的 `github.ref` 必须为 `refs/heads/main`，workflow checkout commit 必须等于 `github.sha`。非 main、ref 缺失/异常或 commit 不匹配必须在任何构建、artifact 上传、OCI push、Candidate Record 创建或 Pre-release 创建前 fail-closed；不得通过输入覆盖 ref、commit 或上游 stable 版本。
+8. Promote（含 recover）必须在 `release` job 内、Environment 审批后且第一个发布副作用之前，从 Candidate Record 读取 `identity.project.commit`，独立取得并验证执行 Promote 时的当前远程 `main` 完整历史，要求该 commit 是合法 commit 对象且为 `main` 的祖先（`git merge-base --is-ancestor`）。不得用当前 checkout SHA 代替记录 commit，也不得信任 Candidate 阶段曾经通过的 main 检查。完整 main 历史无法取得、浅克隆仍不完整、仓库不匹配、commit 无效/不存在、Git 命令异常或 ancestry 不成立时均 fail-closed；不得自动 cherry-pick、merge 或改写 `main`。
+9. Candidate 与 Promote 必须各自独立校验 Candidate Record 的 `identity.project.repository` 与镜像仓库映射：仅允许 `ghcr.io/<owner>/<repo>`，其中 project repository 必须为完整 `owner/repo`（仅大小写规范化后完整匹配，owner 与 repository 不得拆分或省略）；错误 registry、错误 owner、错误 repository 或大小写变体均拒绝。不得仅凭 workflow 生成的 `IMAGE_NAME` 或信任 Candidate 阶段已经校验。
+10. main ancestry 检查的验收语义仅覆盖检查时刻：Promote 在检查时获取当前远程 `main` 历史并与远程 ref 核对，证明的是该时刻的祖先关系；该检查不能单独保证检查通过后至正式发布完成期间 `main` 不被 force-push 或历史改写。普通 fast-forward 更新保持既有祖先关系；若要求整个发布窗口持续不可改写，必须由仓库分支保护/ruleset 禁止 `main` force-push 或重写，该项属于外部前提与远程证据，当前未验证并保持 Pending。
 
 ### 5.2 正式晋升标准步骤
 
@@ -86,13 +90,15 @@
    - 从所选候选对应的同一个 Candidate Pre-release 下载候选资产。
    - 验证远程候选 `repo@sha256:<digest>` 存在、raw manifest digest/size/media type、labels 与镜像内嵌二进制匹配 manifest。
    - 使用简化后的 Candidate Record 校验候选身份、资产绑定和验证结果；候选资产、manifest、binary、image identity 任一不一致 fail-closed。
+   - 独立校验 Record 中 `identity.project.repository` 与镜像仓库 `ghcr.io/<owner>/<repo>` 的完整映射；不一致 fail-closed。
    - 准备阶段不产生正式发布副作用。
 2. **Environment 审批 job（`environment: release-promotion`，required reviewers）**
    - GitHub Environment 提供人工审批门禁；审批记录与保留期限按 GitHub 原生能力和现有期限，不生成独立审批证据文件。
    - 无法获得 Environment 审批放行时 fail-closed，不得进入正式发布。
    - 复核候选资产未漂移。
 3. **正式发布 job（同受保护环境/权限边界）**
-   - **正式 OCI image tag**：对同一候选 digest 添加正式 GHCR OCI image tag `<image repository>:v<project.version>`，不重建候选镜像；查询 raw manifest 确认解析 digest 与候选 digest 完全一致，不一致立即停止并禁止自动恢复。
+   - **main ancestry 独立门禁（发布副作用之前）**：从 Candidate Record 读取 `identity.project.commit`，独立取得执行 Promote/Recover 时的当前远程 `main` 完整历史，要求该 commit 是合法 commit 对象且为 `main` 的祖先；完整主线历史不可获取、浅克隆仍不完整、仓库不匹配、commit 无效/不存在、Git 异常或 ancestry 不成立时均 fail-closed。该检查独立于 Candidate 创建时的 main 限制，必须在正式 OCI tag、Git project tag、Release、`latest` 等任何发布副作用之前完成；不得自动 cherry-pick、merge 或修改 `main`。
+   - **正式 OCI image tag**：确认镜像仓库与 `identity.project.repository` 的映射一致后，对同一候选 digest 添加正式 GHCR OCI image tag `<image repository>:v<project.version>`，不重建候选镜像；查询 raw manifest 确认解析 digest 与候选 digest 完全一致，不一致立即停止并禁止自动恢复。
    - **Git project tag（发布前验证）**：查询、创建或复用远程 `refs/tags/v<project.version>`，解析目标 commit 必须等于候选 `identity.project.commit`；不匹配 fail-closed，暂时 API 无法确认停止，不得移动、删除或重建 tag；验证结果作为普通审计记录，随发布前资产上传。
    - **正式 GitHub Release**：
      - 创建 Draft（不算正式 Release 完成）；`tag_name` 关联项目 Git tag `v<project.version>`，不是 GHCR OCI image tag。
@@ -315,6 +321,7 @@ Git project tag `refs/tags/v<project.version>` 与 GHCR OCI image tag 是两个�
 - [ ] 严格 JSON 校验覆盖重复键、大小写别名、未知字段、`null`、尾随数据。
 - [ ] 项目版本/commit、候选版本、上游 stable tag/commit、Go 版本、manifest 文件身份/SHA-256、binary 文件身份/SHA-256/size、OCI reference/digest/config digest 任一不一致均拒绝。
 - [ ] 镜像身份必须来自通过 `imageidentity` 验证的 `image-identity-record-v2`；拒绝可变 tag 作为身份引用。
+- [ ] Candidate 与 Promote 两阶段都必须独立验证 `identity.project.repository` 与镜像仓库 `ghcr.io/<owner>/<repo>` 完整映射（owner/repository 完整匹配、大小写规范化），错误 registry/owner/repo/大小写变体均拒绝。
 - [ ] 候选记录写入 no-clobber；目标已存在即失败；不得改写既有候选记录。
 - [ ] 新 schema 版本与历史兼容转换方案在获得单独授权前不得由实现自行决定。
 
@@ -330,6 +337,7 @@ Git project tag `refs/tags/v<project.version>` 与 GHCR OCI image tag 是两个�
 
 - [ ] 发布操作遵循：正式 OCI tag → digest 校验 → 正式 Release 发布并验证 → `latest` 更新校验。
 - [ ] 正式 OCI image tag 创建后校验 raw manifest digest 与候选 digest 完全一致；确认不一致立即停止且禁止自动恢复。
+- [ ] Promote/Recover 在第一个正式发布副作用之前，独立验证 Candidate Record 的 `identity.project.commit` 属于当前远程 `main` 的完整历史；main 历史不可取得、浅克隆仍不完整、commit 无效/不存在或非祖先均 fail-closed，不得自动修改/合并/重写 main。
 - [ ] 同 digest retag 不重建、不改变 manifest；候选 tag 与正式 tag digest 复核相等；多架构验证 OCI index digest；GHCR 实测结果记录在案（O-3 未完成前不得宣称已验证）。
 - [ ] 正式 Release 必须先校验 Git project tag `refs/tags/v<project.version>` 目标 commit 等于候选 `identity.project.commit`，再创建 Draft、上传资产、下载校验、发布、验证不可变状态；Draft 创建/上传不算正式发布完成。
 - [ ] 正式 Release 资产仅为发布前快照（`build-input-manifest-v2.json`、`candidate-record-v2.json`、普通发布前 Git project tag 校验结果、`checksums.sha256`）；不包含审批证据、progress、recovery、completion 或最终状态记录。
@@ -349,8 +357,8 @@ Git project tag `refs/tags/v<project.version>` 与 GHCR OCI image tag 是两个�
 
 ### 13.5 Workflow、legacy 与测试门禁
 
-- [ ] `candidate-image.yml` 仅 `workflow_dispatch`；不含 push/PR/schedule；不触碰 `latest`/正式 tag/正式 Release；候选版本/Pre-release/资产重复即失败且不覆盖。
-- [ ] `promote-release.yml` 仅 `workflow_dispatch`；prepare 只读；正式 job 受 Environment 保护且最小权限；不重新构建候选镜像或改变候选 digest。
+- [ ] `candidate-image.yml` 仅 `workflow_dispatch`，仅允许 `refs/heads/main` 且 checkout commit 等于 `github.sha`；不含 push/PR/schedule；非 main 在构建/发布副作用前 fail-closed；不触碰 `latest`/正式 tag/正式 Release；候选版本/Pre-release/资产重复即失败且不覆盖。
+- [ ] `promote-release.yml` 仅 `workflow_dispatch`；prepare 只读；正式 job 受 Environment 保护且最小权限；发布副作用前独立验证 main ancestry 与 repository 映射；不重新构建候选镜像或改变候选 digest。
 - [ ] 不再要求预构建 helper bundle、`promote-helper-v1-*.tar` 资产或 `io.cloudflared-cache.promote.helper.sha256` label。
 - [ ] `test-image.yml` 仅推送 `:test`；三通道隔离测试通过。
 - [ ] 旧 `release-image.yml` 的 `push v*`、schedule、direct latest/legacy Release 路径被阻断并最终删除；旧 tag 防误触发测试通过；历史 workflow runs 保留。（现状：P0-A 维护者确认远程已禁用（外部证据，本地无法核验）；本地文件保留；最终删除待新流程远程验收后执行）

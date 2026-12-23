@@ -43,6 +43,9 @@ func validProjectVersion(s string) bool {
 }
 
 func validCandidateVersion(projectVersion, candidate string) bool {
+	if len(candidate) > 127 {
+		return false
+	}
 	prefix := projectVersion + "-rc."
 	if !strings.HasPrefix(candidate, prefix) {
 		return false
@@ -93,6 +96,21 @@ func validLatestReference(s string) bool {
 func repoFromImageReference(ref string) string {
 	repo, _, _ := strings.Cut(ref, "@")
 	return repo
+}
+
+// expectedProjectImageRepository binds a GitHub project repository to the only
+// GHCR image repository permitted for this project. GitHub repository names are
+// case-insensitive while GHCR image paths are lowercase, so owner and
+// repository must both match exactly after canonical lowercasing.
+func expectedProjectImageRepository(projectRepo string) (string, bool) {
+	if !validRepo(projectRepo) || len(strings.Split(projectRepo, "/")) != 2 {
+		return "", false
+	}
+	expected := "ghcr.io/" + strings.ToLower(projectRepo)
+	if !validImageRepository(expected) {
+		return "", false
+	}
+	return expected, true
 }
 
 func derivedFormalTag(projectVersion string) string {

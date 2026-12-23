@@ -53,7 +53,7 @@ verify_image() {
 		die "cannot inspect config digest for $img"
 	}
 	if ! ii verify-image -manifest "$manifest" -manifest-sha256 "$msha" -source "$source" \
-		-labels "$labels" -config-digest "$config"; then
+		-image-reference "$img" -labels "$labels" -config-digest "$config"; then
 		die "image label/config verification failed for $img"
 	fi
 	cid="$("$DOCKER" create --platform linux/amd64 "$img" 2>"$dir/create.err")" || {
@@ -194,6 +194,15 @@ $2"; shift 2 ;;
 		fi
 	done
 	IFS="$old_ifs"
+
+	local_repo="${local_image%@*}"
+	local_last="${local_repo##*/}"
+	case "$local_last" in
+		*:*) local_repo="${local_repo%:*}" ;;
+	esac
+	if [ "$first_repo" != "$local_repo" ]; then
+		die "published tag repository $first_repo does not match local image repository $local_repo"
+	fi
 
 	if ! ii verify-binary -manifest "$manifest" -manifest-sha256 "$msha" -binary "$binary" \
 		-expected-name "${binary##*/}"; then

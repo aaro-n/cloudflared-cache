@@ -472,6 +472,16 @@ if run_publish "$C/state" "$C/image-identity.json" ghcr.io/example/repo:latest g
 else
 	if [ ! -s "$C/state/pushed.log" ]; then ok "image-identity: mixed tag repositories rejected before push"; else bad "image-identity: mixed repositories pushed"; fi
 fi
+setup_image_state "$C/state"
+if run_publish "$C/state" "$C/image-identity.json" ghcr.io/other/repo:latest > "$C/out" 2> "$C/err"; then
+	bad "image-identity: tag repository mismatching local image unexpectedly succeeded"
+else
+	if grep -q "does not match local image repository" "$C/err" && [ ! -s "$C/state/pushed.log" ]; then
+		ok "image-identity: tag repository must match local image repository before push"
+	else
+		bad "image-identity: local/tag repository mismatch report inaccurate: $(cat "$C/err")"
+	fi
+fi
 
 # GitHub Release publication: pre-upload verification, partial failures, post-download verify.
 C="$II_TMP/release"

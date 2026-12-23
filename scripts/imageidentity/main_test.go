@@ -392,7 +392,8 @@ func TestStrictJSONDuplicateKeysAndCaseAliases(t *testing.T) {
 	lp := filepath.Join(t.TempDir(), "labels.json")
 	os.WriteFile(lp, []byte(dup), 0o644)
 	mustFail(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
-		"-source", f.source, "-config-digest", "sha256:"+strings.Repeat("7", 64), "-labels", lp)
+		"-source", f.source, "-config-digest", "sha256:"+strings.Repeat("7", 64),
+		"-image-reference", "ghcr.io/example/repo:test", "-labels", lp)
 	// Record duplicate keys and case aliases must fail strict parsing.
 	dig := "sha256:" + strings.Repeat("8", 64)
 	recPath := filepath.Join(t.TempDir(), recordFile)
@@ -425,7 +426,7 @@ func TestVerifyImageLabelsAndConfigDigest(t *testing.T) {
 	f := newFixture(t)
 	cfg := "sha256:" + strings.Repeat("7", 64)
 	baseArgs := []string{"verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
-		"-source", f.source, "-config-digest", cfg, "-labels"}
+		"-source", f.source, "-config-digest", cfg, "-image-reference", "ghcr.io/example/repo:test", "-labels"}
 	mustOK(t, append(baseArgs, f.labels)...)
 
 	// Extra inherited labels are allowed.
@@ -462,9 +463,86 @@ func TestVerifyImageLabelsAndConfigDigest(t *testing.T) {
 	os.WriteFile(badJSON, []byte(`{"a": 1}`), 0o644)
 	mustFail(t, append(baseArgs, badJSON)...)
 	mustFail(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
-		"-source", f.source, "-config-digest", "sha256:short", "-labels", f.labels)
+		"-source", f.source, "-config-digest", "sha256:short", "-image-reference", "ghcr.io/example/repo:test", "-labels", f.labels)
 	mustFail(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
-		"-source", "not-a-url", "-config-digest", cfg, "-labels", f.labels)
+		"-source", "not-a-url", "-config-digest", cfg, "-image-reference", "ghcr.io/example/repo:test", "-labels", f.labels)
+	mustOK(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
+		"-source", f.source, "-config-digest", cfg, "-image-reference", "ghcr.io/example/repo:test", "-labels", f.labels)
+	mustOK(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
+		"-source", f.source, "-config-digest", cfg, "-image-reference", "ghcr.io/example/repo@sha256:"+strings.Repeat("a", 64), "-labels", f.labels)
+	mustFail(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
+		"-source", f.source, "-config-digest", cfg, "-labels", f.labels)
+	for _, ref := range []string{
+		"",
+		"ghcr.io/other/repo:test",
+		"ghcr.io/example/other:test",
+		"registry.example.com/example/repo:test",
+		"ghcr.io/Example/repo:test",
+		"other/repo:test",
+		"ghcr.io/example/repo",
+		"ghcr.io/example/repo:bad tag",
+		"ghcr.io/example/repo@sha256:short",
+		"ghcr.io/example/repo@sha256:" + strings.Repeat("a", 64) + "@extra",
+	} {
+		mustFail(t, "verify-image", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
+			"-source", f.source, "-config-digest", cfg, "-image-reference", ref, "-labels", f.labels)
+	}
+}
+
+func TestImageRepositoryBinding(t *testing.T) {
+	valid := map[string]string{
+		"example/repo":             "ghcr.io/example/repo",
+		"Example/Repo":             "ghcr.io/example/repo",
+		"aaro-n/cloudflared-cache": "ghcr.io/aaro-n/cloudflared-cache",
+	}
+	for project, want := range valid {
+		got, ok := expectedProjectImageRepository(project)
+		if !ok || got != want {
+			t.Fatalf("expectedProjectImageRepository(%q)=%q,%v want %q,true", project, got, ok, want)
+		}
+	}
+	for _, project := range []string{"", "repo", "example/repo/extra", "example/.repo", "example/repo_", "example repo/repo"} {
+		if got, ok := expectedProjectImageRepository(project); ok {
+			t.Fatalf("expectedProjectImageRepository(%q)=%q,true want false", project, got)
+		}
+	}
+
+	f := newFixture(t)
+	dig := "sha256:" + strings.Repeat("8", 64)
+	media := "application/vnd.oci.image.manifest.v1+json"
+	for name, repo := range map[string]string{
+		"other-owner":    "ghcr.io/other/repo",
+		"other-name":     "ghcr.io/example/other",
+		"wrong-registry": "registry.example.com/example/repo",
+		"case-variant":   "ghcr.io/Example/repo",
+	} {
+		t.Run("record-args-"+name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), recordFile)
+			args := recordArgs(f, out, dig, media, repo+":test")
+			args[argsIndex(args, "-image-reference")+1] = repo + "@" + dig
+			mustFail(t, args...)
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatalf("failed record creation left output: %v", err)
+			}
+		})
+	}
+	mustOK(t, recordArgs(f, f.record, dig, media, "ghcr.io/example/repo:test")...)
+	validRec := loadRecord(f.record)
+	for name, repo := range map[string]string{
+		"other-owner":    "ghcr.io/other/repo",
+		"other-name":     "ghcr.io/example/other",
+		"wrong-registry": "registry.example.com/example/repo",
+	} {
+		t.Run("verify-record-"+name, func(t *testing.T) {
+			rec := validRec
+			rec.Image.Reference = repo + "@" + dig
+			rec.Image.Tags = []string{repo + ":test"}
+			p := filepath.Join(t.TempDir(), recordFile)
+			writeJSONFile(t, p, rec)
+			mustFail(t, "verify-record", "-manifest", f.manifest, "-manifest-sha256", f.manifestSHA,
+				"-record", p, "-binary", f.binary)
+		})
+	}
 }
 
 func TestVerifyBinary(t *testing.T) {

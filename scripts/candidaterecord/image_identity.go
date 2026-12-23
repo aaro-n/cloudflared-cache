@@ -129,6 +129,10 @@ func validateImageRecord(rec ImageIdentityRecord, m Manifest, manifestSHA string
 	if refDigest != img.Digest {
 		return errors.New("record image reference digest mismatch")
 	}
+	expectedRepo, ok := expectedProjectImageRepository(m.Project.Repository)
+	if !ok || repo != expectedRepo {
+		return errors.New("record image repository does not match project repository")
+	}
 	if len(img.Tags) == 0 {
 		return errors.New("record image tags missing")
 	}

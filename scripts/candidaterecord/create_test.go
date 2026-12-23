@@ -78,6 +78,13 @@ func TestCreateRejectsInvalidCandidateVersionsAndFlags(t *testing.T) {
 	}
 	okOut := filepath.Join(f.dir, "rc10.json")
 	f.createVersion(t, okOut, "0.1.0-rc.10")
+	longOK := "0.1.0-rc." + strings.Repeat("9", 118)
+	if len(longOK) != 127 {
+		t.Fatalf("test fixture length=%d want 127", len(longOK))
+	}
+	f.createVersion(t, filepath.Join(f.dir, "rc-long-ok.json"), longOK)
+	longBad := "0.1.0-rc." + strings.Repeat("9", 119)
+	mustFail(t, f.createArgs(filepath.Join(f.dir, "rc-long-bad.json"), longBad, buildRunID)...)
 
 	args := append([]string{"create"}, f.assetArgs()...)
 	args = append(args, "-run-id", buildRunID, "-out", filepath.Join(f.dir, "missing-candidate.json"))
@@ -244,6 +251,26 @@ func TestCreateRejectsImageIdentityProblems(t *testing.T) {
 		}},
 		{"reference-digest-mismatch", "record image reference digest mismatch", func(t *testing.T, f *fixture, rec *ImageIdentityRecord) {
 			rec.Image.Reference = testImageRepo + "@sha256:" + strings.Repeat("1", 64)
+		}},
+		{"repository-other-owner", "record image repository does not match project repository", func(t *testing.T, f *fixture, rec *ImageIdentityRecord) {
+			other := "ghcr.io/other/repo"
+			rec.Image.Reference = other + "@" + testImageDigest
+			rec.Image.Tags = []string{other + ":test"}
+		}},
+		{"repository-other-name", "record image repository does not match project repository", func(t *testing.T, f *fixture, rec *ImageIdentityRecord) {
+			other := "ghcr.io/example/other"
+			rec.Image.Reference = other + "@" + testImageDigest
+			rec.Image.Tags = []string{other + ":test"}
+		}},
+		{"repository-wrong-registry", "record image repository does not match project repository", func(t *testing.T, f *fixture, rec *ImageIdentityRecord) {
+			other := "registry.example.com/example/repo"
+			rec.Image.Reference = other + "@" + testImageDigest
+			rec.Image.Tags = []string{other + ":test"}
+		}},
+		{"repository-case-variant", "record image reference invalid", func(t *testing.T, f *fixture, rec *ImageIdentityRecord) {
+			other := "ghcr.io/Example/repo"
+			rec.Image.Reference = other + "@" + testImageDigest
+			rec.Image.Tags = []string{other + ":test"}
 		}},
 		{"tags-unsorted", "record image tags must be sorted", func(t *testing.T, f *fixture, rec *ImageIdentityRecord) {
 			rec.Image.Tags = []string{testImageRepo + ":test", testImageRepo + ":latest"}
@@ -596,5 +623,51 @@ func TestCLIExitCodesAndNoOverwrite(t *testing.T) {
 	afterBytes, err := os.ReadFile(built)
 	if err != nil || string(afterBytes) != string(builtBytes) {
 		t.Fatalf("source record changed after rejected create")
+	}
+}
+
+func TestProjectImageRepositoryMapping(t *testing.T) {
+	valid := map[string]string{
+		"example/repo":             "ghcr.io/example/repo",
+		"Example/Repo":             "ghcr.io/example/repo",
+		"aaro-n/cloudflared-cache": "ghcr.io/aaro-n/cloudflared-cache",
+		"Example/repo.v1":          "ghcr.io/example/repo.v1",
+	}
+	for project, want := range valid {
+		got, ok := expectedProjectImageRepository(project)
+		if !ok || got != want {
+			t.Fatalf("expectedProjectImageRepository(%q)=%q,%v want %q,true", project, got, ok, want)
+		}
+	}
+	invalid := []string{
+		"", "repo", "example/repo/extra", "/example/repo", "example/",
+		"example/.repo", "example/repo_", "example/repo?x", "example repo/repo",
+	}
+	for _, project := range invalid {
+		if got, ok := expectedProjectImageRepository(project); ok {
+			t.Fatalf("expectedProjectImageRepository(%q)=%q,true want false", project, got)
+		}
+	}
+}
+
+func TestVerifyRecordRejectsImageRepositoryMismatch(t *testing.T) {
+	useClock(t)
+	f := newFixture(t)
+	built := filepath.Join(f.dir, "built.json")
+	f.createRecord(t, built)
+	for _, repo := range []string{
+		"ghcr.io/other/repo",
+		"ghcr.io/example/other",
+		"registry.example.com/example/repo",
+	} {
+		t.Run(repo, func(t *testing.T) {
+			rec := loadRecord(t, built)
+			rec.Identity.Image.Reference = repo + "@" + rec.Identity.Image.Digest
+			rec.IdentitySHA256 = identitySHA(rec.Identity)
+			path := filepath.Join(t.TempDir(), "tampered.json")
+			writeRecord(t, path, rec)
+			mustFailWith(t, "identity image.reference repository does not match project.repository",
+				"verify", "-record", path)
+		})
 	}
 }

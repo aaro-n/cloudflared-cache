@@ -18,7 +18,7 @@
 | `check-assembled-snapshot.sh` | 校验 `.build/<tag>` 是完整组装产物：HEAD 等于 `EXPECTED_UPSTREAM_COMMIT`、`cache/` 与项目源码逐文件一致、`patches/series` 全部已应用（reverse-apply 检查）；裸上游克隆不能通过 |
 | `resolve-go-version.sh` | 从组装后的 `.build/<tag>/go.mod` 解析并校验精确 `x.y.z` Go 版本，输出 `version` 与 `EXPECTED_GO_VERSION`（无本地 fallback） |
 | `verify.sh` | test/release 共用统一构建验证入口：文件规模、决策校验、隔离环境的 CI helper 测试、组装/commit 与快照完整性、Go 版本校验、补丁边界、构建、全包测试、cache race/vet、二进制构建 |
-| `test-ci-scripts.sh` / `test-ci-upstream-selection.sh` / `test-ci-build-flow.sh` / `test-ci-release-workflow.sh` | 离线 CI helper、上游选择/组装、构建流程与 Candidate → Promote workflow 契约测试（现由 `verify.sh` 统一执行） |
+| `test-ci-scripts.sh` / `test-ci-upstream-selection.sh` / `test-ci-build-flow.sh` / `test-ci-release-workflow.sh` / `test-ci-candidate-workflow.sh` / `test-ci-ancestry-git.sh` | 离线 CI helper、上游选择/组装、构建流程、Candidate → Promote workflow 契约、Candidate 发布行为与真实本地 Git ancestry 集成测试（现由 `verify.sh` 经 `test-ci-release-workflow.sh` 统一执行） |
 | `open-sync-pr.sh` / `publish-release.sh` | 已不存在：自动上游同步 PR 为 `Abandoned`，正式发布改由 `promote-release.yml` 与 `image-identity.sh publish-release` 子命令承担；历史引用保留说明 |
 
 ## 与上游的关系

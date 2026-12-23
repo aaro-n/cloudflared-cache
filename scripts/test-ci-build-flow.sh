@@ -146,6 +146,57 @@ if ! grep -q 'upstream_version' "$CW" && ! grep -q 'REQUESTED_UPSTREAM_VERSION' 
 else
 	bad "candidate workflow: upstream input/selection contract incomplete"
 fi
+if grep -Fq 'EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}' "$CW" &&
+	grep -Fq 'REQUIRE_EXPECTED_UPSTREAM_COMMIT=1' "$CW" &&
+	grep -Fq './scripts/assemble.sh "$UPSTREAM_TAG"' "$CW" &&
+	grep -Fq './scripts/resolve-go-version.sh "$UPSTREAM_TAG"' "$CW" &&
+	grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$CW" &&
+	grep -Fq 'go-version: ${{ needs.verify.outputs.go_version }}' "$CW" &&
+	! has_literal_go_version "$CW" &&
+	[ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$CW")" = 3 ] &&
+	grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$CW" &&
+	grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$CW" &&
+	grep -Fq 'git -C ".build/$UPSTREAM_TAG" rev-parse HEAD' "$CW" &&
+	grep -Fq './scripts/image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$CW" &&
+	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go write' "$CW" &&
+	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$CW" &&
+	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$CW"; then ok "candidate workflow: fixed upstream snapshot, dynamic Go, unified verify gate and buildmanifest lifecycle"; else bad "candidate workflow: unified verify/build-input contract incomplete"; fi
+if [ "$(grep -Fc -- 'name: candidate-build' "$CW")" = 2 ] &&
+	grep -Fq 'manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}' "$CW" &&
+	grep -Fq 'binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}' "$CW" &&
+	grep -Fq 'base_image: ${{ steps.identity.outputs.base_image }}' "$CW" &&
+	grep -Fq 'go_version: ${{ steps.go.outputs.version }}' "$CW" &&
+	grep -Fq 'candidate_version: ${{ steps.candidate.outputs.candidate_version }}' "$CW" &&
+	grep -Fq 'candidate_tag: ${{ steps.candidate.outputs.candidate_tag }}' "$CW" &&
+	grep -Fq 'EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}' "$CW" &&
+	grep -Fq 'EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}' "$CW" &&
+	grep -Fq 'EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}' "$CW"; then
+	ok "candidate workflow: build artifact and candidate publish identity are bound across jobs"
+else
+	bad "candidate workflow: cross-job artifact/identity binding incomplete"
+fi
+awk '
+	/^jobs:$/ { jobs=1; next }
+	jobs && /^  verify:$/ { inv=1; next }
+	inv && /^  [^[:space:]]/ { exit }
+	inv && /^      - name: / {
+		name=$0; sub(/^      - name: /, "", name); l=NR
+		if (name == "Detect stable upstream snapshot") d=l
+		else if (name == "Export fixed build identity") e=l
+		else if (name == "Assemble upstream snapshot") a=l
+		else if (name == "Resolve required Go version") g=l
+		else if (name == "Assemble, verify, and gate") v=l
+		else if (name == "Confirm assembled commit matches detected commit") c=l
+		else if (name == "Resolve official base image by digest") b=l
+		else if (name == "Write build input manifest (pending)") w=l
+		else if (name == "Build linux/amd64 binary") bl=l
+		else if (name == "Finalize build input manifest") f=l
+		else if (name == "Verify build input manifest") fv=l
+		else if (name == "Validate identity and export verified manifest metadata") id=l
+		else if (name == "Upload candidate build") up=l
+	}
+	END { exit !(d && e && a && g && v && c && b && w && bl && f && fv && id && up && d < e && e < a && a < g && g < v && v < c && c < b && b < w && w < bl && bl < f && f < fv && fv < id && id < up) }
+' "$CW" || bad "candidate workflow: verify/build/manifest/identity/upload order not fail-closed"
 if grep -A3 'name: Detect latest stable upstream' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' && grep -A3 'name: Re-check upstream for drift before push' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
 	ok "test workflow: both upstream queries authenticate GitHub Releases API access"
 else

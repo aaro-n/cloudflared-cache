@@ -104,9 +104,13 @@ func validateIdentityShape(id Identity) error {
 	if !validImageReference(id.Image.Reference) {
 		return errors.New("identity image.reference must be <repository>@sha256:<digest>")
 	}
-	_, refDigest, _ := strings.Cut(id.Image.Reference, "@")
+	imageRepo, refDigest, _ := strings.Cut(id.Image.Reference, "@")
 	if refDigest != id.Image.Digest {
 		return errors.New("identity image.reference digest does not match image.digest")
+	}
+	expectedRepo, ok := expectedProjectImageRepository(id.Project.Repository)
+	if !ok || imageRepo != expectedRepo {
+		return errors.New("identity image.reference repository does not match project.repository")
 	}
 	if !isDigest(id.Image.ConfigDigest) {
 		return errors.New("identity image.config_digest is invalid")

@@ -1,8 +1,5 @@
-// Command imageidentity binds a finalized build-input-manifest-v2 to the
-// published OCI image identity: verified labels, config digest, registry
-// manifest/index digest and media type. Stdlib-only; run without a module via:
-//
-//	go run ./scripts/imageidentity/main.go <build-env|expected-labels|verify-image|verify-binary|verify-raw-manifest|record|verify-record|verify-bundle> [flags]
+// Command imageidentity binds build-input-manifest-v2 to the published OCI image identity.
+// Stdlib-only; run via: go run ./scripts/imageidentity/main.go <command> [flags]
 package main
 
 import (
@@ -37,6 +34,9 @@ const (
 
 var fixedExclusions = []string{".git", "dist"}
 var projectVersionRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var imageRepoPartRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:__|[._]|-+)[a-z0-9]+)*$`)
+var repoRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$`)
+var dockerTagRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 var allowedMediaTypes = map[string]bool{
 	"application/vnd.oci.image.manifest.v1+json":           true,
 	"application/vnd.docker.distribution.manifest.v2+json": true,
@@ -369,17 +369,32 @@ func cmdExpectedLabels(args []string, stdout, stderr io.Writer) {
 }
 func cmdVerifyImage(args []string, stderr io.Writer) {
 	var c common
-	var labelsPath, configDigest string
+	var labelsPath, configDigest, imageReference string
 	fs := flag.NewFlagSet("verify-image", flag.ContinueOnError)
 	addCommon(fs, &c)
 	fs.StringVar(&labelsPath, "labels", "", "actual image labels JSON file")
 	fs.StringVar(&configDigest, "config-digest", "", "OCI image config digest (sha256:<64 hex>)")
+	fs.StringVar(&imageReference, "image-reference", "", "actual image reference to bind to project repository")
 	parse(fs, args, stderr)
 	m, sum := loadManifest(c)
 	require(validSource(c.source), "invalid -source URL")
 	require(labelsPath != "", "-labels is required")
 	require(isDigest(configDigest), "invalid -config-digest %q", configDigest)
+	repo, refOK := imageReferenceRepository(imageReference)
+	require(refOK, "invalid -image-reference %q", imageReference)
+	expected, expectedOK := expectedProjectImageRepository(m.Project.Repository)
+	require(expectedOK && repo == expected, "image reference repository does not match project repository")
 	verifyLabels(readLabels(labelsPath), expectedLabels(m, c.source, sum))
+}
+func imageReferenceRepository(ref string) (string, bool) {
+	if strings.Count(ref, "@") == 1 {
+		repo, dig, _ := strings.Cut(ref, "@")
+		return repo, validRepo(repo) && isDigest(dig)
+	}
+	if strings.Contains(ref, "@") || !validTagRef(ref) {
+		return "", false
+	}
+	return ref[:strings.LastIndex(ref, ":")], true
 }
 func readLabels(path string) map[string]string {
 	data := val(os.ReadFile(path))
@@ -527,6 +542,8 @@ func validateRecord(rec ImageIdentityRecord, m Manifest, manifestSHA string) {
 	require(validImageReference(img.Reference), "record image reference invalid")
 	repo, refDigest, _ := strings.Cut(img.Reference, "@")
 	require(refDigest == img.Digest, "record image reference digest mismatch")
+	expectedRepo, expectedOK := expectedProjectImageRepository(m.Project.Repository)
+	require(expectedOK && repo == expectedRepo, "record image repository does not match project repository")
 	require(len(img.Tags) > 0, "record image tags missing")
 	require(sort.StringsAreSorted(img.Tags), "record image tags must be sorted")
 	seen := map[string]bool{}
@@ -757,30 +774,13 @@ func validSource(s string) bool {
 	return false
 }
 func validRepo(s string) bool {
-	if s == "" || len(s) > 256 || strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") ||
-		strings.Contains(s, "//") || strings.Contains(s, "..") {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !isAlnum(c) && c != '.' && c != '_' && c != '/' && c != '-' {
-			return false
-		}
-	}
-	return true
+	return len(s) <= 256 && !strings.Contains(s, "..") && repoRe.MatchString(s)
 }
-func validDockerTag(t string) bool {
-	if t == "" || len(t) > 128 || !(isAlnum(t[0]) || t[0] == '_') {
-		return false
-	}
-	for i := 1; i < len(t); i++ {
-		c := t[i]
-		if !isAlnum(c) && c != '_' && c != '.' && c != '-' {
-			return false
-		}
-	}
-	return true
+func expectedProjectImageRepository(projectRepo string) (string, bool) {
+	parts := strings.Split(projectRepo, "/")
+	return "ghcr.io/" + strings.ToLower(projectRepo), validRepo(projectRepo) && len(parts) == 2 && imageRepoPartRe.MatchString(strings.ToLower(parts[0])) && imageRepoPartRe.MatchString(strings.ToLower(parts[1]))
 }
+func validDockerTag(t string) bool { return dockerTagRe.MatchString(t) }
 func validTagRef(tag string) bool {
 	if len(tag) < 3 || len(tag) > 512 || !printable(tag) || strings.ContainsAny(tag, " \t@") {
 		return false

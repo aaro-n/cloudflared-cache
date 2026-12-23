@@ -62,6 +62,16 @@ extract_job_run() {
 		r && /^[[:space:]]*$/ { print; next }
 	'
 }
+on_events_of() {
+	awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$1" |
+		awk '/^  [A-Za-z_][A-Za-z0-9_-]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' |
+		sort | tr '\n' ',' | sed 's/,$//'
+}
+dispatch_inputs_of() {
+	awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$1" |
+		awk '/^    inputs:/{p=1;next} p && /^      [A-Za-z0-9_-]+:/{k=$0; sub(/^      /,"",k); sub(/:.*/,"",k); print k}' |
+		sort | tr '\n' ',' | sed 's/,$//'
+}
 
 # --- verify.sh references exist (new test must be wired into the gate) ---
 verify_refs="$(awk '/^run_isolated sh \.\/scripts\/test-ci-/{print $NF}' "$ROOT/scripts/verify.sh")"
@@ -79,14 +89,44 @@ fi
 
 # --- Candidate workflow triggers and channel isolation ---
 cand_on="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$CW")"
-cand_inputs="$(printf '%s\n' "$cand_on" | awk '/^    inputs:/{p=1;next} p && /^      [A-Za-z0-9_-]+:/{sub(/:.*/,""); gsub(/^[[:space:]]+/,""); print}')"
-if printf '%s\n' "$cand_on" | grep -q '^  workflow_dispatch:$' &&
-	! printf '%s\n' "$cand_on" | grep -Eq '^  (push|pull_request|schedule|workflow_run):' &&
+cand_events="$(on_events_of "$CW")"
+cand_inputs="$(dispatch_inputs_of "$CW")"
+if [ "$cand_events" = "workflow_dispatch" ] &&
 	[ "$cand_inputs" = "candidate_version" ] &&
-	! grep -q 'upstream_version' "$CW"; then
+	! printf '%s\n' "$cand_inputs" | grep -Eq 'upstream_(version|tag|commit)' &&
+	! grep -Eq 'upstream_(version|tag|commit)' "$CW"; then
 	ok "candidate workflow: workflow_dispatch only with candidate_version input (no manual upstream version)"
 else
 	bad "candidate workflow: triggers/inputs allow manual upstream selection or automatic runs"
+fi
+cand_fixture_bad=0
+for extra in pull_request_target merge_group repository_dispatch; do
+	printf 'on:\n  workflow_dispatch:\n  %s:\npermissions:\n  contents: read\n' "$extra" > "$TMP/cand-events-$extra.yml"
+	events="$(on_events_of "$TMP/cand-events-$extra.yml")"
+	if [ "$events" = "workflow_dispatch" ] || ! printf '%s\n' "$events" | tr ',' '\n' | grep -Fxq "$extra"; then
+		bad "candidate trigger parser: extra event $extra was not detected (events=$events)"
+		cand_fixture_bad=1
+	fi
+done
+cat > "$TMP/cand-bad-input.yml" <<'EOF'
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_version:
+        required: true
+      upstream_version:
+        required: false
+permissions:
+  contents: read
+EOF
+cand_bad_inputs="$(dispatch_inputs_of "$TMP/cand-bad-input.yml")"
+if [ "$cand_bad_inputs" = "candidate_version" ] ||
+	! printf '%s\n' "$cand_bad_inputs" | tr ',' '\n' | grep -Fxq 'upstream_version'; then
+	bad "candidate input parser: upstream_version input was not detected ($cand_bad_inputs)"
+	cand_fixture_bad=1
+fi
+if [ "$cand_fixture_bad" = 0 ]; then
+	ok "candidate trigger/input parser: other events and manual upstream inputs fail the exact contract"
 fi
 cand_detect="$(extract_job_step_full verify "Detect stable upstream snapshot" "$CW")"
 if printf '%s\n' "$cand_detect" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' &&
@@ -223,6 +263,7 @@ done <<'ORDER'
 Validate workflow inputs
 Require GitHub CLI immutable verification commands
 Download candidate assets and verify no drift
+Verify candidate commit is in main history
 Inspect existing formal Release state
 Apply or verify formal OCI tag at exact candidate digest
 Verify or create formal Git project tag
@@ -250,6 +291,31 @@ if printf '%s\n' "$verify_step" | grep -Fq 'verify-bundle' &&
 	ok "promote release: asset drift check and immutable verification gate publishing"
 else
 	bad "promote release: drift/immutable verification contract incomplete"
+fi
+ancestry_step="$(extract_job_run release "Verify candidate commit is in main history" "$PW")"
+if printf '%s\n' "$prepare_verify" | grep -Fq 'normalize_project_repo()' &&
+	printf '%s\n' "$prepare_verify" | grep -Fq 'EXPECTED_IMAGE_REPO="ghcr.io/${WORKFLOW_REPOSITORY_NORM}"' &&
+	printf '%s\n' "$prepare_verify" | grep -Fq 'candidate image repository does not match project repository' &&
+	printf '%s\n' "$verify_step" | grep -Fq 'normalize_project_repo()' &&
+	printf '%s\n' "$verify_step" | grep -Fq 'EXPECTED_IMAGE_REPO="ghcr.io/${WORKFLOW_REPOSITORY_NORM}"' &&
+	printf '%s\n' "$verify_step" | grep -Fq 'PROJECT_REPOSITORY=${RECORD_PROJECT_REPOSITORY_NORM}' &&
+	printf '%s\n' "$verify_step" | grep -Fq 'candidate image repository does not match project repository' &&
+	[ "$(printf '%s\n' "$prepare_verify" | grep -Fc 'EXPECTED_IMAGE_REPO=')" = 1 ] &&
+	[ "$(printf '%s\n' "$verify_step" | grep -Fc 'EXPECTED_IMAGE_REPO=')" = 1 ]; then
+	ok "promote workflow: prepare and release independently bind image repository to project repository"
+else
+	bad "promote workflow: independent image/project repository binding incomplete"
+fi
+if printf '%s\n' "$ancestry_step" | grep -Fq 'git merge-base --is-ancestor "$COMMIT" "$MAIN_REF"' &&
+	printf '%s\n' "$ancestry_step" | grep -Fq 'refs/remotes/origin/main' &&
+	printf '%s\n' "$ancestry_step" | grep -Fq 'git rev-parse --is-shallow-repository' &&
+	printf '%s\n' "$ancestry_step" | grep -Fq 'git fetch --no-tags --unshallow origin' &&
+	printf '%s\n' "$ancestry_step" | grep -Fq 'git cat-file -e "${COMMIT}^{commit}"' &&
+	printf '%s\n' "$ancestry_step" | grep -Fq 'git ls-remote origin refs/heads/main' &&
+	! printf '%s\n' "$ancestry_step" | grep -Eq 'git[[:space:]]+(push|tag|cherry-pick|reset|rebase)([[:space:]]|$)|git[[:space:]]+merge[[:space:]]'; then
+	ok "promote release: main-ancestry gate reads remote main history and performs no Git writes"
+else
+	bad "promote release: main-ancestry gate contract incomplete"
 fi
 early_writes="$(awk '
 	/^  release:$/ { inrel=1; next }
@@ -439,6 +505,164 @@ else
 	ok "promote tag gate: failed create attempt re-query fails closed"
 fi
 
+# --- Promote main-ancestry gate behavior (isolated fake git/gh/docker) ---
+ANCDIR="$TMP/ancestrytest"
+mkdir -p "$ANCDIR/bin" "$ANCDIR/runner" "$ANCDIR/state"
+extract_job_run release "Verify candidate commit is in main history" "$PW" > "$ANCDIR/step.sh"
+cat > "$ANCDIR/bin/git" <<'ANC_GIT'
+#!/bin/sh
+set -eu
+printf 'git %s\n' "$*" >> "$FAKE_STATE/git.log"
+cmd="${1:-}"
+case "$cmd" in
+	rev-parse)
+		case " $* " in
+			*" --is-shallow-repository "*)
+				if [ -f "$FAKE_STATE/fetched" ]; then printf '%s\n' "${FAKE_POST_SHALLOW:-false}"; else printf '%s\n' "${FAKE_SHALLOW:-false}"; fi
+				exit 0 ;;
+			*" --verify "*)
+				last=""
+				for arg in "$@"; do last="$arg"; done
+				case "$last" in
+					refs/remotes/origin/main*)
+						[ "${FAKE_MAIN_MISSING:-0}" = 0 ] || exit 1
+						printf '%s\n' "${FAKE_MAIN_COMMIT:-$FAKE_PROJECT_COMMIT}" ;;
+					*)
+						[ "${FAKE_COMMIT_EXISTS:-1}" = 1 ] || exit 1
+						base="${last%%\{*}"
+						base="${base%\^}"
+						if [ "${FAKE_RESOLVED_MISMATCH:-0}" = 1 ]; then printf '%s\n' "$FAKE_RESOLVED_COMMIT"; else printf '%s\n' "$base"; fi ;;
+				esac
+				exit 0 ;;
+			*) exit 1 ;;
+		esac ;;
+	fetch)
+		[ "${FAKE_FETCH_RC:-0}" = 0 ] || exit "$FAKE_FETCH_RC"
+		: > "$FAKE_STATE/fetched"
+		exit 0 ;;
+	ls-remote)
+		[ "${FAKE_LS_RC:-0}" = 0 ] || exit "$FAKE_LS_RC"
+		printf '%s\trefs/heads/main\n' "${FAKE_REMOTE_HEAD:-$FAKE_MAIN_COMMIT}"
+		exit 0 ;;
+	cat-file)
+		[ "${FAKE_CATFILE_RC:-0}" = 0 ] || exit "$FAKE_CATFILE_RC"
+		exit 0 ;;
+	merge-base)
+		printf 'merge-base %s\n' "$*" >> "$FAKE_STATE/merge-base.log"
+		exit "${FAKE_ANCESTRY_RC:-0}" ;;
+	*) exit 1 ;;
+esac
+ANC_GIT
+for tool in gh docker; do
+	cat > "$ANCDIR/bin/$tool" <<'ANC_TOOL'
+#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$FAKE_STATE/${0##*/}.log"
+exit 0
+ANC_TOOL
+done
+cat > "$ANCDIR/runner/candidaterecord" <<'ANC_REC'
+#!/bin/sh
+printf 'candidaterecord %s\n' "$*" >> "$FAKE_STATE/candidaterecord.log"
+exit 0
+ANC_REC
+chmod +x "$ANCDIR/bin/git" "$ANCDIR/bin/gh" "$ANCDIR/bin/docker" "$ANCDIR/runner/candidaterecord"
+ANC_A="$(printf '%040s' '' | tr ' ' a)"
+ANC_B="$(printf '%040s' '' | tr ' ' b)"
+anc_reset() {
+	rm -rf "$ANCDIR/state"
+	mkdir -p "$ANCDIR/state"
+	: > "$ANCDIR/state/git.log"
+	: > "$ANCDIR/state/gh.log"
+	: > "$ANCDIR/state/docker.log"
+	: > "$ANCDIR/state/candidaterecord.log"
+	: > "$ANCDIR/state/merge-base.log"
+}
+anc_run() {
+	rm -f "$ANCDIR/state/fetched"
+	( cd "$ANCDIR" && env \
+		PATH="$ANCDIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+		FAKE_STATE="$ANCDIR/state" \
+		GITHUB_REPOSITORY="example/repo" \
+		PROJECT_REPOSITORY="${PROJECT_REPOSITORY:-example/repo}" \
+		PROJECT_COMMIT="${PROJECT_COMMIT:-$ANC_A}" \
+		FAKE_PROJECT_COMMIT="${FAKE_PROJECT_COMMIT:-$ANC_A}" \
+		FAKE_MAIN_COMMIT="${FAKE_MAIN_COMMIT:-$ANC_A}" \
+		FAKE_REMOTE_HEAD="${FAKE_REMOTE_HEAD:-}" \
+		FAKE_SHALLOW="${FAKE_SHALLOW:-false}" \
+		FAKE_POST_SHALLOW="${FAKE_POST_SHALLOW:-false}" \
+		FAKE_FETCH_RC="${FAKE_FETCH_RC:-0}" \
+		FAKE_LS_RC="${FAKE_LS_RC:-0}" \
+		FAKE_MAIN_MISSING="${FAKE_MAIN_MISSING:-0}" \
+		FAKE_COMMIT_EXISTS="${FAKE_COMMIT_EXISTS:-1}" \
+		FAKE_CATFILE_RC="${FAKE_CATFILE_RC:-0}" \
+		FAKE_RESOLVED_MISMATCH="${FAKE_RESOLVED_MISMATCH:-0}" \
+		FAKE_RESOLVED_COMMIT="${FAKE_RESOLVED_COMMIT:-$ANC_B}" \
+		FAKE_ANCESTRY_RC="${FAKE_ANCESTRY_RC:-0}" \
+		RUNNER_TEMP="$ANCDIR/runner" \
+		sh step.sh ) >/dev/null 2>"$ANCDIR/err"
+}
+anc_no_writes() {
+	if [ -s "$ANCDIR/state/gh.log" ] || [ -s "$ANCDIR/state/docker.log" ] || [ -s "$ANCDIR/state/candidaterecord.log" ]; then return 1; fi
+	if grep -Eq 'git[[:space:]]+(push|tag|cherry-pick|reset|rebase)([[:space:]]|$)|git[[:space:]]+merge[[:space:]]' "$ANCDIR/state/git.log"; then return 1; fi
+	return 0
+}
+anc_reset
+if ( FAKE_SHALLOW=true anc_run ) &&
+	grep -Fq 'git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main' "$ANCDIR/state/git.log" &&
+	grep -Fq "merge-base --is-ancestor $ANC_A refs/remotes/origin/main" "$ANCDIR/state/merge-base.log" &&
+	anc_no_writes; then
+	ok "promote ancestry: shallow checkout unshallows main and accepts an ancestor commit"
+else
+	bad "promote ancestry: valid shallow history rejected: $(cat "$ANCDIR/err")"
+fi
+anc_reset
+if anc_run &&
+	grep -Fq 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main' "$ANCDIR/state/git.log" &&
+	! grep -Fq -- '--unshallow' "$ANCDIR/state/git.log" &&
+	anc_no_writes; then
+	ok "promote ancestry: non-shallow checkout refreshes main and accepts an ancestor commit"
+else
+	bad "promote ancestry: valid complete history rejected: $(cat "$ANCDIR/err")"
+fi
+anc_fail_case() {
+	case "$1" in
+		malformed-commit) PROJECT_COMMIT="not-a-commit" ;;
+		missing-commit) FAKE_COMMIT_EXISTS=0 ;;
+		missing-object) FAKE_CATFILE_RC=1 ;;
+		not-ancestor) PROJECT_COMMIT="$ANC_B"; FAKE_MAIN_COMMIT="$ANC_A"; FAKE_ANCESTRY_RC=1 ;;
+		merge-base-error) FAKE_ANCESTRY_RC=2 ;;
+		fetch-failure) FAKE_SHALLOW=true; FAKE_FETCH_RC=1 ;;
+		still-shallow) FAKE_SHALLOW=true; FAKE_POST_SHALLOW=true ;;
+		missing-main) FAKE_MAIN_MISSING=1 ;;
+		remote-main-mismatch) FAKE_REMOTE_HEAD="$ANC_B" ;;
+		ls-remote-failure) FAKE_LS_RC=1 ;;
+		repository-mismatch) PROJECT_REPOSITORY="other/repo" ;;
+		esac
+	anc_run
+}
+for anc_label in malformed-commit missing-commit missing-object not-ancestor merge-base-error fetch-failure still-shallow missing-main remote-main-mismatch ls-remote-failure repository-mismatch; do
+	anc_reset
+	if ( anc_fail_case "$anc_label" ); then
+		bad "promote ancestry: $anc_label was accepted"
+	else
+		anc_case_ok=1
+		anc_no_writes || anc_case_ok=0
+		case "$anc_label" in
+			not-ancestor)
+				grep -Fq "merge-base --is-ancestor $ANC_B refs/remotes/origin/main" "$ANCDIR/state/merge-base.log" || anc_case_ok=0 ;;
+			merge-base-error)
+				grep -Fq "merge-base --is-ancestor $ANC_A refs/remotes/origin/main" "$ANCDIR/state/merge-base.log" || anc_case_ok=0 ;;
+			*)
+				[ ! -s "$ANCDIR/state/merge-base.log" ] || anc_case_ok=0 ;;
+			esac
+		if [ "$anc_case_ok" = 1 ]; then
+			ok "promote ancestry: $anc_label fails closed before publish calls"
+		else
+			bad "promote ancestry: $anc_label failed without expected gate/state"
+		fi
+	fi
+done
+
 # --- Exact-digest retag and latest update command behavior ---
 CMD_DIR="$TMP/cmdtest"
 mkdir -p "$CMD_DIR/runner"
@@ -514,6 +738,25 @@ if [ -f "$LW" ]; then
 	fi
 else
 	ok "legacy quarantine: release-image.yml has been removed from the local tree"
+fi
+
+# --- Candidate behavior: order, fail-closed gates and conflict protection ---
+# Kept in a separate script so each test file stays within the file-size gate.
+if [ ! -f "$ROOT/scripts/test-ci-candidate-workflow.sh" ]; then
+	bad "candidate behavior: test script missing"
+elif sh "$ROOT/scripts/test-ci-candidate-workflow.sh"; then
+	ok "candidate behavior: order, fail-closed gates and conflict tests passed"
+else
+	bad "candidate behavior: order, fail-closed gates and conflict tests failed"
+fi
+
+# --- Promote main-ancestry real-Git integration ---
+if [ ! -f "$ROOT/scripts/test-ci-ancestry-git.sh" ]; then
+	bad "ancestry integration: test script missing"
+elif sh "$ROOT/scripts/test-ci-ancestry-git.sh"; then
+	ok "ancestry integration: real-Git main-ancestry tests passed"
+else
+	bad "ancestry integration: real-Git main-ancestry tests failed"
 fi
 
 if [ "$fail" -ne 0 ]; then

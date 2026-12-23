@@ -104,13 +104,15 @@
 2. 自动触发（`schedule`、`pull_request`、非审批路径的 `workflow_dispatch`、上游监视）**不得**写入 `latest`、任何正式项目 tag（`vX.Y.Z`）或创建正式 GitHub Release。
 3. PR 触发只验证不推送（继续沿用现有 test workflow 行为）。
 4. 正式发布 job 使用独立权限与受保护 GitHub Environment（配置 required reviewers）；自动 workflow 不具备写正式 tag/`latest` 的权限。
+5. Candidate 仅允许从仓库 `main` 分支创建（`refs/heads/main`，且 workflow checkout commit 必须等于 `github.sha`）；非 main、ref 缺失/异常或 commit 不匹配必须在任何构建、上传、OCI push、Candidate Record 或 Pre-release 副作用前 fail-closed。
+6. Candidate 与 Promote/Recover 必须各自独立校验 `identity.project.repository` 与镜像仓库 `ghcr.io/<owner>/<repo>` 的完整映射（owner/repository 完整匹配、大小写规范化）；错误 registry/owner/repo/大小写变体均拒绝；不得仅凭 workflow 生成名称或信任 Candidate 阶段已校验。
 
 ## 6. 正式晋升与人工审批
 
-正式发布**不得重新构建候选镜像、改变候选 digest 或替换已验证候选制品**。Promote 可以执行必要的 Go 编译、辅助工具编译和发布前验证，但正式发布必须引用同一已验证候选 digest。晋升流程：
+正式发布**不得重新构建候选镜像、改变候选 digest 或替换已验证候选制品**。Promote 可以执行必要的 Go 编译、辅助工具编译和发布前验证，但正式发布必须引用同一已验证候选 digest。正式发布 job 在 Environment 审批放行后、任何正式发布副作用之前，必须从 Candidate Record 读取 `identity.project.commit`，独立取得并验证执行 Promote/Recover 时当前远程 `main` 的完整历史，确认该 commit 是合法 commit 对象且为 `main` 的祖先；完整 main 历史不可取得、浅克隆仍不完整、仓库不匹配、commit 无效/不存在、Git 命令异常或 ancestry 不成立时均 fail-closed。该检查独立于 Candidate 创建时的 main 限制，不得自动 cherry-pick、merge 或修改 `main`。该门禁证明的是检查时刻的远程 `main` 历史；它不能单独保证检查通过后至正式发布完成期间 `main` 不被 force-push 或历史改写。普通 fast-forward 更新保持既有祖先关系；若要求整个发布窗口不可改写，必须由仓库分支保护/ruleset 禁止 `main` force-push 或重写，该外部前提与远程证据当前未验证（Pending）。晋升流程：
 
 1. 读取候选记录及其验证资产，核对项目版本/repository/commit、上游 stable tag/commit、Go 版本、build manifest 文件身份/SHA-256、二进制文件身份/SHA-256/size、平台与验证结果。
-2. 校验候选镜像 `repository@sha256:<digest>`：检查镜像 labels 与内嵌二进制匹配 manifest/候选记录（复用 `scripts/image-identity.sh` 的验证能力）；任一不一致 fail-closed。
+2. 校验候选镜像 `repository@sha256:<digest>`：检查镜像 labels 与内嵌二进制匹配 manifest/候选记录（复用 `scripts/image-identity.sh` 的验证能力），并独立校验 `identity.project.repository` 与镜像仓库 `ghcr.io/<owner>/<repo>` 完整映射；任一不一致 fail-closed。
 3. 通过 GitHub Environment `release-promotion`（required reviewers）取得人工审批放行；审计使用 GitHub 原生审批记录、deployment 记录及审计日志，接受平台保留期限。不生成或要求 `approval-evidence-v1` 独立审批证据。
 4. 对**同一候选镜像 digest** 添加正式 GHCR OCI image tag（如 `v0.1.0`）；不重建候选镜像、不改变 manifest。该步骤不创建 Git project tag。
 5. 校验正式 OCI image tag 指向的 digest 与候选记录一致且未变化；确认不一致立即停止并禁止自动恢复。
