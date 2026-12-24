@@ -72,6 +72,32 @@ func (r *remoteRegistry) ResolveDigest(reference string) (string, error) {
 	return desc.Digest.String(), nil
 }
 
+// ListFormalTagDigests lists formal release tags (vX.Y.Z) in repository and
+// resolves each to its top-level manifest digest. Any listing or resolution
+// error is returned so callers can fail closed on an unknown latest ordering.
+func (r *remoteRegistry) ListFormalTagDigests(repository string) (map[string]string, error) {
+	ref, err := name.NewRepository(repository)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := remote.List(ref, r.options...)
+	if err != nil {
+		return nil, classifyRegistryError(err)
+	}
+	result := make(map[string]string)
+	for _, tag := range tags {
+		if _, ok := parseFormalTagVersion(tag); !ok {
+			continue
+		}
+		desc, err := remote.Get(ref.Tag(tag), r.options...)
+		if err != nil {
+			return nil, classifyRegistryError(err)
+		}
+		result[tag] = desc.Digest.String()
+	}
+	return result, nil
+}
+
 func (r *remoteRegistry) TagExactDigest(reference, digest string) error {
 	target, err := name.ParseReference(reference)
 	if err != nil {

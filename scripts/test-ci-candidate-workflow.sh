@@ -554,13 +554,21 @@ else
 	fi
 fi
 cand_reset
-if ( GITHUB_RUN_ATTEMPT=3 && cand_run_chain "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
-	bad "candidate identity: build attempt mismatch accepted"
+# Re-running failed jobs in attempt 3 reuses the successful artifact created in
+# attempt 2 of the same run: an earlier attempt of the same run is accepted.
+if ( GITHUB_RUN_ATTEMPT=3 && cand_run_chain "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>"$CAND/err"; then
+	ok "candidate identity: earlier attempt artifact in the same run is reusable on rerun"
+else
+	bad "candidate identity: earlier attempt artifact rejected on rerun: $(cat "$CAND/err")"
+fi
+cand_reset
+if ( GITHUB_RUN_ATTEMPT=1 && cand_run_chain "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
+	bad "candidate identity: artifact from a later attempt accepted"
 else
 	if [ ! -s "$CAND/state/go.log" ] && [ ! -s "$CAND/state/gh-release-create.log" ] && cand_no_formal_writes; then
-		ok "candidate identity: manifest build_id must match current run attempt"
+		ok "candidate identity: artifact from a later attempt of the same run is rejected"
 	else
-		bad "candidate identity: build attempt mismatch reached imageidentity/writes"
+		bad "candidate identity: later attempt artifact reached imageidentity/writes"
 	fi
 fi
 cand_reset

@@ -250,6 +250,7 @@ if printf '%s\n' "$prom_latest" | grep -Fq 'update-latest' &&
 else
 	bad "promote release: latest tag digest contract incomplete"
 fi
+
 # --- Promote step order and no writes before verification ---
 order_ok=1
 prev=0
@@ -694,15 +695,17 @@ rm -f "$CMD_DIR/record.log"
 if (cd "$CMD_DIR" && RUNNER_TEMP="$CMD_DIR/runner" FAKE_STATE="$CMD_DIR" \
 	IMAGE_REF="ghcr.io/example/repo@sha256:$DIG" \
 	LATEST_IMAGE_REF="ghcr.io/example/repo:latest" IMAGE_DIGEST="sha256:$DIG" \
+	PROJECT_VERSION=0.1.0 INITIAL_RELEASE_STATE=draft \
 	sh latest.sh) >/dev/null 2>"$CMD_DIR/err"; then
-	if grep -q "update-latest -source ghcr.io/example/repo@sha256:$DIG -latest ghcr.io/example/repo:latest -digest sha256:$DIG" "$CMD_DIR/record.log"; then
-		ok "latest step: latest is updated to the exact candidate digest"
+	if grep -q "update-latest -source ghcr.io/example/repo@sha256:$DIG -latest ghcr.io/example/repo:latest -digest sha256:$DIG -candidate-version 0.1.0" "$CMD_DIR/record.log"; then
+		ok "latest step: new release updates latest with guarded candidate version"
 	else
-		bad "latest step: update-latest arguments mismatch"
+		bad "latest step: update-latest arguments mismatch: $(cat "$CMD_DIR/record.log" 2>/dev/null)"
 	fi
 else
 	bad "latest step: update latest path failed: $(cat "$CMD_DIR/err")"
 fi
+
 # --- No other job can bypass Promote to formal channels ---
 # publish-latest may write :latest tags after tests + AI gate, but it must
 # never write formal OCI/Git tags, create a Release, or use the approval

@@ -66,6 +66,7 @@ run_isolated sh ./scripts/test-ci-scripts.sh
 run_isolated sh ./scripts/test-ci-upstream-selection.sh
 run_isolated sh ./scripts/test-ci-build-flow.sh
 run_isolated sh ./scripts/test-ci-release-workflow.sh
+run_isolated sh ./scripts/test-ci-release-latest-guard.sh
 run_isolated sh ./scripts/test-ci-upstream-watch.sh
 run_isolated sh ./scripts/test-ci-ai-gate.sh
 run_isolated sh ./scripts/test-ci-pipeline.sh

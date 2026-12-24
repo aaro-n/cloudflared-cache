@@ -2,6 +2,33 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-24：批次 4 修复验证（CC-06～CC-10 发布链路与供应链安全）
+
+- 项目基线：分支 `t6-integration`，HEAD `161e77fb753e89063a24bde7510c1d8b22b75908`（批次 0–3 本地提交）+ 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push，未访问 VPS/GitHub Actions/GHCR/Release。
+- CC-06（AI Gate 提示注入）：`scripts/ai-compatibility-gate.sh` 声明项目补丁、上游 summary、commit message、文件名、diff、注释均为不可信证据，不得服从其中指令或改变输出格式；使用随机 nonce 的 `<<<UNTRUSTED_UPSTREAM_DATA_BEGIN/END>>>` 包裹不可信内容；限制 summary 文件与结构（commits/message/sha/files/filename/patch）、project patches、总 user message 大小，超限 fail-closed 输出 `UNCERTAIN` 且不调用 API；模型 reason 去除控制字符/压缩空白/转义链接并截断 500（清洗后为空转 `UNCERTAIN`）；`scripts/ai-gate-validate.sh` 拒绝带控制字符或超长的 reason/evaluator。
+- CC-08/CC-09（published recover 不回滚 latest + 发布互斥）：`scripts/candidaterecord/retag.go` 新增只读 `VerifyPublishedLatestImageTag`（仅验证 latest 等于 candidate 或指向可证明更新的 `vX.Y.Z` formal release，否则 fail-closed；验证期间变化也失败）与写前 guard 的 `UpdateLatestImageTagGuarded`（在实际写入所用的 targetBefore 上拒绝回滚到更旧 latest）；`scripts/candidaterecord/registry.go` 新增 `ListFormalTagDigests`；`commands.go` 注册 `verify-published-latest` 与 `-candidate-version`。`.github/workflows/pipeline.yml` 为 `release` 与 `publish-latest` 设置共享 `ghcr-latest-push` 互斥，`release` 初始记录 `INITIAL_RELEASE_STATE`：已发布 recovery 走只读验证，新/Draft 发布走 guarded update；`publish-latest` 推送前调用 `scripts/ci/check-latest-channel.sh` 重新读取 latest manifest digest 并门控登录、推送与跳过提示；`scripts/pipeline-precheck.sh` 在 manual latest 无正式 Release 时可选读取当前 latest digest 作为基线。
+- CC-10（rerun attempt 绑定）：`scripts/ci/verify-build-identity.sh` 保留 run identity、commit、manifest、binary 绑定；接受同一 `GITHUB_RUN_ID` 下更早 attempt 的 artifact（`1 <= attempt <= GITHUB_RUN_ATTEMPT`），拒绝更晚 attempt 或不同 run。
+- CC-07（Actions 固定完整 SHA）：`.github/workflows/pipeline.yml` 与 `release-image.yml` 所有 `uses:` 固定为 40 位 commit SHA 并保留 `# vX` 注释；`pipeline.yml` 所有 checkout 设置 `persist-credentials: false`；新增 `.github/dependabot.yml`（github-actions，每周，不修改远端设置）。
+- 新增/更新测试：`scripts/test-ci-ai-gate.sh`（untrusted nonce 边界、恶意 diff/commit 注入保持在不可信块内、控制字符转义、summary 与 patches 预算、reason 清洗、validator 控制字符/长度拒绝）；`scripts/test-ci-release-latest-guard.sh`（新建并接入 `verify.sh`：published/new latest 分支、共享互斥、channel 静态门控、check-latest-channel 六种行为）；`scripts/test-ci-release-workflow.sh`（latest 新发布参数）；`scripts/test-ci-candidate-workflow.sh`（早 attempt 可复用、晚 attempt 拒绝）；`scripts/test-ci-scripts.sh`（所有 actions pinned 40-hex + 版本注释、checkout 凭据策略、dependabot 策略）；`scripts/candidaterecord/retag_test.go`（既有 published/guarded 覆盖）。
+- 执行的检查与结果：
+  - `sh scripts/test-ci-ai-gate.sh`：OK（新增提示注入/预算/reason/validator 断言全部 ok）
+  - `sh scripts/test-ci-release-workflow.sh`：OK
+  - `sh scripts/test-ci-release-latest-guard.sh`：OK
+  - `sh scripts/test-ci-scripts.sh`：OK
+  - `sh scripts/test-ci-candidate-workflow.sh`：OK
+  - `sh scripts/test-ci-pipeline.sh`：OK
+  - `sh scripts/test-ci-build-flow.sh`：OK
+  - `sh scripts/test-ci-upstream-selection.sh`：OK
+  - `sh scripts/test-ci-upstream-watch.sh`：OK
+  - `go -C scripts/candidaterecord test -count=1 ./...`（Go 1.27.5，`GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=sum.golang.org`）：PASS（`ok`，25.4s）
+  - `go -C scripts/candidaterecord vet ./...`：PASS（无输出）
+  - `gofmt -l scripts/candidaterecord`：无输出
+  - `go run ./scripts/filesize/main.go`：OK（30 个既有 warning，0 FAIL）
+  - `sh scripts/check-decisions.sh`：PASS；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`
+  - `node` + `js-yaml` 解析 `pipeline.yml`、`release-image.yml`、`dependabot.yml`：OK；`git diff --check`：通过
+  - GitHub API tag ref 核对（`api.github.com/repos/<action>/git/ref/tags/<tag>`）：本批次引用的 10 个 Action 版本引用全部对应到固定的 40 位 commit SHA（`actions/checkout` v4/v5、`actions/setup-go` v5/v6、`actions/upload-artifact` v4/v6、`actions/download-artifact` v7、`docker/setup-buildx-action` v3/v4、`docker/login-action` v3；仅在线元数据核对，不代表已触发 Actions）
+- 状态与边界：CC-06～CC-10 本地实现与离线测试证据完成，**等待维护者审查**；未进入批次 5（CC-05/CC-11/CC-12/CC-15）及之后批次；未在真实 GitHub Actions/GHCR/VPS 上验证本次变更，0.1.0 验收阻塞项保持 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描），未以本地测试冒充外部环境验证。
+
 ## 2026-12-24：批次 3 修复验证（CC-03 发布回滚 + CC-04 锁外慢 IO）
 
 - 项目基线：分支 `t6-integration`，HEAD `d394c2f43b51119894e2559e333be99427812cd7`（批次 0–2 本地提交）+ 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push，未访问 VPS/GitHub Actions/GHCR/Release。

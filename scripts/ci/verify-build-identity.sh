@@ -60,8 +60,25 @@ if [ "$MANIFEST_PROJECT_COMMIT" != "$CHECKOUT_COMMIT" ]; then
 	echo "manifest project commit does not match workflow checkout commit" >&2
 	exit 1
 fi
-if [ "$MANIFEST_RUN_ID" != "$GITHUB_RUN_ID" ] || [ "$MANIFEST_BUILD_ID" != "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]; then
-	echo "manifest run/build identity does not match current workflow run" >&2
+if [ "$MANIFEST_RUN_ID" != "$GITHUB_RUN_ID" ]; then
+	echo "manifest run identity does not match current workflow run" >&2
+	exit 1
+fi
+case "${GITHUB_RUN_ATTEMPT:-}" in
+	'' | 0* | *[!0-9]*) echo "error: GITHUB_RUN_ATTEMPT must be a positive decimal integer" >&2; exit 1 ;;
+esac
+case "$MANIFEST_BUILD_ID" in
+	"${GITHUB_RUN_ID}-"*) MANIFEST_ATTEMPT="${MANIFEST_BUILD_ID#"${GITHUB_RUN_ID}-"}" ;;
+	*) echo "error: manifest build identity does not belong to the current workflow run" >&2; exit 1 ;;
+esac
+case "$MANIFEST_ATTEMPT" in
+	'' | 0* | *[!0-9]*) echo "error: manifest build attempt is invalid" >&2; exit 1 ;;
+esac
+# GitHub re-runs of failed jobs reuse successful job artifacts from the same
+# run. Accept artifacts from an earlier attempt of this run, but never from a
+# later attempt or a different run.
+if [ "$MANIFEST_ATTEMPT" -lt 1 ] || [ "$MANIFEST_ATTEMPT" -gt "$GITHUB_RUN_ATTEMPT" ]; then
+	echo "manifest build attempt is not from an earlier or current attempt of this run" >&2
 	exit 1
 fi
 go run ./scripts/imageidentity/main.go verify-binary \

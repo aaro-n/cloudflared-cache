@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Keep pinned workflow actions current. Dependabot raises a PR that updates
+  # the full-commit SHA and its version comment; it does not change remote
+  # repository settings.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

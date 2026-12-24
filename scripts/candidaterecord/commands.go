@@ -12,6 +12,7 @@ import (
 func init() {
 	registerCLICommand("retag-formal", cmdRetagFormal)
 	registerCLICommand("update-latest", cmdUpdateLatest)
+	registerCLICommand("verify-published-latest", cmdVerifyPublishedLatest)
 	registerCLICommand("write-release-assets", cmdWriteReleaseAssets)
 	registerCLICommand("validate-release-assets", cmdValidateReleaseAssets)
 	registerCLICommand("validate-recover-release-assets", cmdValidateRecoverReleaseAssets)
@@ -65,11 +66,12 @@ func cmdRetagFormal(args []string, stdout, stderr io.Writer) error {
 }
 
 func cmdUpdateLatest(args []string, stdout, stderr io.Writer) error {
-	var source, latest, digest string
+	var source, latest, digest, candidateVersion string
 	fs := newFlagSet("update-latest", stderr)
 	fs.StringVar(&source, "source", "", "candidate digest reference <repository>@sha256:<digest>")
 	fs.StringVar(&latest, "latest", "", "latest image tag reference <repository>:latest")
 	fs.StringVar(&digest, "digest", "", "expected candidate digest sha256:<hex>")
+	fs.StringVar(&candidateVersion, "candidate-version", "", "project version x.y.z used to refuse rolling latest back")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -80,9 +82,43 @@ func cmdUpdateLatest(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("-%s is required", r.name)
 		}
 	}
-	result, err := UpdateLatestImageTag(newRemoteRegistry(), source, latest, digest)
+	result, err := UpdateLatestImageTagGuarded(newRemoteRegistry(), source, latest, digest, candidateVersion)
 	if err != nil {
 		return err
+	}
+	if result.NewerReleaseTag != "" {
+		if _, err := fmt.Fprintf(stdout, "newer_release_tag=%s\n", result.NewerReleaseTag); err != nil {
+			return err
+		}
+	}
+	return writeRetagResult(stdout, result)
+}
+
+func cmdVerifyPublishedLatest(args []string, stdout, stderr io.Writer) error {
+	var source, latest, digest, candidateVersion string
+	fs := newFlagSet("verify-published-latest", stderr)
+	fs.StringVar(&source, "source", "", "candidate digest reference <repository>@sha256:<digest>")
+	fs.StringVar(&latest, "latest", "", "latest image tag reference <repository>:latest")
+	fs.StringVar(&digest, "digest", "", "expected candidate digest sha256:<hex>")
+	fs.StringVar(&candidateVersion, "candidate-version", "", "project version x.y.z for newer-release ordering")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	for _, r := range []struct{ name, value string }{
+		{"source", source}, {"latest", latest}, {"digest", digest}, {"candidate-version", candidateVersion},
+	} {
+		if r.value == "" {
+			return fmt.Errorf("-%s is required", r.name)
+		}
+	}
+	result, err := VerifyPublishedLatestImageTag(newRemoteRegistry(), source, latest, digest, candidateVersion)
+	if err != nil {
+		return err
+	}
+	if result.NewerReleaseTag != "" {
+		if _, err := fmt.Fprintf(stdout, "newer_release_tag=%s\n", result.NewerReleaseTag); err != nil {
+			return err
+		}
 	}
 	return writeRetagResult(stdout, result)
 }

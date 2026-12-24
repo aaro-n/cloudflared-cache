@@ -14,6 +14,39 @@ type fakeExactRegistry struct {
 	onTag           func(reference, digest string)
 	resolveCalls    []string
 	tagCalls        []string
+	formalTags      map[string]map[string]string
+	listErr         error
+	onList          func(repository string)
+	listCalls       []string
+}
+
+func (r *fakeExactRegistry) ListFormalTagDigests(repository string) (map[string]string, error) {
+	r.listCalls = append(r.listCalls, repository)
+	if r.onList != nil {
+		r.onList(repository)
+	}
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	out := make(map[string]string)
+	for tag, digest := range r.formalTags[repository] {
+		out[tag] = digest
+	}
+	return out, nil
+}
+
+// exactOnlyRegistry implements only ExactDigestRegistry so tests can prove
+// fail-closed behavior when formal tag enumeration is unavailable.
+type exactOnlyRegistry struct {
+	inner *fakeExactRegistry
+}
+
+func (r exactOnlyRegistry) ResolveDigest(reference string) (string, error) {
+	return r.inner.ResolveDigest(reference)
+}
+
+func (r exactOnlyRegistry) TagExactDigest(reference, digest string) error {
+	return r.inner.TagExactDigest(reference, digest)
 }
 
 func (r *fakeExactRegistry) ResolveDigest(reference string) (string, error) {
@@ -141,6 +174,148 @@ func TestFormalImageTagRetagExactDigest(t *testing.T) {
 	}
 	if !result.TargetTagWritten || result.TargetDigestAfter != otherDigest {
 		t.Fatalf("post-retag failure result did not report written tag/observed digest: %+v", result)
+	}
+}
+
+func TestPublishedLatestVerificationIsReadOnly(t *testing.T) {
+	sourceRef := testImageReference
+	latestRef := testImageRepo + ":latest"
+	repo := testImageRepo
+	newerDigest := "sha256:" + strings.Repeat("3", 64)
+	olderDigest := "sha256:" + strings.Repeat("4", 64)
+	unknownDigest := "sha256:" + strings.Repeat("5", 64)
+
+	// latest already equals the candidate digest: idempotent success, no writes.
+	current := &fakeExactRegistry{refs: map[string]string{sourceRef: testImageDigest, latestRef: testImageDigest}}
+	result, err := VerifyPublishedLatestImageTag(current, sourceRef, latestRef, testImageDigest, "0.1.0")
+	if err != nil || !result.AlreadyPointed || result.TargetTagWritten || len(current.tagCalls) != 0 || len(current.listCalls) != 0 {
+		t.Fatalf("current latest verify result=%+v err=%v calls=%v list=%v", result, err, current.tagCalls, current.listCalls)
+	}
+
+	// latest points to a strictly newer formal release: success, remains untouched.
+	newer := &fakeExactRegistry{
+		refs: map[string]string{sourceRef: testImageDigest, latestRef: newerDigest},
+		formalTags: map[string]map[string]string{repo: {
+			"v0.1.0": testImageDigest,
+			"v0.2.0": newerDigest,
+		}},
+	}
+	result, err = VerifyPublishedLatestImageTag(newer, sourceRef, latestRef, testImageDigest, "0.1.0")
+	if err != nil || result.NewerReleaseTag != "v0.2.0" || result.TargetTagWritten || result.AlreadyPointed ||
+		result.TargetDigestBefore != newerDigest || result.TargetDigestAfter != newerDigest || len(newer.tagCalls) != 0 {
+		t.Fatalf("newer latest verify result=%+v err=%v calls=%v", result, err, newer.tagCalls)
+	}
+
+	// latest matching an older/same formal release or no formal tag cannot be
+	// proven newer: fail closed without writing.
+	older := &fakeExactRegistry{
+		refs:       map[string]string{sourceRef: testImageDigest, latestRef: olderDigest},
+		formalTags: map[string]map[string]string{repo: {"v0.0.9": olderDigest, "v0.1.0": testImageDigest}},
+	}
+	if _, err := VerifyPublishedLatestImageTag(older, sourceRef, latestRef, testImageDigest, "0.1.0"); !errors.Is(err, ErrPublishedLatestRollback) || len(older.tagCalls) != 0 {
+		t.Fatalf("older latest accepted: err=%v calls=%v", err, older.tagCalls)
+	}
+	unknown := &fakeExactRegistry{
+		refs:       map[string]string{sourceRef: testImageDigest, latestRef: unknownDigest},
+		formalTags: map[string]map[string]string{repo: {"v0.2.0": newerDigest}},
+	}
+	if _, err := VerifyPublishedLatestImageTag(unknown, sourceRef, latestRef, testImageDigest, "0.1.0"); !errors.Is(err, ErrPublishedLatestRollback) || len(unknown.tagCalls) != 0 {
+		t.Fatalf("unknown latest digest accepted: err=%v calls=%v", err, unknown.tagCalls)
+	}
+
+	// Missing latest, registry errors, missing lister and changed latest fail closed.
+	missing := &fakeExactRegistry{refs: map[string]string{sourceRef: testImageDigest}}
+	if _, err := VerifyPublishedLatestImageTag(missing, sourceRef, latestRef, testImageDigest, "0.1.0"); !errors.Is(err, ErrPublishedLatestRollback) {
+		t.Fatalf("missing latest error=%v", err)
+	}
+	resolveErr := &fakeExactRegistry{
+		refs:        map[string]string{sourceRef: testImageDigest},
+		resolveErrs: map[string]error{latestRef: errors.New("registry timeout")},
+	}
+	if _, err := VerifyPublishedLatestImageTag(resolveErr, sourceRef, latestRef, testImageDigest, "0.1.0"); err == nil {
+		t.Fatal("latest resolve error accepted")
+	}
+	noLister := exactOnlyRegistry{inner: &fakeExactRegistry{refs: map[string]string{sourceRef: testImageDigest, latestRef: newerDigest}}}
+	if _, err := VerifyPublishedLatestImageTag(noLister, sourceRef, latestRef, testImageDigest, "0.1.0"); !errors.Is(err, ErrPublishedLatestRollback) {
+		t.Fatalf("missing lister error=%v", err)
+	}
+	listErr := &fakeExactRegistry{
+		refs:    map[string]string{sourceRef: testImageDigest, latestRef: newerDigest},
+		listErr: errors.New("tag list failed"),
+	}
+	if _, err := VerifyPublishedLatestImageTag(listErr, sourceRef, latestRef, testImageDigest, "0.1.0"); err == nil {
+		t.Fatal("tag list error accepted")
+	}
+	changed := &fakeExactRegistry{
+		refs:       map[string]string{sourceRef: testImageDigest, latestRef: newerDigest},
+		formalTags: map[string]map[string]string{repo: {"v0.2.0": newerDigest}},
+	}
+	changed.onList = func(string) { changed.refs[latestRef] = unknownDigest }
+	if _, err := VerifyPublishedLatestImageTag(changed, sourceRef, latestRef, testImageDigest, "0.1.0"); err == nil {
+		t.Fatal("latest change during verification accepted")
+	}
+	if _, err := VerifyPublishedLatestImageTag(newer, sourceRef, latestRef, expectedDigestWithOtherSource(), "0.1.0"); err == nil {
+		t.Fatal("source digest mismatch accepted")
+	}
+	if _, err := VerifyPublishedLatestImageTag(newer, sourceRef, latestRef, testImageDigest, "bad"); err == nil {
+		t.Fatal("invalid candidate version accepted")
+	}
+}
+
+func expectedDigestWithOtherSource() string {
+	return "sha256:" + strings.Repeat("9", 64)
+}
+
+func TestLatestGuardedRefusesNewerLatest(t *testing.T) {
+	sourceRef := testImageReference
+	latestRef := testImageRepo + ":latest"
+	repo := testImageRepo
+	newerDigest := "sha256:" + strings.Repeat("6", 64)
+	olderDigest := "sha256:" + strings.Repeat("7", 64)
+	unknownDigest := "sha256:" + strings.Repeat("8", 64)
+
+	// latest already points to a newer formal release: refuse before any write.
+	newer := &fakeExactRegistry{
+		refs:       map[string]string{sourceRef: testImageDigest, latestRef: newerDigest},
+		formalTags: map[string]map[string]string{repo: {"v0.2.0": newerDigest}},
+	}
+	if _, err := UpdateLatestImageTagGuarded(newer, sourceRef, latestRef, testImageDigest, "0.1.0"); !errors.Is(err, ErrPublishedLatestRollback) || len(newer.tagCalls) != 0 {
+		t.Fatalf("overwrite newer latest accepted: err=%v calls=%v", err, newer.tagCalls)
+	}
+
+	// latest pointing older: forward update allowed.
+	older := &fakeExactRegistry{
+		refs:       map[string]string{sourceRef: testImageDigest, latestRef: olderDigest},
+		formalTags: map[string]map[string]string{repo: {"v0.0.9": olderDigest}},
+	}
+	result, err := UpdateLatestImageTagGuarded(older, sourceRef, latestRef, testImageDigest, "0.1.0")
+	if err != nil || !result.TargetTagWritten || len(older.tagCalls) != 1 || older.refs[latestRef] != testImageDigest {
+		t.Fatalf("older latest forward update result=%+v err=%v calls=%v", result, err, older.tagCalls)
+	}
+
+	// Unknown digest that matches no formal tag is allowed forward (e.g. the
+	// maintenance latest channel), while inability to enumerate tags fails closed.
+	unknown := &fakeExactRegistry{
+		refs:       map[string]string{sourceRef: testImageDigest, latestRef: unknownDigest},
+		formalTags: map[string]map[string]string{repo: {"v0.2.0": newerDigest}},
+	}
+	if _, err := UpdateLatestImageTagGuarded(unknown, sourceRef, latestRef, testImageDigest, "0.1.0"); err != nil || len(unknown.tagCalls) != 1 {
+		t.Fatalf("unknown latest forward update err=%v calls=%v", err, unknown.tagCalls)
+	}
+	noLister := exactOnlyRegistry{inner: &fakeExactRegistry{refs: map[string]string{sourceRef: testImageDigest, latestRef: newerDigest}}}
+	if _, err := UpdateLatestImageTagGuarded(noLister, sourceRef, latestRef, testImageDigest, "0.1.0"); !errors.Is(err, ErrPublishedLatestRollback) {
+		t.Fatalf("missing lister error=%v", err)
+	}
+	// Without candidate version the legacy update path is preserved.
+	legacy := &fakeExactRegistry{refs: map[string]string{sourceRef: testImageDigest, latestRef: newerDigest}}
+	if _, err := UpdateLatestImageTagGuarded(legacy, sourceRef, latestRef, testImageDigest, ""); err != nil || len(legacy.tagCalls) != 1 {
+		t.Fatalf("legacy update err=%v calls=%v", err, legacy.tagCalls)
+	}
+	// Already at expected digest: idempotent no write.
+	already := &fakeExactRegistry{refs: map[string]string{sourceRef: testImageDigest, latestRef: testImageDigest}}
+	result, err = UpdateLatestImageTagGuarded(already, sourceRef, latestRef, testImageDigest, "0.1.0")
+	if err != nil || !result.AlreadyPointed || len(already.tagCalls) != 0 {
+		t.Fatalf("already latest result=%+v err=%v calls=%v", result, err, already.tagCalls)
 	}
 }
 

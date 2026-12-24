@@ -609,6 +609,36 @@ for wf in pipeline.yml; do
 		ok "workflows: $wf uses shared identity verification and new label args"
 	else bad "workflows: $wf identity verification contract incomplete"; fi
 done
+# Supply-chain: every third-party action must be pinned to a full 40-hex SHA
+# with a version comment; active pipeline checkouts must not persist credentials.
+pin_ok=1
+for wf in "$ROOT"/.github/workflows/*.yml; do
+	while IFS= read -r line; do
+		case "$line" in
+			*"uses:"*) ;;
+			*) continue ;;
+		esac
+		if ! printf '%s\n' "$line" | grep -Eq '^[[:space:]]*uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40} # v[0-9]+(\.[0-9]+)*$'; then
+			bad "workflow $wf uses unpinned or uncommented action: $line"
+			pin_ok=0
+		fi
+	done < "$wf"
+done
+[ "$pin_ok" = 1 ] && ok "workflows: all third-party actions pinned to full commit SHA with version comments"
+pipeline_checkouts="$(grep -c 'actions/checkout@' "$ROOT/.github/workflows/pipeline.yml" || true)"
+pipeline_persist_false="$(grep -c 'persist-credentials: false' "$ROOT/.github/workflows/pipeline.yml" || true)"
+if [ "$pipeline_checkouts" -gt 0 ] && [ "$pipeline_checkouts" = "$pipeline_persist_false" ]; then
+	ok "pipeline workflow: all checkouts disable persisted credentials"
+else
+	bad "pipeline workflow: checkout/persist-credentials mismatch ($pipeline_checkouts vs $pipeline_persist_false)"
+fi
+if [ -f "$ROOT/.github/dependabot.yml" ] &&
+	grep -q 'package-ecosystem: github-actions' "$ROOT/.github/dependabot.yml" &&
+	grep -q 'directory: "/"' "$ROOT/.github/dependabot.yml"; then
+	ok "supply chain: dependabot tracks github-actions updates"
+else
+	bad "supply chain: dependabot github-actions policy missing"
+fi
 if grep -q 'io.cloudflared-cache.binary.sha256' "$ROOT/Dockerfile" && grep -q 'io.cloudflared-cache.build.manifest.sha256' "$ROOT/Dockerfile"; then
 	ok "Dockerfile: binary and manifest identity labels present"
 else bad "Dockerfile: identity labels missing"; fi

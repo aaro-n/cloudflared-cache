@@ -167,6 +167,36 @@ detect_upstream() {
 	fi
 }
 
+read_latest_metadata_optional() {
+	IMAGE_REF="ghcr.io/${GITHUB_REPOSITORY_LOWER}:latest"
+	INSPECTOR="${CANDIDATECORD_BIN:-${RUNNER_TEMP:-/tmp}/candidaterecord}"
+	[ -x "$INSPECTOR" ] || return 0
+	[ -n "${GHCR_READ_TOKEN:-}" ] || return 0
+	GHCR_USERNAME_VALUE="${GHCR_USERNAME:-${GITHUB_ACTOR:-}}"
+	[ -n "$GHCR_USERNAME_VALUE" ] || return 0
+	if ! META="$("$INSPECTOR" inspect-upstream \
+		-reference "$IMAGE_REF" \
+		-platform linux/amd64 \
+		-username "$GHCR_USERNAME_VALUE" \
+		-token-env GHCR_READ_TOKEN 2>/dev/null)"; then
+		return 0
+	fi
+	if ! printf '%s' "$META" | jq -e --arg ref "$IMAGE_REF" '
+		(type == "object") and
+		((keys | sort) == ["config_digest", "manifest_digest", "platform", "reference", "upstream_revision", "upstream_tag"]) and
+		(.reference == $ref) and
+		(.platform == "linux/amd64") and
+		(.manifest_digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+		(.config_digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
+		(.upstream_tag | type == "string" and test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$")) and
+		(.upstream_revision | type == "string" and test("^[0-9a-f]{40}([0-9a-f]{24})?$"))
+	' >/dev/null 2>&1; then
+		return 0
+	fi
+	LATEST_MANIFEST_DIGEST="$(printf '%s' "$META" | jq -r '.manifest_digest')"
+	LATEST_CONFIG_DIGEST="$(printf '%s' "$META" | jq -r '.config_digest')"
+}
+
 read_maintenance_baseline() {
 	BASELINE_TAG="$(awk -F': *' '$1 == "upstream_tag" { print $2; exit }' upstream.lock 2>/dev/null || true)"
 	BASELINE_SHA="$(awk -F': *' '$1 == "upstream_commit" { print $2; exit }' upstream.lock 2>/dev/null || true)"
@@ -196,6 +226,7 @@ case "$MODE" in
 					RESOLVE_UPSTREAM="false"
 					SKIP_REASON="no_project_release"
 				else
+					read_latest_metadata_optional
 					read_maintenance_baseline
 					detect_upstream
 				fi
