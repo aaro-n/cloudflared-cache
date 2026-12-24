@@ -21,9 +21,10 @@ type Engine struct {
 	sampler *sampler
 	matcher *compiledMatcher
 
-	storeMu     sync.RWMutex
-	store       *store
-	lifecycleMu sync.Mutex
+	storeMu       sync.RWMutex
+	store         *store
+	lifecycleGate chan struct{}
+	lifecycleOnce sync.Once
 
 	// flight coalesces concurrent MISSes for one object identity (D54).
 	flight *flightGroup

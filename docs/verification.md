@@ -2,6 +2,24 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-24：批次 0–2 审计复核与 CC-01/CC-02 修复验证
+
+- 项目基线：分支 `t6-integration`，HEAD `ff2287d73602f416f6cf3fb705a474a01310ff9e`（与 `origin/main` 一致）+ 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push/reset，未访问 VPS、GitHub Actions、GHCR 或 Release。
+- 上游/工具链：当前 `cache/` 复制到 `/tmp/cfc-audit-20261224/cache` 临时副本（使用 `.build/2026.12.2` 的 `go.mod`/`go.sum`），`GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=sum.golang.org` 执行；不修改 `.build/`、上游文件、补丁、脚本或 workflow。
+- 批次 0 复核：以审计报告与本地代码交叉核对，CC-03～CC-25、CC-28 在基线标记 `CONFIRMED`（本轮不修复）；CC-01、CC-02 `CONFIRMED` 并进入本轮修复；CC-26、CC-27 标记 `PARTIAL`（见审计报告：来源语义已测试固定 / 生产可达性未证明）；无 `FALSE_POSITIVE`。
+- CC-01 修复（generation fence 无界增长）：新增 `cache/store_generation_reclaim.go`；`generations` 仅在 Key 不活跃且无任何引用时回收，引用检查覆盖索引、writer、readRefs、pendingBodies、在途物理删除（`activeKeyRemovals`）、retired ledger、bodyRetry 与 trashRetry（按 layout 路径解析，未知路径不匹配）；活跃 Key 永不淘汰、不做无条件 `delete`，避免旧 writer 在失效/替换后提交（无 ABA）；回收按批次触发，保留队列去重。各生命周期完成点（writer release、invalidate/evict、pending body 清理、ledger 完成、body/trash retry 完成、reader release）调用标记。
+- CC-02 修复（有界关闭）：`recoverGate` / `maintainGate` 与 `Engine` `lifecycleGate` 改为容量 1 的 channel 信号量，锁等待受 `ctx` 取消/截止时间约束；`shutdown` 在门控超时时按契约返回 `ctx` 错误并禁用 Store，不再无限阻塞；关闭开始后维护循环检查 `maintenanceStopping()` 停止新工作；`releaseRead` 不再执行 `retryPendingRetirements(context.Background())` 全量维护（只推进本 Key/generation 清理，排队 retry 由下一次写预留或退休推进）；`retireObjectWithLease`、`retryOneLedgerMetadata`、body/trash retry 与 pending cleanup 在关闭后不再修改 Store 状态；账本元数据重试函数拆至 `cache/store_ledger_retry.go`，使 `store_capacity.go` 满足文件行数门禁。已进入阻塞文件系统 syscall 的调用仍不可被 `ctx` 强制中断，仅保证等待与循环可取消，退出后被关闭守卫阻止继续修改状态。
+- 新增回归测试：`cache/cc01_generation_reclaim_test.go`（唯一 Key 淘汰后 fence 有界回收、活跃 writer 阻止回收且旧 lease 提交返回 `errGenerationStale`、回收后重写从新 generation 开始、reader 引用阻止回收及释放后回收、8 种引用类型逐项阻止/释放回收、删除路径解析拒绝外部/畸形路径、并发 commit/invalidate/reclaim 无 ABA）、`cache/cc02_close_gate_test.go`（maintain/recover/lifecycle gate 被占用时 `shutdown`/`CloseBounded` 按 deadline 返回、Engine 关闭摘除 Store、reader release 不阻塞在 maintain gate、关闭时 pending reader body 留给重启恢复、在途维护在关闭后停止且不复活 Store）。
+- 执行的检查与结果：
+  - `go test -count=1 ./cache/...`：PASS（`ok`，0.894s）
+  - `go test -race -count=1 ./cache/...`：PASS（`ok`，3.066s）
+  - `go vet ./cache/...`：PASS（无输出）
+  - `go test -count=1 -cover ./cache/...`：PASS，coverage 85.2%
+  - 定向 `go test -count=1 -run 'CC01|CC02' -v ./cache/...`：全部 PASS
+  - `go run ./scripts/filesize/main.go`：file-size OK（30 个既有 warning，0 FAIL）
+  - `gofmt -l cache`：无输出；`git diff --check`：通过
+- 状态与边界：本轮完成批次 0–2，CC-01/CC-02 在本地已有实现与回归证据，**等待维护者审查**；未进入批次 3（CC-03/CC-04）及之后批次；CC-03～CC-28 除 CC-26/CC-27 为 `PARTIAL` 外均 `CONFIRMED` 待后续批次；0.1.0 验收阻塞项保持 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描），未以本地测试冒充外部环境验证。
+
 ## 2026-12-18：D58 独立复审结论与验证边界
 
 - 独立复审结论：`PASS WITH FINDINGS`（无 P0/P1）。

@@ -9,6 +9,21 @@ import (
 // Open creates and recovers the store for an enabled engine. A storage failure
 // is returned so the caller can log LIFE-002 degradation; the store stays nil
 // and the engine remains a strict passthrough.
+func (e *Engine) lifecycleGateFor() chan struct{} {
+	e.lifecycleOnce.Do(func() {
+		e.lifecycleGate = make(chan struct{}, 1)
+	})
+	return e.lifecycleGate
+}
+
+func (e *Engine) acquireLifecycle(ctx context.Context) error {
+	return acquireGate(ctx, e.lifecycleGateFor())
+}
+
+func (e *Engine) releaseLifecycle() {
+	releaseGate(e.lifecycleGateFor())
+}
+
 func (e *Engine) Open(ctx context.Context) error {
 	if e == nil || !e.cfg.Enabled {
 		return nil
@@ -16,8 +31,10 @@ func (e *Engine) Open(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.lifecycleMu.Lock()
-	defer e.lifecycleMu.Unlock()
+	if err := e.acquireLifecycle(ctx); err != nil {
+		return err
+	}
+	defer e.releaseLifecycle()
 	if e.currentStore() != nil {
 		return nil
 	}
@@ -43,8 +60,10 @@ func (e *Engine) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.lifecycleMu.Lock()
-	defer e.lifecycleMu.Unlock()
+	if err := e.acquireLifecycle(ctx); err != nil {
+		return err
+	}
+	defer e.releaseLifecycle()
 	st := e.currentStore()
 	if st != nil {
 		e.setStore(nil)

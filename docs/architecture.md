@@ -393,9 +393,9 @@ Durability 模式：
 - 退休推进 generation 的时机为 metadata 删除成功或确认不存在之后；退休失败或不确定不提前推进，也不解释为退休成功。
 - 刷新使用 expected-generation lease：同一 `s.mu` 临界区检查索引对象存在、generation 匹配、同 Key 无 writer、无 retiring 屏障；lease 不跨源站网络请求持有；提交受现有 lease/fencing 保护。
 - 刷新容量预留与提交后整理均排除当前刷新 Key，不允许通过淘汰当前刷新对象制造空间；排除自身后仍不足则刷新失败，不自淘汰当前对象。
-- Body 清理复用 `releaseRead` 作为最后 reader 释放触发点；`readRefs` 是唯一 reader 引用计数来源；`pendingBodies` 与 retired ledger 互斥；不复用 `trashBody`。
+- Body 清理复用 `releaseRead` 作为最后 reader 释放触发点；`readRefs` 是唯一 reader 引用计数来源；`pendingBodies` 与 retired ledger 互斥；不复用 `trashBody`。reader 释放只推进本 Key/generation 的清理，不触发全量 maintenance（排队 retry 由下一次写容量预留或退休完成推进），避免慢磁盘阻塞 HIT 或关闭。
 - 304 刷新使用双 reader：一个 reader 流式复制并校验长度/SHA-256，另一个独立 reader 保持 pin 供本次客户端响应；最后 reader 释放后才允许清理 Body。旧 reader pin 只保证文件生命周期，不保证服务资格；generation stale 后不得使用旧 generation Body 响应客户端。
-- 跨重启持久化 tombstone 不属于当前 T7 实现，保持独立范围决策。
+- generation fence 按资格回收：仅当 Key 不在索引中，且没有 writer、readRefs、pendingBodies、在途物理删除、retired ledger、bodyRetry 或 trashRetry 引用时才移除 `generations[key]`；活跃 Key 永不被淘汰，避免旧 writer 在失效/替换后提交（无 ABA）。回收按批次触发，不做无条件删除或固定大小/LRU 淘汰。
 
 ## 9. MISS singleflight
 
@@ -480,7 +480,7 @@ waiter:
 ## 15. 关闭与恢复
 
 - 生命周期：`SetupWithSources` 创建 Engine，缓存启用时 `Engine.Open(ctx)` 恢复索引并进入 Ready；当前不启动后台刷新/探测任务或 admin（PROBE/Admin 已 `Abandoned`）。
-- `Engine.Close(ctx)`（生产由 orchestrator/启动失败路径以 10s 有界 context 调用；sampler 无 deadline 时有 5s 上限）：停止新请求进入缓存 → 等待在途写入/清理排空 → 清理临时文件；超时返回错误并由下次启动恢复接管。
+- `Engine.Close(ctx)`（生产由 orchestrator/启动失败路径以 10s 有界 context 调用；sampler 无 deadline 时有 5s 上限）：停止新请求进入缓存 → 停止接受新的维护工作并等待在途写入/清理排空 → 清理临时文件；recover/maintain/lifecycle 的锁等待使用可取消的 channel 门控并受 ctx deadline 约束，超时返回错误并禁用 Store（下次启动恢复接管）。已进入阻塞文件系统 syscall 的调用无法被 ctx 强制中断，但其退出后被关闭守卫阻止继续修改 Store 状态。
 - 退休/清理关闭语义：等待正在执行的 writer、metadata 退休操作与物理清理操作退出；不等待已进入 retry 队列、等待下一轮 maintenance 的任务；shutdown 后不启动新清理，不得将未完成清理记为成功；未完成 ledger、文件与占用由重启后的 orphan recovery 接管。
 - 初始化/恢复失败：禁用缓存，记录错误，Tunnel 继续；重启恢复清理 retired/orphan Body 失败时 Store 不 Ready。
 - 重启：过期对象恢复为 stale，不直接标 Fresh。

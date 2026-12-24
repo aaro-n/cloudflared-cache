@@ -220,9 +220,16 @@ func (s *store) retryBodyDeletion(deletion bodyDeletion) {
 
 func (s *store) finishBodyRetry(deletion bodyDeletion) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	if _, ok := s.bodyRetry[deletion.path]; ok {
 		delete(s.bodyRetry, deletion.path)
 		s.subUsageLocked(deletion.bytes)
+		if key, ok := s.keyFromDeletionPathLocked(deletion.path); ok {
+			s.markGenerationReclaimableLocked(key)
+		}
 	}
 	s.mu.Unlock()
 }
@@ -275,6 +282,12 @@ func (s *store) retryRetiredBodyDeletion(deletion bodyDeletion) {
 	removeErr := s.fs.remove(bodyPath)
 	if removeErr == nil || os.IsNotExist(removeErr) {
 		s.mu.Lock()
+		if s.closed {
+			s.activeRemovals--
+			active = false
+			s.mu.Unlock()
+			return
+		}
 		s.completeBodyCleanupClaimLocked(claim)
 		delete(s.bodyRetry, deletion.path)
 		s.activeRemovals--
@@ -283,6 +296,12 @@ func (s *store) retryRetiredBodyDeletion(deletion bodyDeletion) {
 		return
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.activeRemovals--
+		active = false
+		s.mu.Unlock()
+		return
+	}
 	if s.failBodyCleanupClaimLocked(claim) {
 		updated := deletion
 		updated.path = bodyPath

@@ -273,6 +273,7 @@ func (s *store) completeBodyCleanupClaimLocked(c ledgerClaim) bool {
 	s.subUsageLocked(rec.BodyLength)
 	delete(s.retiredLedger, c.ID)
 	s.refreshStoreFaultLocked()
+	s.markGenerationReclaimableLocked(c.ID.key)
 	return true
 }
 
@@ -439,6 +440,7 @@ func (l *writeLease) release() {
 	if l.store.writers[l.key] == l {
 		delete(l.store.writers, l.key)
 	}
+	l.store.markGenerationReclaimableLocked(l.key)
 	l.store.mu.Unlock()
 }
 
@@ -688,15 +690,21 @@ func (s *store) removeObjectGeneration(ctx context.Context, id objectIdentity, w
 			s.addPendingBodyLocked(key, generation, pendingDeletion{BodyLength: bodyLength, UseTrash: useTrash})
 		}
 	}
+	if deleteBody {
+		s.beginKeyRemovalLocked(key)
+		s.mu.Unlock()
+		var removeErr error
+		if useTrash {
+			removeErr = s.trashBody(key, generation, bodyPath, bodyLength)
+		} else {
+			removeErr = s.deleteBodyDirect(bodyPath, bodyLength)
+		}
+		s.endKeyRemoval(key)
+		return removeErr
+	}
+	s.markGenerationReclaimableLocked(key)
 	s.mu.Unlock()
-
-	if !deleteBody {
-		return nil
-	}
-	if useTrash {
-		return s.trashBody(key, generation, bodyPath, bodyLength)
-	}
-	return s.deleteBodyDirect(bodyPath, bodyLength)
+	return nil
 }
 
 func (s *store) rollbackPublished(published publishedObject) {
@@ -723,4 +731,7 @@ func (s *store) resetLeaseStateLocked() {
 	s.pendingBodies = make(map[indexKey]map[uint64]pendingDeletion)
 	s.retiredLedger = make(map[ledgerID]*ledgerRecord)
 	s.storeFault = ledgerFaultNone
+	s.activeKeyRemovals = make(map[indexKey]int)
+	s.generationReclaimCandidates = nil
+	s.generationReclaimQueued = make(map[indexKey]struct{})
 }

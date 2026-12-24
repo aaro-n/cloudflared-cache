@@ -70,6 +70,16 @@ func (i *storeIndex) lookup(id objectIdentity) (indexEntry, bool) {
 	return entry, ok
 }
 
+func (i *storeIndex) hasKey(key indexKey) bool {
+	if i == nil {
+		return false
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	_, ok := i.entries[key]
+	return ok
+}
+
 func (i *storeIndex) len() int {
 	if i == nil {
 		return 0

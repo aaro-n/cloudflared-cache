@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -238,13 +237,21 @@ func (s *store) maintain(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.maintainMu.Lock()
-	defer s.maintainMu.Unlock()
+	if err := s.acquireMaintain(ctx); err != nil {
+		return err
+	}
+	defer s.releaseMaintain()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if s.maintenanceStopping() {
+		return errStoreClosed
+	}
 	if err := s.drainPendingMaintenance(ctx); err != nil {
 		return err
+	}
+	if s.maintenanceStopping() {
+		return errStoreClosed
 	}
 	enforceErr := s.enforceCapacity(ctx)
 	s.recoverWritable(ctx)
@@ -274,20 +281,33 @@ func (s *store) drainPendingMaintenance(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if s.maintenanceStopping() {
+			return errStoreClosed
+		}
 		s.retryBodyDeletion(deletion)
 	}
 	for _, path := range trash {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if s.maintenanceStopping() {
+			return errStoreClosed
+		}
 		err := s.fs.remove(path)
 		if err != nil && !os.IsNotExist(err) {
 			continue
 		}
 		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return errStoreClosed
+		}
 		if bytes, ok := s.trashRetry[path]; ok {
 			delete(s.trashRetry, path)
 			s.subUsageLocked(bytes)
+			if key, ok := s.keyFromDeletionPathLocked(path); ok {
+				s.markGenerationReclaimableLocked(key)
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -341,8 +361,14 @@ func (s *store) recoverWritable(ctx context.Context) {
 // runPendingMaintenance drains pending deletions and attempts writable
 // recovery. Callers must hold maintainMu.
 func (s *store) runPendingMaintenance(ctx context.Context) error {
+	if s.maintenanceStopping() {
+		return errStoreClosed
+	}
 	if err := s.drainPendingMaintenance(ctx); err != nil {
 		return err
+	}
+	if s.maintenanceStopping() {
+		return errStoreClosed
 	}
 	s.recoverWritable(ctx)
 	return nil
@@ -466,6 +492,12 @@ func (s *store) retireObjectWithLease(ctx context.Context, id objectIdentity, ex
 
 	finishRetired := func() (retireOutcome, error) {
 		s.mu.Lock()
+		if s.closed || !s.readyState {
+			s.activeRemovals--
+			active = false
+			s.mu.Unlock()
+			return retireOutcomeNoop, errStoreClosed
+		}
 		completed := s.completeMetadataRetirementLocked(ledgerID)
 		if !completed {
 			s.activeRemovals--
@@ -495,6 +527,12 @@ func (s *store) retireObjectWithLease(ctx context.Context, id objectIdentity, ex
 		return finishRetired()
 	case metadataStateExistsMatching:
 		s.mu.Lock()
+		if s.closed || !s.readyState {
+			s.activeRemovals--
+			active = false
+			s.mu.Unlock()
+			return retireOutcomeNoop, errStoreClosed
+		}
 		rolledBack := s.rollbackRetiringLedgerLocked(ledgerID)
 		if rolledBack {
 			s.index.upsert(entry)
@@ -508,68 +546,18 @@ func (s *store) retireObjectWithLease(ctx context.Context, id objectIdentity, ex
 		return retireOutcomeRolledBack, removeErr
 	default:
 		s.mu.Lock()
+		if s.closed || !s.readyState {
+			s.activeRemovals--
+			active = false
+			s.mu.Unlock()
+			return retireOutcomeNoop, errStoreClosed
+		}
 		_ = s.markRetiringUncertainLocked(ledgerID, fault)
 		s.activeRemovals--
 		active = false
 		s.mu.Unlock()
 		return retireOutcomeUncertain, errRetireStateUncertain
 	}
-}
-
-// inspectMetadataForRetirement re-proves ownership of the metadata file. Only
-// metadata that is readable and matches the ledger identity/generation may be
-// deleted; every other state is a distinct fault.
-func (s *store) inspectMetadataForRetirement(id ledgerID, identity objectIdentity) (metadataDeleteState, ledgerFault) {
-	path, err := s.layout.metadataPath(identity)
-	if err != nil {
-		return metadataStateUnknown, ledgerFaultMetadataUnknown
-	}
-	meta, err := readStoredMetadata(s.fs, path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return metadataStateNotExist, ledgerFaultNone
-		}
-		if isInvalidStoredMetadata(err) {
-			return metadataStateInvalid, ledgerFaultMetadataInvalid
-		}
-		if _, statErr := s.fs.lstat(path); statErr != nil {
-			if os.IsNotExist(statErr) {
-				return metadataStateNotExist, ledgerFaultNone
-			}
-			return metadataStateUnknown, ledgerFaultMetadataUnknown
-		}
-		return metadataStateUnreadable, ledgerFaultMetadataUnreadable
-	}
-	expectedPath, pathErr := s.layout.metadataPath(meta.Identity)
-	if pathErr != nil || filepath.Clean(expectedPath) != filepath.Clean(path) ||
-		meta.Identity != identity || meta.Generation != id.generation {
-		return metadataStateMismatch, ledgerFaultMetadataMismatch
-	}
-	return metadataStateExistsMatching, ledgerFaultNone
-}
-
-// retryLedgerMetadata gives maintenance a chance to resolve retiring records
-// whose metadata delete state became uncertain. It always re-proves ownership
-// before any delete and never deletes unreadable, invalid or mismatched files.
-func (s *store) retryLedgerMetadata(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	s.mu.RLock()
-	ids := make([]ledgerID, 0)
-	for id, rec := range s.retiredLedger {
-		if rec.Phase == ledgerPhaseRetiring && rec.MetaStateUncertain && rec.ClaimKind == claimNone {
-			ids = append(ids, id)
-		}
-	}
-	s.mu.RUnlock()
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		s.retryOneLedgerMetadata(ctx, id)
-	}
-	return nil
 }
 
 // hasPendingMaintenanceLocked reports whether any production maintenance work
@@ -627,10 +615,10 @@ func (s *store) tryProductionMaintenance(ctx context.Context) {
 	if !s.maintenanceNeeded() {
 		return
 	}
-	if !s.maintainMu.TryLock() {
+	if !s.tryAcquireMaintain() {
 		return
 	}
-	defer s.maintainMu.Unlock()
+	defer s.releaseMaintain()
 	s.mu.RLock()
 	allowed := !s.closedLocked() && s.readyState
 	s.mu.RUnlock()
@@ -670,80 +658,12 @@ func (s *store) retryLedgerBodyCleanup(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if s.maintenanceStopping() {
+			return errStoreClosed
+		}
 		s.tryCleanupRetiredBody(id.key, id.generation)
 	}
 	return nil
-}
-
-func (s *store) retryOneLedgerMetadata(ctx context.Context, id ledgerID) {
-	s.mu.Lock()
-	if s.closedLocked() || !s.readyState {
-		s.mu.Unlock()
-		return
-	}
-	claim, err := s.claimLedgerLocked(id, claimMetadataRetry)
-	if err != nil {
-		s.mu.Unlock()
-		return
-	}
-	rec := s.retiredLedger[id]
-	identity := rec.Identity
-	s.activeRemovals++
-	active := true
-	s.mu.Unlock()
-	defer func() {
-		if active {
-			s.mu.Lock()
-			s.activeRemovals--
-			s.mu.Unlock()
-		}
-	}()
-
-	finishComplete := func() {
-		s.mu.Lock()
-		s.completeMetadataRetryClaimLocked(claim)
-		s.activeRemovals--
-		active = false
-		s.mu.Unlock()
-	}
-	finishFault := func(fault ledgerFault) {
-		s.mu.Lock()
-		s.failMetadataRetryClaimLocked(claim, fault)
-		s.activeRemovals--
-		active = false
-		s.mu.Unlock()
-	}
-
-	state, fault := s.inspectMetadataForRetirement(id, identity)
-	switch state {
-	case metadataStateNotExist:
-		finishComplete()
-		return
-	case metadataStateExistsMatching:
-		metaPath, err := s.layout.metadataPath(identity)
-		if err != nil {
-			finishFault(ledgerFaultMetadataUnknown)
-			return
-		}
-		removeErr := s.fs.remove(metaPath)
-		if removeErr == nil || os.IsNotExist(removeErr) {
-			finishComplete()
-			return
-		}
-		state, fault = s.inspectMetadataForRetirement(id, identity)
-		if state == metadataStateNotExist {
-			finishComplete()
-			return
-		}
-		if state == metadataStateExistsMatching {
-			fault = ledgerFaultMetadataUnknown
-		}
-		finishFault(fault)
-		return
-	default:
-		finishFault(fault)
-		return
-	}
 }
 
 // probeWritable verifies that a small write is allowed. A probe whose cleanup

@@ -201,22 +201,29 @@ func (s *store) releaseRead(key indexKey, generation uint64) error {
 			delete(s.readRefs, key)
 		}
 	}
-	if pending := s.pendingBodies[key]; pending != nil {
-		if d, ok := pending[generation]; ok && s.readRefs[key][generation] == 0 {
-			delete(pending, generation)
-			if len(pending) == 0 {
-				delete(s.pendingBodies, key)
+	// Once shutdown starts, leave pending deletions for restart recovery
+	// instead of starting new filesystem work after close.
+	if !s.closedLocked() {
+		if pending := s.pendingBodies[key]; pending != nil {
+			if d, ok := pending[generation]; ok && s.readRefs[key][generation] == 0 {
+				delete(pending, generation)
+				if len(pending) == 0 {
+					delete(s.pendingBodies, key)
+				}
+				path, err := s.layout.bodyPath(identityForKey(key), generation)
+				if err != nil {
+					pending[generation] = d
+					s.pendingBodies[key] = pending
+					s.mu.Unlock()
+					return err
+				}
+				bodyPath = path
+				deletion = d
 			}
-			path, err := s.layout.bodyPath(identityForKey(key), generation)
-			if err != nil {
-				pending[generation] = d
-				s.pendingBodies[key] = pending
-				s.mu.Unlock()
-				return err
-			}
-			bodyPath = path
-			deletion = d
 		}
+	}
+	if bodyPath != "" {
+		s.beginKeyRemovalLocked(key)
 	}
 	s.mu.Unlock()
 
@@ -230,9 +237,13 @@ func (s *store) releaseRead(key indexKey, generation uint64) error {
 			s.mu.Unlock()
 			pendingErr = err
 		}
+		s.endKeyRemoval(key)
 	}
-	s.retryPendingRetirements(context.Background())
+	// Reader release no longer runs an unbounded full maintenance pass. It only
+	// advances cleanup for this key/generation; queued retries are advanced by
+	// the next write reservation or retirement.
 	s.tryCleanupRetiredBody(key, generation)
+	s.markGenerationReclaimable(key)
 	return pendingErr
 }
 
@@ -278,6 +289,12 @@ func (s *store) tryCleanupRetiredBody(key indexKey, generation uint64) {
 	removeErr := s.fs.remove(bodyPath)
 	if removeErr == nil || os.IsNotExist(removeErr) {
 		s.mu.Lock()
+		if s.closed {
+			s.activeRemovals--
+			active = false
+			s.mu.Unlock()
+			return
+		}
 		s.completeBodyCleanupClaimLocked(claim)
 		s.activeRemovals--
 		active = false
@@ -285,6 +302,12 @@ func (s *store) tryCleanupRetiredBody(key indexKey, generation uint64) {
 		return
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.activeRemovals--
+		active = false
+		s.mu.Unlock()
+		return
+	}
 	if s.failBodyCleanupClaimLocked(claim) {
 		s.addBodyRetryLocked(bodyDeletion{
 			path:  bodyPath,

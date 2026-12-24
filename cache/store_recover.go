@@ -24,17 +24,20 @@ type store struct {
 	fs     storeFS
 	now    func() time.Time
 
-	mu         sync.RWMutex
-	recoverMu  sync.Mutex
-	maintainMu sync.Mutex
-	readyState bool
-	closing    bool
-	closed     bool
-	index      *storeIndex
-	report     recoveryReport
-	lastErr    error
+	mu           sync.RWMutex
+	recoverGate  chan struct{}
+	maintainGate chan struct{}
+	readyState   bool
+	closing      bool
+	closed       bool
+	index        *storeIndex
+	report       recoveryReport
+	lastErr      error
 
 	activeRemovals int
+	// activeKeyRemovals counts physical body removals per key so generation
+	// fences are not reclaimed while a removal still targets an old path.
+	activeKeyRemovals map[indexKey]int
 
 	// T4d lease and generation state. All maps are guarded by mu.
 	generations   map[indexKey]uint64
@@ -43,6 +46,11 @@ type store struct {
 	pendingBodies map[indexKey]map[uint64]pendingDeletion
 	retiredLedger map[ledgerID]*ledgerRecord
 	storeFault    ledgerFault
+
+	// Generation-fence reclamation candidates. Entries are only removed after
+	// every per-key reference and on-disk deletion retry has cleared.
+	generationReclaimCandidates []indexKey
+	generationReclaimQueued     map[indexKey]struct{}
 
 	// T4e capacity state. All fields are guarded by mu.
 	limits       storeLimits
@@ -84,11 +92,13 @@ func newStoreWithLimits(layout objectLayout, fs storeFS, now func() time.Time, l
 		now = time.Now
 	}
 	s := &store{
-		layout: layout,
-		fs:     fs,
-		now:    now,
-		index:  newStoreIndex(),
-		limits: limits,
+		layout:       layout,
+		fs:           fs,
+		now:          now,
+		index:        newStoreIndex(),
+		limits:       limits,
+		recoverGate:  make(chan struct{}, 1),
+		maintainGate: make(chan struct{}, 1),
 	}
 	s.resetLeaseStateLocked()
 	s.resetCapacityLocked()
@@ -102,15 +112,28 @@ func (s *store) recover(ctx context.Context) error {
 	if s == nil {
 		return errStoreFSInvalid
 	}
-	// Serialize scans so a second recover cannot overwrite lease state after
-	// another scan has already published a ready index.
-	s.recoverMu.Lock()
-	defer s.recoverMu.Unlock()
-	s.maintainMu.Lock()
-	defer s.maintainMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Serialize scans so a second recover cannot overwrite lease state after
+	// another scan has already published a ready index. A cancelled recover on
+	// an idle store still fails and clears the index as before; if another scan
+	// owns the gate, return the context error without disturbing it.
+	if err := ctx.Err(); err != nil {
+		if !s.tryAcquireRecover() {
+			return err
+		}
+		defer s.releaseRecover()
+		return s.fail(err)
+	}
+	if err := s.acquireRecover(ctx); err != nil {
+		return err
+	}
+	defer s.releaseRecover()
+	if err := s.acquireMaintain(ctx); err != nil {
+		return err
+	}
+	defer s.releaseMaintain()
 	s.mu.Lock()
 	if len(s.writers) > 0 || len(s.readRefs) > 0 || s.activeRemovals > 0 || len(s.retiredLedger) > 0 {
 		s.mu.Unlock()
