@@ -1,9 +1,9 @@
 # 部署与运维
 
-> 配置字段见 `config-reference.md`；管理接口需求见 `requirements.md` ADMIN。
-> 部署形态：目标为单个组装后的 cloudflared 二进制/容器，不增加 Nginx/Traefik/Souin。
+> 配置字段见 `config-reference.md`；完整功能状态、验收证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
+> 部署形态：单个组装后的 cloudflared 二进制/容器，不增加 Nginx/Traefik/Souin。
 >
-> **当前限制（2026-12-17 范围收敛）：** 缓存核心、存储、MISS/HIT、singleflight 与条件再验证已实现（部分仍待验收，见 `feature-status.md`）；Admin API/PURGE/BAN、完整指标、X-Cache、周期性主动 PROBE、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，未实现且不再计划实现；真实 GitHub Actions、GHCR 镜像构建/推送/Digest 与 Release 流程验证为 `Pending`（未执行，不得宣称已验证）。本文中的 Admin/指标/SBOM/发布端点示例仅保留为目标设计记录，不应被视为当前发行能力；当前实际能力与 0.1.0 阻断以 [`feature-status.md`](feature-status.md) 为准。
+> **当前状态（2026-12-24）：** 缓存核心、存储（T4a–T4f）、T5、T5b、T6 HIT + MISS singleflight、T7 条件再验证、F8 损坏检测、D55/F1 降级、CFG-006 配置接线均已实现并验收；D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）已实现，状态为 `Implemented / VPS Validation Pending`。Admin API/PURGE/BAN、Prometheus 完整指标、旧 `X-Cache`、周期性主动 PROBE、stale serving/后台刷新、`Cloudflare-CDN-Cache-Control` 注入、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，当前不提供，显式配置相关字段会按 D55 触发 `config_unsupported` 并禁用整个 Cache。真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，统一 pipeline 与 `latest` 自动更新已于 2026-12-24 完成远程验证；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描（`Pending`）。本文中标注“历史设计”的 Admin/指标段落仅作追溯，不是当前发行能力。
 
 ## 1. 构建
 
@@ -15,19 +15,21 @@ cd .build/2026.12.0
 GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build -o cloudflared ./cmd/cloudflared
 ```
 
+`upstream.lock` 仅作维护基线（D51）；CI/发布按 D59/D61 固定最新已正式发布 stable（`v0.1.0` 使用 `2026.12.2` / Go `1.27.5`），组装脚本要求显式 tag 与 `EXPECTED_UPSTREAM_COMMIT`。本地完整门禁使用 `./scripts/verify.sh <tag>`。
+
 ### 1.1 从 GitHub Releases 获取发布产物
 
-目标是由本项目组装仓库发布 GitHub Releases（D41/D59/D60/D61）。新发布流程由 Candidate → Promote 生成正式 `v<project.version>` tag（如 `v0.1.0`），正式 Release 资产固定为 `build-input-manifest-v2.json`、`candidate-record-v2.json`、`git-project-tag-pre-release.json` 与 `checksums.sha256`。旧 `v<上游tag>-cache.<n>`（如 `v2026.12.0-cache.1`）命名与 legacy `release-image.yml` 直接发布入口仅作历史且远程已禁用（P0-A 外部证据，本地文件按 2C-D7 保留待新流程验收后删除）。真实 GitHub Actions / GHCR 镜像构建、推送、Digest 与 Release 流程验证状态仍为 `Pending`（未执行，不得宣称已验证）；尚无已验证的可下载发行产物。以下旧文件清单与校验步骤保留为目标/历史记录（多架构与 SBOM 已 `Abandoned`，不包含在 0.1.0 产物中）：
+正式发布由统一 `.github/workflows/pipeline.yml` 的 Candidate → Promote 流程生成 `v<project.version>`（`v0.1.0` 已于 2026-12-23 发布），正式 Release 资产固定为：
 
-- `cloudflared-linux-amd64`
-- `build-manifest.json`、`image-identity.json`
-- `SHA256SUMS`
+- `build-input-manifest-v2.json`
+- `candidate-record-v2.json`
+- `git-project-tag-pre-release.json`
+- `checksums.sha256`
 
-校验：
+Candidate Pre-release 资产包含 `candidate-record-v2.json`、`build-manifest.json`、`cloudflared-linux-amd64`、`image-identity.json` 与 `SHA256SUMS`。旧 `v<上游tag>-cache.<n>`（如 `v2026.12.0-cache.1`）命名与 legacy `release-image.yml` 直接发布入口仅作历史且远程已禁用（本地文件保留隔离待删除）；多架构与 SBOM 已 `Abandoned`，不在 0.1.0 产物中。可运行产物通过 GHCR 镜像获取，正式 Release 中的四份资产用于身份/发布审计：
 
 ```sh
-sha256sum -c SHA256SUMS
-./cloudflared-linux-amd64 --version
+sha256sum -c checksums.sha256
 ```
 
 ### 1.2 容器镜像
@@ -35,14 +37,15 @@ sha256sum -c SHA256SUMS
 镜像托管在 GHCR：
 
 - 镜像仓库：`ghcr.io/aaro-n/cloudflared-cache`
-- 测试镜像（已发布）：`ghcr.io/aaro-n/cloudflared-cache:test`
-- 新发布流程的正式镜像命名：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（例如 `v0.1.0`）与 `ghcr.io/aaro-n/cloudflared-cache:latest`；正式 tag 由 Candidate → Promote 流程在验证与审批后创建（当前尚未发布，`:latest` 仍指向历史发布产物）
+- 测试镜像：`ghcr.io/aaro-n/cloudflared-cache:test`
+- 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v0.1.0`（2026-12-23 发布并验证）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（D62 于 2026-12-24 更新至 latest 上游构建）
 - GHCR 包页面：`https://github.com/users/aaro-n/packages/container/package/cloudflared-cache`
 
-镜像基于官方镜像固定 digest，只替换二进制：
+镜像基于官方镜像固定 digest（按选定上游 tag 解析 `linux/amd64` RepoDigest），只替换二进制：
 
 ```dockerfile
-FROM cloudflare/cloudflared:2026.12.0@sha256:<digest>
+ARG CLOUDFLARED_IMAGE
+FROM ${CLOUDFLARED_IMAGE}
 COPY cloudflared-linux-amd64 /usr/local/bin/cloudflared
 ```
 
@@ -91,13 +94,12 @@ volumes:
 
 说明：
 
-- 示例中的 `v0.1.0` 为新发布流程的正式镜像命名示例；正式 tag 尚未创建前，请使用已发布的 `ghcr.io/aaro-n/cloudflared-cache:test` 或等待 Promote 流程完成。
-- 常用静态目录用上面的独立环境变量；需要多规则、`/fileserver` 单独策略或复杂条件时，改用 `TUNNEL_CACHE_RULES` JSON，两者不能同时定义规则。
+- `v0.1.0` 已于 2026-12-23 发布；若需跟随最新上游修复可使用 `:latest`（会随 D62 自动更新，不具备不可变身份）。生产环境建议固定明确版本 tag/digest。
+- 常用静态目录用上面的独立环境变量；需要多规则时改用 `TUNNEL_CACHE_RULES` JSON 或挂载独立 YAML 文件，规则来源不能混用（CFG-004）。
+- `grace`/`keep` 字段可配置，但 T8 stale serving/后台刷新已 `Abandoned`：过期对象不会被当作 stale 返回；`keep` 仅影响保留与淘汰。
+- 默认示例尊重 GoToSocial 的 `no-cache`；确认资源可公开共享后可显式设置 `ignore_origin_no_cache: true`（D24）。不要设置 `assume_public_media`、`allow_cookie_public`、`cloudflare_ttl`、`admin.enabled=true`、`metrics=true`（显式）、`probe.enabled=true`、`x_cache_header=true` 或显式 `stale.*`/`memory_index_budget`，否则按 D55 以 `config_unsupported` 禁用整个 Cache。
 - `128m` 是初始测试预算，不是性能保证；32 MB 不作为稳定目标（D26）。
-- `pids_limit` 防止后台任务无界派生。
-- 默认示例把 `ignore_origin_no_cache` 设为 `false`，即尊重 GoToSocial 的 `no-cache`；确认后可为公开静态资源改为 `true`（D24）。
-- 不需要暴露缓存或管理端口到公网。
-- 如果启用 admin，只绑定 loopback 或挂载 token 文件。
+- `pids_limit` 防止后台任务无界派生；不需要暴露缓存或管理端口到公网；当前版本不启动 admin listener。
 
 ### 2.1 多站点配置
 
@@ -123,7 +125,7 @@ volumes:
   cloudflared-cache:
 ```
 
-规则文件内容使用 `config-reference.md` 的 YAML 结构。修改后需要重启容器（第一版不做缓存配置热加载）。
+规则文件内容使用 `config-reference.md` 的 YAML 结构。修改后需要重启容器（当前不做缓存配置热加载）。
 
 为什么 10+ 站点建议用文件：
 
@@ -132,94 +134,64 @@ volumes:
 - 环境变量会出现在 `docker inspect` 和进程环境中；
 - 文件可以进 Git、做审查、回滚。
 
-## 3. 管理 API
+## 3. 管理 API（Abandoned，历史设计；当前不提供）
 
-默认关闭。启用示例：
+> **当前不可用：** T10 Admin/PURGE/BAN 已 `Abandoned`。代码仍解析并校验 `admin.*` 字段，但显式 `admin.enabled=true` 会按 D55 触发 `config_unsupported` 并禁用整个 Cache；不存在 admin listener、`/cache/*` 端点或运行时 PURGE/BAN。下面仅保留为历史设计记录，不应作为当前运维接口使用。
 
-```yaml
-environment:
-  TUNNEL_CACHE_ADMIN_ENABLED: "true"
-  TUNNEL_CACHE_ADMIN_LISTEN: "127.0.0.1:8080"
-  TUNNEL_CACHE_ADMIN_TOKEN_FILE: "/run/secrets/cache_admin_token"
-```
-
-端点：
+历史设计端点：
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| GET | `/cache/status` | 运行状态、容量、对象数；探测队列仅在未来 PROBE 增强启用时适用 |
-| GET | `/cache/objects?limit=100` | 对象列表（脱敏） |
-| POST | `/cache/purge` | 精确 URL |
-| POST | `/cache/purge-prefix` | 路径前缀 |
-| POST | `/cache/purge-host` | 主机 |
-| POST | `/cache/ban` | 规则化失效 |
-| POST | `/cache/clear` | 全部清理 |
+| GET | `/cache/status` | 运行状态、容量、对象数（历史设计） |
+| GET | `/cache/objects?limit=100` | 对象列表（脱敏，历史设计） |
+| POST | `/cache/purge` | 精确 URL（历史设计） |
+| POST | `/cache/purge-prefix` | 路径前缀（历史设计） |
+| POST | `/cache/purge-host` | 主机（历史设计） |
+| POST | `/cache/ban` | 规则化失效（历史设计） |
+| POST | `/cache/clear` | 全部清理（历史设计） |
 
-请求头：
+历史安全约束：token 常量时间比较、不写日志、非 loopback + 无 token 禁用 Cache、PURGE/BAN 递增 generation。当前需要清理缓存时只能停止容器后删除缓存目录内容（见 §6）。
 
-```text
-Authorization: Bearer <token>
-```
+## 4. 指标与诊断（当前为 D58 标头/日志；完整 metrics 已 Abandoned）
 
-示例：
+> **当前不可用：** T10 完整 Prometheus 指标与旧 `X-Cache` 已 `Abandoned`；`observability.metrics` 默认 `true` 不会启用任何指标，显式 `metrics=true` 会按 D55 禁用 Cache。当前没有缓存专属 Prometheus 指标或 `/cache/status` 端点。
 
-```sh
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/cache/status
+当前可用的诊断信号：
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
-  -d '{"url":"https://social.example.com/fileserver/..."}' \
-  http://127.0.0.1:8080/cache/purge
+- `X-Cloudflared-Cache: HIT|MISS|BYPASS`（D58，默认开启；`observability.status_header` / `TUNNEL_CACHE_STATUS_HEADER=false` 可仅关闭该标头而不关闭缓存；源站伪造同名头会被清理）。
+- 结构化日志事件（见 §5），默认 `info` 级别会过滤请求级 DEBUG 日志，排查时使用 `--loglevel debug`。
 
-curl -s -X POST -H "Authorization: Bearer $TOKEN" \
-  -d '{"host":"social.example.com","path_prefix":"/fileserver/"}' \
-  http://127.0.0.1:8080/cache/purge-prefix
-```
-
-安全：
-
-- token 使用常量时间比较；
-- 不写日志；
-- 非 loopback 监听 + 无 token → 按 D55 禁用 Cache 并 Warn（不阻止 Tunnel 启动）；
-- PURGE/BAN 递增 generation，阻止在途任务复活对象。
-
-## 4. 指标
-
-启用方式：
-
-```sh
-cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
-```
-
-关注：
+以下为历史指标设计（未实现）：
 
 | 指标 | 用途 |
 | --- | --- |
-| `cache_requests_total{result,reason}` | 总体命中/绕过 |
-| `cache_hits_total` / `cache_misses_total` | 命中率 |
-| `cache_bypass_total{reason}` | 安全旁路原因 |
-| `cache_objects` / `cache_bytes` | 容量 |
-| `cache_evictions_total{reason}` | 淘汰 |
-| `cache_origin_requests_total{purpose,status}` | 回源/探测 |
-| `cache_probe_queue` / `cache_probe_sla_at_risk` | 未来 PROBE 增强的探测预算指标，不属于 v1 运行能力 |
-| `cache_storage_errors_total` / `cache_write_errors_total` | 存储故障 |
-
-禁止把 URL、用户 ID、token 放入标签。
+| `cache_requests_total{result,reason}` | 总体命中/绕过（历史设计） |
+| `cache_hits_total` / `cache_misses_total` | 命中率（历史设计） |
+| `cache_bypass_total{reason}` | 安全旁路原因（历史设计） |
+| `cache_objects` / `cache_bytes` | 容量（历史设计） |
+| `cache_evictions_total{reason}` | 淘汰（历史设计） |
+| `cache_origin_requests_total{purpose,status}` | 回源/探测（历史设计） |
+| `cache_probe_queue` / `cache_probe_sla_at_risk` | PROBE 预算（已 Abandoned） |
+| `cache_storage_errors_total` / `cache_write_errors_total` | 存储故障（历史设计） |
 
 ## 5. 日志
 
-建议字段：
+D58 实现的静态结构化日志字段（不包含路径、完整 query、Cookie、Authorization、Signature、Body、token 或错误原文）：
+
+- `DEBUG`：`cache_request`、`cache_revalidate`、`cache_response_not_stored`、`cache_write`、`cache_origin_error`。
+- `INFO`：`cache_store_ready`（对象数、恢复清理计数、writable）、`cache_storage_state`（恢复可写）、`cache_close`（关闭摘要）。
+- `WARN`：`cache_disabled`（含静态 reason/sources/field）、`cache_object_corrupt`、`cache_storage_state`（只读）、`cache_close`（未完成）。
+
+示例（实际字段以代码为准，`host` 受 `observability.redact_host` 控制）：
 
 ```json
 {
   "event": "cache_request",
   "cache_key_hash": "ab12cd34ef56...",
   "host": "social.example.com",
-  "result": "HIT",
-  "reason": "",
-  "status": 200,
-  "duration_ms": 2,
-  "bytes": 12345,
-  "generation": 7
+  "result": "hit",
+  "reason": "fresh",
+  "level": "debug"
 }
 ```
 
@@ -234,13 +206,15 @@ cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
 
 ## 6. 缓存目录维护
 
-| 操作 | 命令 |
+当前没有运行时 Admin/PURGE；可通过停止容器并操作缓存目录维护：
+
+| 操作 | 命令 / 方式 |
 | --- | --- |
 | 查看大小 | `du -sh /var/cache/cloudflared` |
-| 查看对象数 | admin `/cache/status` 或统计 meta 文件 |
-| 清理全部 | 停止容器后删除目录内容，再启动 |
-| 清理指定 URL | admin `/cache/purge` |
-| 检查孤儿 | 重启时自动清理；也可离线扫描 |
+| 查看对象数 | 启动日志 `cache_store_ready` 的 `objects` 字段，或统计 `v1/meta/` 下的 `.json` 文件 |
+| 清理全部 | 停止容器后删除缓存目录内容，再启动（启动恢复也会清理临时/孤儿对象） |
+| 清理指定 URL | 当前无运行时 PURGE（Admin/PURGE 已 Abandoned）；只能停止后整体清理或重启触发恢复/维护 |
+| 检查孤儿 | 重启时自动清理；不要手工删除单个 Body 或元数据后继续运行 |
 
 不要手工删除单个 Body 或元数据文件后继续运行；重启会重新校验，但运行中可能产生不一致。
 
@@ -253,22 +227,22 @@ cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
 
 ### 启动恢复与关闭排空
 
-- **启动**：缓存启用时，`Engine.Open` 按 `disk_path`、`max_size`、`max_object_size`、`min_free_bytes` 构建布局与限额，并在 Ready 前完成恢复扫描（清理临时文件、孤儿 Body、不配对/损坏对象）。
-- **初始化失败**：目录不可用、权限不足、恢复失败等存储类错误只记录 warning（`cache store disabled: initialization failed`）并禁用缓存；Tunnel 继续 passthrough，不阻止启动（LIFE-002）。
-- **关闭（SIGTERM）**：先停止新请求进入缓存（新请求直接 passthrough），再有界等待在途写入排空（上限 10s）并清理 `tmp/`；超时记录 `cache store shutdown incomplete`，遗留临时文件由下次启动恢复清理（LIFE-003）。
-- 关闭排空依赖进程在退出前等待 orchestrator；若进程被强制终止，行为等同于崩溃，下次启动恢复负责清理。
+- **启动**：缓存启用时，`Engine.Open` 按 `disk_path`、`max_size`、`max_object_size`、`min_free_bytes` 构建布局与限额，并在 Ready 前完成恢复扫描（清理临时文件、孤儿 Body、不配对/损坏对象）；成功记录 `cache_store_ready`。
+- **初始化失败**：目录不可用、权限不足、恢复失败等存储类错误记录 WARN（`event=cache_disabled reason=store_init_failed`）并禁用缓存；Tunnel 继续 passthrough，不阻止启动（LIFE-002）。
+- **关闭（SIGTERM）**：先停止新请求进入缓存（新请求直接 passthrough），再有界等待在途写入排空（上限 10s）并清理 `tmp/`；超时记录 `cache_close result=incomplete reason=timeout`，遗留临时文件由下次启动恢复清理（LIFE-003）。
+- 关闭排空依赖进程在退出前等待 orchestrator（`patches/0006` 将 `WaitForShutdown` 加入进程 wait group）；若进程被强制终止，行为等同于崩溃，下次启动恢复负责清理。
 
 ## 7. 升级与回滚
 
 ### 升级
 
-1. 记录当前镜像 tag 和上游 commit。
+1. 记录当前镜像 tag、digest 和上游 commit。
 2. 备份缓存目录（可选；元数据有 schema version）。
 3. 拉取新镜像。
 4. 启动后检查：
-   - `cache_storage_errors_total` 是否为 0；
-   - `/cache/status` 对象数是否合理；
-   - `X-Cache`（若开启）是否出现 HIT；
+   - 日志 `cache_store_ready`（对象数/清理计数/writable）是否正常；
+   - 是否出现 `cache_disabled` 或 `cache_storage_state state=read_only`；
+   - `X-Cloudflared-Cache` 三态标头是否符合预期（默认开启，可用 `TUNNEL_CACHE_STATUS_HEADER=false` 关闭）；
    - GoToSocial 响应是否正常。
 5. 若 schema 不兼容，按日志提示清理缓存目录。
 
@@ -282,34 +256,33 @@ cloudflared tunnel --metrics 127.0.0.1:9090 run --token ...
 
 | 现象 | 可能原因 | 处理 |
 | --- | --- | --- |
-| 一直 MISS | 源站 `Cache-Control: no-store/private`；请求带 Cookie/Authorization；规则未命中；响应无 Content-Length | 看 `cache_bypass_total{reason}`；用 `curl -I` 检查响应头 |
-| `/fileserver` 从不缓存 | 默认 `enabled: false` | 确认是否要开启匿名只读缓存 |
-| `/assets` 每次回源 | GoToSocial 返回 `no-cache` | 正常；如需 TTL 命中，显式 `ignore_origin_no_cache` |
+| 一直 MISS | 源站 `Cache-Control: no-store/private`；请求带 Cookie/Authorization；规则未命中；响应无 Content-Length | 用 `--loglevel debug` 看 `cache_response_not_stored` 的 `reason`；用 `curl -I` 检查响应头 |
+| `/fileserver` 从不缓存 | 默认关闭；`assume_public_media` 等 opt-in 字段已 Abandoned | 保持默认关闭；不要用已 Abandoned 字段或普通规则绕过安全确认 |
+| `/assets` 每次回源 | GoToSocial 返回 `no-cache` | 正常；如需 TTL 命中，显式 `ignore_origin_no_cache: true` |
 | 302 不缓存 | S3 模式 | 预期行为；第一版旁路 |
-| 缓存目录只读 | 权限/挂载问题 | 修复卷权限；否则缓存会降级为 disabled |
-| 启动即退出 | 配置校验失败 | 看日志中的字段名；检查时长/大小、admin token 和缓存总开关；PROBE/Admin 属于已 `Abandoned` 功能，显式启用按 D55 禁用 Cache + Warn |
-| 内存超限/OOM | max_size 过大、对象过大、并发过高 | 降低 max_object_size、并发、索引预算；看 pprof |
-| `probe_sla_at_risk=1` | PROBE 已 `Abandoned`，当前不提供该指标 | 无可用配置；不实现 PROBE |
+| 缓存被禁用 / 启动 WARN `cache_disabled` | 缓存配置非法或显式启用了已 Abandoned 字段 | 看 `reason`/`field`/`sources`；移除 `probe`/`admin`/`metrics`/`x_cache_header`/`stale` 显式值/`memory_index_budget`/`cloudflare_ttl`/`allow_cookie_public`/`assume_public_media`/`anonymous_only=false` 等 |
+| 缓存目录只读 | 权限/挂载问题 | 修复卷权限；否则缓存会降级为 disabled（`cache_storage_state read_only`） |
+| 内存超限/OOM | max_size 过大、对象过大、并发过高 | 降低 `max_object_size`/`max_size`；`memory_index_budget` 当前不支持，显式设置会禁用缓存；看 pprof |
+| 收到伪造的 `X-Cloudflared-Cache` | 源站同名头 | 缓存启用时会被清理/重写；关闭缓存时保持原样透传 |
 | Cloudflare 仍 DYNAMIC | 响应头不能改变缓存资格 | 检查 Cloudflare Cache Rules；用 `CF-Cache-Status` |
-| PURGE 后又命中 | Admin/PURGE/BAN 已 `Abandoned`，当前不提供 | 保留为历史设计；当前无 PURGE/BAN 接口 |
+| 需要 PURGE/BAN/Admin | 已 `Abandoned`，当前不提供 | 停止容器后整体清理缓存目录；不要配置 `admin.enabled=true` |
 
 ## 9. 安全清单
 
 - [ ] 默认 `TUNNEL_CACHE_ENABLED=false`。
-- [ ] 默认不缓存 `/fileserver`。
+- [ ] 默认不缓存 `/fileserver`；不使用已 Abandoned 的 `assume_public_media`/`allow_cookie_public` 绕过。
 - [ ] 带 Cookie/Authorization/Signature 的请求旁路。
 - [ ] 响应 Set-Cookie/private/no-store 不写盘。
-- [ ] Admin 默认关闭；非 loopback 必须 token。
-- [ ] token 文件权限 0600，权限最小化。
-- [ ] 日志无敏感字段。
-- [ ] 指标标签低基数。
-- [ ] 缓存目录权限仅 cloudflared 用户可读写。
+- [ ] 不显式设置已 Abandoned 字段（`probe`、`admin`、`metrics`、`x_cache_header`、显式 `stale.*`、`memory_index_budget`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media`、`anonymous_only=false`）。
+- [ ] 日志无敏感字段；排查日志使用 `--loglevel debug` 时避免导出敏感运行环境。
+- [ ] `X-Cloudflared-Cache` 仅作诊断；需要隐藏时设置 `TUNNEL_CACHE_STATUS_HEADER=false`（不关闭缓存）。
+- [ ] 缓存目录权限仅 cloudflared 用户可读写（`0700`），拒绝符号链接。
 - [ ] 同一 host/path 不对 http 与 https 提供不同内容（D50 固定 scheme 身份）；如需区分，禁用该 host 缓存或使用不同 hostname。
-- [ ] 升级前确认上游 commit 和缓存 schema。
+- [ ] 升级前确认上游 commit、镜像身份和缓存 schema。
 
 ## 10. 备份与恢复
 
 - Body 是缓存，不是源数据；原则上不需要备份。
 - 元数据损坏可由源站重新填充。
 - 如果希望保留热点缓存，备份整个缓存目录即可；恢复时确保 schema 版本兼容。
-- 恢复后过期对象会以 stale 状态存在，不会直接标记 Fresh。
+- 恢复后过期/仅保留对象不会被当作 fresh 命中；T8 stale serving 已 `Abandoned`，过期对象由正常请求回源重新验证/获取。

@@ -1,6 +1,8 @@
 # 安全威胁模型
 
 > 相关需求：`requirements.md` 第 1 节、RULE、GTS、ADMIN、OBS；相关决策：D12、D17、D20、D21、D25。
+>
+> **范围收敛（2026-12-17；状态更新 2026-12-24）：** Admin/PURGE/BAN、周期性主动 PROBE、stale serving、完整 metrics、X-Cache 与 `assume_public_media`/`allow_cookie_public` 运行时支持已 `Abandoned`（显式配置按 D55 `config_unsupported` 禁用整个 Cache）；当前实际能力与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。下文 §2.4/§2.5 与部分清单保留为目标设计约束，不代表当前已提供这些能力。
 
 ## 1. 信任边界
 
@@ -24,7 +26,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 私有 API 被缓存 | 默认未匹配规则即旁路；`/api/*` 等显式绕过 |
 | 不同用户共享同一对象 | 缓存键不包含用户身份，因此只允许无身份请求参与；不得缓存身份相关响应 |
 | singleflight 把 leader 的私有结果给等待者 | 只有通过无身份准入的 key 才进入 flight；不可缓存响应让等待者各自回源 |
-| 媒体删除后仍可访问 | `/fileserver` 默认关闭；开启时短 TTL/Keep、探测 404、PURGE/BAN、残留时间可配置 |
+| 媒体删除后仍可访问 | `/fileserver` 默认关闭且 0.1.0 不提供 `assume_public_media` opt-in（显式启用会禁用 Cache）；当前无运行时 PURGE/BAN/主动探测，删除后的残留只能依赖 TTL/重启清理与人工删缓存目录 |
 | 认证错误被 stale 隐藏 | 401/403/404/410 永不 stale |
 
 ### 2.2 缓存键污染 / 缓存欺骗
@@ -49,9 +51,9 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 101 Switching Protocols 被缓存 | Upgrade/101 一律旁路 |
 | Trailer 丢失或误用 | 有 Trailer 的响应不缓存 |
 
-### 2.4 探测与后台任务
+### 2.4 探测与后台任务（Abandoned，历史设计）
 
-> 周期性主动 PROBE 已 Deferred from v1。以下是未来实现时必须满足的安全约束，不代表当前已有探测器；不得在这些限制未实现前启用或对外承诺探测能力。
+> 周期性主动 PROBE 已 `Abandoned`（2026-12-17；原 Deferred from v1）。以下仅为未来重新纳入范围时必须满足的安全约束，不代表当前已有探测器；当前禁止对外承诺或配置启用探测/后台刷新（显式启用会按 D55 禁用 Cache）。
 
 | 威胁 | 缓解 |
 | --- | --- |
@@ -61,9 +63,11 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 探测导致源站压力 | EDF + 预算告警；`probe_sla_at_risk`；不得伪装满足 SLA |
 | 探测覆盖新结果 | Generation CAS + lease；PURGE/刷新使旧任务失效 |
 
-### 2.5 管理接口
+### 2.5 管理接口（Abandoned，历史设计）
 
-| 威胁 | 缓解 |
+> Admin/PURGE/BAN 已 `Abandoned`；当前不启动 admin listener、不提供 `/cache/*` 端点，显式 `admin.enabled=true` 会禁用 Cache。以下仅保留目标设计约束。
+
+| 威胁 | 缓解（历史设计） |
 | --- | --- |
 | 公网暴露 PURGE/BAN | 默认关闭；默认 loopback；非 loopback 必须 token，否则按 D55 禁用 Cache 并 Warn（不阻止 Tunnel 启动） |
 | token 泄漏 | 常量时间比较；不写日志；token 文件 0600；不回显 |
@@ -112,9 +116,9 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 
 - `/assets`：公开静态资源，可缓存；默认尊重 `no-cache`，显式覆盖需短 TTL。
 - `/fileserver`：GoToSocial 本地媒体没有 Cache-Control/ETag，官方文档按 `private` 处理；`GetFile` 不校验帖子可见性。
-  - 默认关闭。
-  - 开启时只允许匿名请求读写，短 TTL/Keep，探测 404，支持 PURGE。
-  - 接受“删除后短期残留”的风险，并在配置中限制上限。
+  - 0.1.0 默认关闭，且不提供 `assume_public_media` opt-in（显式设置会按 D55 禁用 Cache）。
+  - 原设计的短 TTL/Keep、探测 404、PURGE 均不再实现（PROBE/Admin 已 `Abandoned`）；不要用普通规则绕过默认关闭策略。
+  - 若未来重新纳入，需接受“删除后短期残留”风险并重新评审。
 - S3 模式：302 + 预签名 URL + `private`，一律旁路；不得缓存预签名 URL。
 - 不得把“URL 难猜”作为共享缓存的唯一安全依据。
 
@@ -123,13 +127,12 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 - [ ] 关闭缓存时行为与原版一致。
 - [ ] 带 Cookie/Authorization/Signature 的请求不读不写。
 - [ ] Set-Cookie/private/no-store 响应不写盘。
-- [ ] `/fileserver` 默认关闭；开启时匿名 only。
+- [ ] `/fileserver` 默认关闭；不配置已 Abandoned 的 `assume_public_media`/`allow_cookie_public`。
 - [ ] Range/Upgrade/206/101/未知长度旁路。
 - [ ] 逐跳头不重放。
-- [ ] 探测不跟随重定向、不接受任意 URL、受速率/字节/并发限制。
-- [ ] Generation CAS 阻止旧任务覆盖。
-- [ ] Admin 默认关闭；非 loopback 必须 token。
-- [ ] token 不写日志；日志无 Cookie/Authorization/query/Body。
+- [ ] 不启用已 Abandoned 的 PROBE/后台刷新（`probe.enabled=true` 会禁用 Cache）。
+- [ ] 不启用已 Abandoned 的 Admin/PURGE/BAN（`admin.enabled=true` 会禁用 Cache）；当前无管理面 token。
+- [ ] 日志无 Cookie/Authorization/query/Body/路径/token；诊断头默认 `X-Cloudflared-Cache`，可用 `status_header=false` 关闭而不影响缓存。
 - [ ] 缓存目录权限最小化；拒绝符号链接。
 - [ ] 磁盘低水位停止写入。
 - [ ] 依赖漏洞扫描通过；上游补丁未扩散。

@@ -21,7 +21,7 @@
 | `ai-development.md` | AI 协作方法与边界：TDD、详细日志、多 agent review、风险分级、验证和 DoD | 方法基线 |
 | `cloudflared-cache-ai-agent-spec-v0.1.0.md` | 缓存功能的汇总执行草案；与 Accepted 决策冲突时不具权威性 | 补充草案，待一致性核对 |
 | `requirements.md` | 合并规范 v0.1.0、讨论增量和 GTS 实测后的需求目录 | 需求基线 |
-| `decisions.md` | 架构决策记录（D1-D59），含状态和理由 | 决策基线 |
+| `decisions.md` | 架构决策记录（D1-D62），含状态和理由 | 决策基线 |
 | `architecture.md` | 组件、数据流、状态机、接口、存储、并发、依赖白名单 | 设计基线 |
 | `static-cache.md` | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 | 产品定位基线 |
 | `rule-model.md` | Cloudflare Cache Rules、CloudFront cache policies/behaviors 的对比与规则模型 | 规则设计参考 |
@@ -44,6 +44,7 @@
 - 2026-12-12：D51 基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`；D52 冻结 T4 存储设计；PD-01 B 与 PD-18 已 Accepted；T4 测试矩阵冻结。
 - 2026-12-19：D59 发布系统契约冻结（0.1.0 上游基线 `2026.12.2` / commit `73fc76df...` / Go `1.27.5`，项目版本与上游版本分离，候选记录与同 digest 人工审批晋升）；详 `review/release-system-freeze.md`。
 - 2026-12-20：阶段 2C-0 发布设计修订（待独立复审）：D59 修订正式发布顺序为 `formal_tag_created → formal_tag_digest_verified → release_created → latest_updated`，新增 `publication-progress-v2` 并保留 v1 历史只读语义；采用方向 A 分离 Release 发布前快照与最终 `published`/全 completed progress，区分 GHCR OCI image tag 与 Git project tag，明确 `release_created` 失败分类与 finalization 重试；详 `review/phase-2c-design-freeze.md`。
+- 2026-12-24：D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）实现并通过独立复审/定点修复（`Implemented / VPS Validation Pending`）；D60/D61 发布流程收敛后，统一 `.github/workflows/pipeline.yml`（D62）与 latest 自动更新于 2026-12-24 完成远程验证；v0.1.0 正式发布、GHCR/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次远程验证。当前残余 `Pending`：T13 最小真实环境验证、D58 VPS 验证、漏洞扫描、T11 完整 v1 强化/性能门禁与 legacy `release-image.yml` 删除。
 - v0.2.0 文档初稿已完成：需求、决策、架构、配置、GTS、安全、测试、运维、上游维护。
 - v0.3.0 增补：静态缓存模型与设计参考，明确项目是静态文件/指定目录缓存，不追求 nginx 兼容。
 - v0.4.0 增补：环境变量简单目录模式（`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`EXTENSIONS`/`TTL`），与 JSON 规则模式互斥。
@@ -126,16 +127,16 @@
 - 未确认的决策不得由 AI 代理自行拍板；必须标记为 Proposed 并请求确认。
 - 如果上游代码与勘察报告不符，先更新 `phase0-recon.md`，再改实现。
 
-## 当前状态（2026-12-17，范围收敛）
+## 当前状态（2026-12-24，范围收敛与首次发布验证后）
 
 - **功能状态与能否交付以 [`feature-status.md`](feature-status.md) 为准**。项目已完成范围收敛：只保留已实现功能及其验收证据，未实现的计划功能全部标记 `Abandoned`，不再作为 Pending / Planned / Required 工作。
-- 已实现/已验收：配置与引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006；已 Accepted：ACC-2A（仅方案）、ACC-2B-1、ACC-2B-2、ACC-2B-3（含 imageidentity、build manifest、image identity record、identity bundle、workflow 绑定）。本地测试（`go test ./cache/...`、buildmanifest/imageidentity 测试、`scripts/test-ci-scripts.sh`、`check-decisions.sh`、file-size）于 2026-12-17 验证通过；没有执行真实 Docker/CI/Registry/Release/GoToSocial 环境。
-- 已 Accepted 的功能：T5b、T6、F8、CFG-006、T7、D55/F1（2026-12-17 独立复审/最终独立复审；F8/CFG-006/D55-F1 保留 P3 证据边界；T7 阶段 7 TDD 红灯证据缺失保留为过程偏差 P3）。
-- 已放弃（`Abandoned`，详见 `feature-status.md` §4）：ACC-2B-4 运行时容器身份验证（保留 v1–v16 历史设计，不冻结、不实施、不采集 fixture、不解决 §5.4）；ACC-2C/ACC-2D；T8（Grace/Keep/stale/后台刷新）、T9（PROBE/EDF）、T10（Admin/PURGE/BAN/完整指标/X-Cache）、T14（Cloudflare-CDN-Cache-Control 注入）、T15/D30/D34–D36；SBOM 自动生成、cosign、SLSA、多架构。
-- 验收/发布验证工作（`Pending`，非产品功能，不标 Abandoned）：T11 完整 v1 强化/性能门禁、T13 真实 GoToSocial E2E、漏洞扫描、GitHub Actions 实际运行验证、GHCR 镜像构建/推送/Digest 验证、Release 流程验证。
+- 已实现/已验收：配置与引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（2026-12-17 独立复审/最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）；身份链 ACC-2A（仅方案）/ACC-2B-1/2/3 已 Accepted。
+- 本地测试（`go test ./cache/...`、buildmanifest/imageidentity 测试、`scripts/test-ci-scripts.sh`、`check-decisions.sh`、file-size）已于 2026-12-17 验证通过；真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 与只读 upstream-check 于 2026-12-23 完成首次 `v0.1.0` 远程验证；统一 pipeline 与 D62 `latest` 自动更新于 2026-12-24 完成远程验证。
+- 已放弃（`Abandoned`，详见 `feature-status.md` §4）：ACC-2B-4 运行时容器身份验证（保留 v1–v16 历史设计，不冻结、不实施、不采集 fixture、不解决 §5.4）；ACC-2C/ACC-2D；T8（Grace/Keep/stale/后台刷新）、T9（PROBE/EDF）、T10（Admin/PURGE/BAN/完整指标/X-Cache）、T14（Cloudflare-CDN-Cache-Control 注入）、T15/D30/D34–D36；SBOM 自动生成、cosign、SLSA、多架构。显式配置这些字段会按 D55 触发 `config_unsupported` 并禁用 Cache（见 `feature-status.md` §4）。
+- 尚待执行的验收/发布验证工作（`Pending`，非产品功能，不标 Abandoned）：T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写；完整 T13 E2E 属后续范围）、D58 VPS 真实环境验证、漏洞扫描、legacy `release-image.yml` 删除。
 - E-003 / PD-02 / PD-04：PD-02/PD-04 决策保持 `Accepted`，`evidence_status` 历史事实仍为 `needed`（未取得，不得声称已取得）；E-002/E-003 外部采样执行不再属于 0.1.0 工作范围，不作为 0.1.0 交付阻断。
-- 0.1.0（M0 受控试点）准入为 `Blocked`：功能验收已完成；待完成 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）与真实 CI/GHCR/Release 验证等 `Pending` 发布验证（T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件；完整 T13 E2E 属于后续范围）；不将已 Abandoned 项或未执行的验证当作已完成门禁。
-- 以下 2026-12-15 / 2026-12-12 “当前状态”段为历史快照，保留原文；若与本节或 `feature-status.md` 冲突，以本节与 `feature-status.md` 为准。
+- 0.1.0（M0 受控试点）准入仍为 `Blocked`：功能验收与首次发布流程验证已完成；仍待 T13 最小真实环境验证与 D58 VPS 验证等 `Pending` 项；不将已 Abandoned 项或未执行的验证当作已完成门禁。
+- 以下 2026-12-17 / 2026-12-15 / 2026-12-12 “当前状态”段为历史快照，保留原文；若与本节或 `feature-status.md` 冲突，以本节与 `feature-status.md` 为准。
 
 ## 当前状态（2026-12-15，历史快照）
 

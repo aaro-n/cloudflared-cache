@@ -1,7 +1,7 @@
 # 功能状态总表与范围收敛记录
 
-- 日期：2026-12-17
-- 盘点基线：分支 `t6-integration`、HEAD `f7a0c0a` + 未提交工作区（包含 T5b/T6/T7/F8/D55-F1/CFG-006 与身份链改动）
+- 日期：2026-12-24（初版 2026-12-17；已增补 D58、2026-12-23 发布验证与 2026-12-24 D62 统一 pipeline）
+- 盘点基线：分支 `t6-integration`、HEAD `ad8848a`（代码检查基于当前仓库；2026-12-17 初版基线为 `f7a0c0a` + 未提交工作区，保留其作为历史盘点记录）
 - 性质：项目当前功能范围的权威状态汇总；不修改任何 Accepted 决策正文，不替代独立验收记录、CI 日志或真实环境证据。
 - 范围决定：**0.1.0 只覆盖已实现功能及其验收/发布证据；尚未实现的计划产品功能统一标记 `Abandoned`。发布与验收验证工作（真实 CI、GHCR 镜像构建/推送/Digest、Release 流程等）不标 `Abandoned`，统一列为 `Pending`。**
 
@@ -33,7 +33,7 @@
 | `./scripts/check-decisions.sh` | PASS |
 | `GOTOOLCHAIN=go1.27.4 go run ./scripts/filesize/main.go` | OK（20 个 warning，无 FAIL） |
 
-未执行：真实 GitHub Actions、真实 Registry/镜像构建推送/Release、GoToSocial 真实环境、Docker 容器部署、真实 daemon/Docker socket 访问、采样/证据采集。上述未执行项不得表述为已验证；其中发布验证工作状态为 `Pending`（非产品功能，不标 Abandoned）。
+2026-12-17 初版盘点时未执行真实 GitHub Actions、真实 Registry/镜像构建推送/Release、GoToSocial 真实环境与采样/证据采集。后续已补取证（§4.2）：2026-12-23 完成真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 与只读 upstream-check 首次远程验证；2026-12-24 完成 D62 统一 pipeline 的 push main 与 manual latest 远程验证。**仍未执行**：GoToSocial 真实环境（T13）、D58 VPS 真实环境验证、Docker 容器部署/真实 daemon 验证、漏洞扫描与外部采样（E-002/E-003 不在 0.1.0 范围）。上述未执行项不得表述为已验证。
 
 ### 2.1 T7 实现证据核实（2026-12-17 只读检查）
 
@@ -63,9 +63,9 @@
 | CFG-006 / D56 配置来源接线（主配置 `cache:`、独立文件、env、CLI 文件选择、日志脱敏） | `Accepted`（独立复审 2026-12-17；保留证据边界） | `cache/config_field.go`、`cache/config_file.go`、`cache/env_apply.go`、`cache/setup.go`、`cache/yaml_node.go`、`cache/yaml.go`、`cache/env.go`、`patches/0002-config.patch`、`0005`、`0006`；`cfg6_*_test.go`、`cfg6_wiring_test.go`、`p31_log_path_test.go`、`p32_config_field_test.go` | 补 C6-MC-10 解码镜像、`SetupWithSources → Engine.Config/StoreReady` 优先级接线测试，并以组装二进制验证非法主 YAML 与重复 `cache:` fail-fast（退出码 1）；独立复审通过；证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 CFG6 B-4 约束未新增，保留为 P3 |
 | D58 诊断可观测性（`X-Cloudflared-Cache` 三态与静态结构化日志） | `Implemented / VPS Validation Pending` | `cache/observability.go`、`cache/engine.go`、`cache/hit.go`、`cache/revalidate.go`、`cache/engine_store.go`、`cache/store_stream.go`、`cache/store_capacity.go`、`cache/store_recover.go`、`cache/config.go`、`cache/env.go`、`cache/yaml.go`、`cache/layer.go`、`cache/config_field.go`；`observability_test.go`、`cfg6_env_test.go`、`pipeline_passthrough_test.go` | D58 于 2026-12-18 批准并实现：默认开启三态标头（`status_header` 可独立关闭、清理源站伪造同名头、不落盘）；补齐 store ready/close、存储只读/恢复、再验证、响应未存储与写入结果日志；不恢复 T10 `X-Cache`/旧 `x_cache_header`。独立复审结论 `PASS WITH FINDINGS`（无 P0/P1）；P2-1（304 刷新写入失败缺少具体分类）与 P2-2（源站读错误、304 本地复制错误误记为 `client_closed`）已修复，选定 P3（重复 Store 初始化 WARN、203 再验证日志、未使用日志辅助函数）已处理；定向回归与完整本地验证通过，修复后未再次独立复审；VPS 真实环境验证尚未完成 |
 | ACC-2A E-003 PD-02/PD-04 外部采样方案 | `Accepted`（仅方案） | `docs/review/e003-pd02-pd04-sampling-plan.md`（2026-12-16 接受为方案） | 仅方案 Accepted；采样执行不在 0.1.0 范围且非交付阻断（见 §4.1），不表示 E-003 证据已取得 |
-| ACC-2B-1 Build Identity Injection | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §3；`cache/sample_stats.go`（`buildVersion`/`buildRevision`）与 `cache/sample_stats_test.go`；workflows 的 `-ldflags -X` 注入 | 静态/单元测试已验收；真实 Actions/镜像执行未验证 |
-| ACC-2B-2 Build Input Manifest | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §4；`scripts/buildmanifest/main.go` + `main_test.go`；`scripts/assemble.sh`、`patches/series`；workflows | 本地测试通过；真实 CI/发布未验证 |
-| ACC-2B-3 Image Identity（OCI labels、manifest/config digest；历史验收为 `image-identity-record-v1`，现行实现为 `image-identity-record-v2`） | `Accepted` | `docs/acceptance/ACC-2B-3-acceptance.md`；`scripts/imageidentity/main.go` + `main_test.go`；`scripts/image-identity.sh`；workflows；`Dockerfile` | 独立只读复审通过（2026-12-17）；真实 GitHub Actions/Registry/构建推送/Release 未验证；历史验收版本为 `image-identity-record-v1`，现行 Candidate/Test workflow 与校验使用 `image-identity-record-v2` |
+| ACC-2B-1 Build Identity Injection | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §3；`cache/sample_stats.go`（`buildVersion`/`buildRevision`）与 `cache/sample_stats_test.go`；workflows 的 `-ldflags -X` 注入 | 静态/单元测试已验收；首次真实 Actions/镜像执行随后于 2026-12-23 验证（见 §4.2） |
+| ACC-2B-2 Build Input Manifest | `Accepted` | `docs/acceptance/ACC-2B-acceptance.md` §4；`scripts/buildmanifest/main.go` + `main_test.go`；`scripts/assemble.sh`、`patches/series`；workflows | 本地测试通过；首次真实 CI/发布验证于 2026-12-23 完成（见 §4.2） |
+| ACC-2B-3 Image Identity（OCI labels、manifest/config digest；历史验收为 `image-identity-record-v1`，现行实现为 `image-identity-record-v2`） | `Accepted` | `docs/acceptance/ACC-2B-3-acceptance.md`；`scripts/imageidentity/main.go` + `main_test.go`；`scripts/image-identity.sh`；workflows；`Dockerfile` | 独立只读复审通过（2026-12-17）；首次真实 GitHub Actions/Registry/构建推送/Release 于 2026-12-23 验证（见 §4.2）；历史验收版本为 `image-identity-record-v1`，现行 Candidate/Test workflow 与校验使用 `image-identity-record-v2` |
 | `imageidentity` 工具 | `Accepted`（随 ACC-2B-3） | `scripts/imageidentity/main.go`、`scripts/imageidentity/main_test.go` | 本地 `go test` 通过；真实 CLI/Push/Registry 证据边界按 ACC-2B-3 |
 | 构建身份记录（`build-input-manifest-v1`） | `Accepted`（随 ACC-2B-1/2） | `scripts/buildmanifest/main.go` + `main_test.go`；workflows `write → build → finalize → verify` | 本地测试通过；真实 Actions 未验证 |
 | 镜像身份记录（历史 `image-identity-record-v1`；现行 `image-identity-record-v2`） | `Accepted`（随 ACC-2B-3；现行实现为 v2） | `scripts/imageidentity/main.go`（`record`/`verify-record`）；`scripts/image-identity.sh`；`docs/acceptance/ACC-2B-3-acceptance.md` | 历史验收记录保留 v1 事实；当前 workflow/校验使用 `image-identity-record-v2`；记录不是数字签名；真实 Registry/push 执行未验证 |
@@ -92,6 +92,10 @@
 | cosign 签名 | `Abandoned` | 没有当前 0.1.0 需求；无实现/测试；ACC-2B-3 的身份记录不是签名。 | 不实现、不声明具备该能力。 |
 | SLSA provenance / 供应链证明增强 | `Abandoned` | 没有当前 0.1.0 需求；无实现/测试。 | 不实现、不声明具备该能力。 |
 | 多架构支持（linux/arm64 等） | `Abandoned` | 当前仅支持 `linux/amd64`；多架构未实现且不在 0.1.0 范围。 | 保留平台限制；不实现、不声明支持。 |
+
+**显式配置的运行时拒绝（D55/PD-07）：** 以下字段仍可被解析/校验，但运行时能力属于已 `Abandoned` 项；显式请求会以 `reason=config_unsupported` 禁用整个 Cache 并 Warn（默认值不触发）：`probe.enabled=true`、`admin.enabled=true`、`metrics=true`（显式）、`x_cache_header=true`、`stale.serve_on_origin_error=true`（显式）、`stale.max_stale`（任何显式值）、`stale.allow_500=true`、`memory_index_budget`（任何显式值）、`allow_cookie_public=true`、`assume_public_media=true`、非空 `cloudflare_ttl`、`anonymous_only=false`。
+
+另：`grace` 仅被解析/写入 metadata，不提供 stale 响应（T8 `Abandoned`）；`keep` 用于保留/淘汰；`memory_index_budget` 当前没有运行时预算实现，因此显式设置会被拒绝。
 
 ## 4.1 E-003 / PD-02 / PD-04 证据状态（语义统一）
 

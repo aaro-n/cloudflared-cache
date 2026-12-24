@@ -15,7 +15,7 @@
 | `0005-tunnel-config.patch` | `cmd/cloudflared/tunnel/configuration.go` | 加载配置、日志脱敏、创建 engine、`SetupWithSources`/`Engine.Open`；Cache 专属配置错误按 D55/D56 禁用 Cache + Warn，Cloudflared 自身配置错误仍 fail-fast；存储类初始化错误按 LIFE-002 降级 | 已应用 |
 | `0006-tunnel-cmd.patch` | `cmd/cloudflared/tunnel/cmd.go` | 注册 `--cache-config`；用一个 goroutine 将 `orchestrator.WaitForShutdown()` 加入进程 `wg`，保证关闭排空在退出前完成 | 已应用 |
 
-仓库当前有 6 个补丁文件（0001–0006，按 `patches/series` 顺序应用）；当前补丁已对最新 stable `2026.12.2` 完成组装、构建、测试和补丁边界验证，并保持对 `2026.12.0` 的直接应用兼容。
+仓库当前有 6 个补丁文件（0001–0006，按 `patches/series` 顺序应用）；维护基线（`upstream.lock`，D51）为 `2026.12.0`，CI/发布按 D59/D61 固定最新已正式发布 stable（`2026.12.2`），当前补丁对 `2026.12.2` 完成组装、构建、测试和补丁边界验证，并保持对 `2026.12.0` 的直接应用兼容。
 
 ## 约束
 

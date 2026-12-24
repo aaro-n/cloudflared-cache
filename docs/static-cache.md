@@ -4,7 +4,7 @@
 > 需求编号见 `requirements.md`；配置见 `config-reference.md`。
 > 原则：参考成熟缓存实现，但不硬套 nginx，也不追求 nginx 配置兼容。
 >
-> **范围收敛（2026-12-17）：** 后台主动 PROBE、Admin/PURGE/BAN、stale/后台刷新、多架构等未实现产品功能已标记 `Abandoned`；真实环境验证等验收/发布验证工作为 `Pending`（非产品功能，不标 Abandoned）；本文相关设计保留为历史参考。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
+> **范围收敛（2026-12-17；状态更新 2026-12-24）：** 后台主动 PROBE、Admin/PURGE/BAN、stale/后台刷新、`assume_public_media`/`allow_cookie_public` 运行时支持、多架构等未实现产品功能已标记 `Abandoned`；发布流程验证已于 2026-12-23/24 完成首次远程验证；仍为 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证与漏洞扫描（非产品功能，不标 Abandoned）；本文相关设计保留为历史参考。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 定位
 
@@ -156,7 +156,7 @@ environment:
 
 ### 3.9 不做的事情
 
-- 不新增 HTTP 监听器（除可选的本机 Admin）。
+- 不新增 HTTP 监听器（原可选本机 Admin 已 `Abandoned`，当前不启动）。
 - 不实现 nginx 的 server/location/upstream/worker 模型。
 - 不实现 `proxy_ignore_headers` 这类危险覆盖。
 - 不基于文件扩展名单独决定缓存。
@@ -190,16 +190,12 @@ environment:
 
 - singleflight：同 Key 只回源一次；
 - v1 同一对象最多一个 refresh，lease 有超时；未来 PROBE 纳入后再对探测任务应用相同约束；
-- stale-on-error、background update、revalidate；
-- 资源有界：并发、速率、带宽、队列、超时。
+- 同步条件 revalidate（T7）已实现；stale-on-error、background update 已 `Abandoned`（显式 stale 配置禁用 Cache）；
+- 资源有界：当前以单请求 tee、singleflight 等待者上限（256）/等待上限（30s）与存储容量限制为主；主动探测限速/队列仅属已 Abandoned 设计。
 
 ### 4.5 状态与观测
 
-`X-Cache` 值参考 nginx 命名，便于运维理解，但不是兼容承诺：
-
-`HIT` / `MISS` / `BYPASS` / `EXPIRED` / `STALE` / `UPDATING` / `REVALIDATED`
-
-默认关闭 `X-Cache`。
+旧 `X-Cache` 命名参考 nginx（`EXPIRED`/`STALE` 等）已随 T10 `Abandoned`；现行（D58）诊断头为 `X-Cloudflared-Cache`，只有三态 `HIT` / `MISS` / `BYPASS`，默认开启（`status_header=false` 可关闭且不影响缓存）。
 
 ## 5. 与 nginx 的差异（参考）
 
@@ -210,9 +206,9 @@ environment:
 | 路由 | location/regex/upstream | cloudflared ingress + 独立 cache 规则 |
 | 进程模型 | master/worker | Go goroutine |
 | 缓存锁 | `proxy_cache_lock` | singleflight |
-| 后台更新 | `proxy_cache_background_update` | stale + refresh |
-| 主动清理 | 需 `ngx_cache_purge` | 内置 Admin |
-| 变化检测 | 无 | 原可选 SHA-256 PROBE（已 Abandoned） |
+| 后台更新 | `proxy_cache_background_update` | 未实现（T8 已 `Abandoned`） |
+| 主动清理 | 需 `ngx_cache_purge` | 未实现（Admin/PURGE 已 `Abandoned`；仅能停容器清理目录） |
+| 变化检测 | 无 | 原可选 SHA-256 PROBE（已 `Abandoned`） |
 | Range | 可从缓存提供 | v1 旁路，v2 从完整对象提供 |
 | 强制忽略头 | `proxy_ignore_headers` | 不提供 |
 | 多节点 | 依赖共享存储 | 第一版单实例 |
@@ -244,5 +240,5 @@ environment:
 | 带 Range 请求 | BYPASS（v1） |
 | 超大文件 | BYPASS，内存有界 |
 | PURGE 指定 URL | 下次 MISS |
-| `X-Cache` 关闭 | 响应中无该头 |
+| `X-Cloudflared-Cache` 关闭 | 响应中无该诊断头但仍可缓存 |
 | 未匹配任何规则 | 不创建缓存对象 |

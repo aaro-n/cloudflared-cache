@@ -2,6 +2,8 @@
 
 > 本文比较 Cloudflare Cache Rules、AWS CloudFront cache policies/behaviors、nginx `proxy_cache`，并给出 cloudflared-cache 的规则模型。
 > 原则：参考成熟产品，不照搬；规则必须适合 cloudflared 的 RoundTripper、ingress 和本地配置模型。
+>
+> **实现边界（2026-12-17 范围收敛）：** 本文中的 TTL 模式增强（D34/T15）、自定义 cache key 白名单（D35）、Admin 规则接口（D36）、BAN/PURGE、预设字段等均为历史设计，已 `Abandoned`，当前解析器对未支持字段严格拒绝；当前可用配置以 `config-reference.md` 与 `feature-status.md` 为准。
 
 ## 1. 三种模型的差异
 

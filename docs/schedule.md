@@ -2,7 +2,7 @@
 
 > 本文给出基于当前需求、决策和代码状态的相对排期。person-day 是工作量区间，不是对日历日期的承诺。需求/决策优先级及技术细节仍以 `requirements.md`、`decisions.md`、`architecture.md`、`implementation-plan.md` 和 `testing.md` 为准。
 >
-> **范围收敛（2026-12-17）：** 当前功能状态以 `docs/feature-status.md` 为准。本文件中尚未实现的计划产品功能（T8/T9/T10/T14、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）已标记 **Abandoned**；验收/发布验证与质量门禁（T11、T13、漏洞扫描、真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Release 流程验证）为 **Pending**，不标 Abandoned，未执行前不得宣称已验证。其中 T13 的最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写，见 §2 M0 专用门禁）属于 0.1.0 准入；T11 完整 v1 强化/性能属于完整 v1 阶段（见 §2/§4），不是 0.1.0 准入条件。E-002/E-003 外部采样执行不在 0.1.0 范围且非交付阻断；PD-02/PD-04 保持 `Accepted + evidence_status=needed` 历史事实。0.1.0 准入当前为 `Blocked`，功能验收已完成，待执行 0.1.0 发布验证（T13 最小真实环境验证、真实 CI/GHCR/Release 等）。
+> **范围收敛（2026-12-17；状态更新 2026-12-24）：** 当前功能状态以 `docs/feature-status.md` 为准。本文件中尚未实现的计划产品功能（T8/T9/T10/T14/T15、D30、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）已标记 **Abandoned**；真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，D62 统一 pipeline 与 `latest` 自动更新于 2026-12-24 完成远程验证（不再为 Pending）；仍为 **Pending** 的是 T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写，属于 0.1.0 准入）、D58 VPS 真实环境验证、漏洞扫描与 legacy `release-image.yml` 删除。E-002/E-003 外部采样执行不在 0.1.0 范围且非交付阻断；PD-02/PD-04 保持 `Accepted + evidence_status=needed` 历史事实。0.1.0 准入当前为 `Blocked`，功能验收与首次发布交付验证已完成，待执行 T13 最小环境与 D58 VPS 验证等剩余 Pending 项。
 
 ## 1. 排期假设与当前准备度
 
@@ -14,10 +14,10 @@
 
 ### 当前状态
 
-- 本地基线：当前分支 `t6-integration`，HEAD `f7a0c0a` + 未提交工作区；没有 remote。GitHub Actions 已有 test-image/release-image 工作流；自动上游同步 PR 为 `Abandoned`；漏洞扫描与真实 CI/GHCR 镜像/Release 流程验证为 `Pending`（未执行）。
+- 本地/仓库基线：当前分支 `t6-integration`，HEAD `ad8848a`；已配置 `origin`。当前统一 workflow 为 `.github/workflows/pipeline.yml`（D62），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 保留隔离待删除；自动上游同步 PR 为 `Abandoned`；真实 GitHub Actions/GHCR/Release 验证已于 2026-12-23/24 完成；漏洞扫描、T13 最小环境与 D58 VPS 验证为 `Pending`。
 - 锁定上游（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go `1.24.4`，通过 `GOTOOLCHAIN=go1.27.4` 实际构建和测试。
-- 配置解析、引擎骨架、T2、T2b、T3a–T3d、D50、T4a–T4f、T5（单请求 MISS 写入）、T5b（Store 生产生命周期集成）、T6（HIT + singleflight）、T7（条件再验证）、F8、D55/F1、CFG-006 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）。HIT/MISS/再验证代码已接入；0.1.0 准入仍为 `Blocked`（功能验收已完成，待 T13 最小真实环境验证与发布验证；T11 完整 v1 强化/性能不是 0.1.0 准入条件）。
-- `GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0` 已于 2026-12-12 在当前工作区通过，详见 `verification.md`；合并前须在目标提交上重跑。
+- 配置解析、引擎骨架、T2、T2b、T3a–T3d、D50、T4a–T4f、T5（单请求 MISS 写入）、T5b（Store 生产生命周期集成）、T6（HIT + singleflight）、T7（条件再验证）、F8、D55/F1、CFG-006 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。HIT/MISS/再验证代码已接入；0.1.0 准入仍为 `Blocked`（功能验收与首次发布验证已完成，待 T13 最小真实环境验证与 D58 VPS 验证；T11 完整 v1 强化/性能不是 0.1.0 准入条件）。
+- `GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0` 已于 2026-12-12 在当前工作区通过，详见 `verification.md`；合并或发布前须在目标提交上重跑。
 - **D42 已 Accepted（2026-12-06，含 D42b 缓存表示契约）**：缺失/空 AE 旁路；变体 Key 为保留 q 值与 wildcard 的规范化完整协商指令（集合归并方案已否决）；响应 CE 整链可接受性检查；存储原样字节并记录 representation；HIT 二次校验失败回源。实施顺序：AE 解析/规范化/ceAcceptable 纯函数与表驱动测试先行，暂不接入磁盘缓存，纯函数与真实 Transport 回归通过后才进 MISS/HIT 路径。
 - **D43 已 Accepted（2026-12-06）**：字段级覆盖 + rules 整体替换；泛型 `Optional[T]` + `ConfigLayer` + 前置严格校验（JSON 重复键、严格小写键名、null、嵌套/数组/别名边界），严格校验限定在缓存配置子树；空缓存配置文件视为 `{}`；CLI 仅显式 flag；合并后统一 Validate；反射同步测试防漂移。实施顺序：解析器测试 → 来源合并 → 真实启动接线，分阶段独立提交。
 - **D44 已确认 Accepted（2026-12-06）**：v1 规则匹配仅限请求阶段属性，响应头规则匹配条件延期至 v2；JSON 与 YAML 均支持 `request_headers`（JSON 解析已落地）。T2 据此实现；响应头安全准入由 T3 响应准入负责，不受影响。
@@ -28,7 +28,7 @@
 
 ### M0 必须包含
 
-- 缓存总开关默认关闭；只在本地显式规则打开的 host/path 生效。M0 部署使用环境变量/独立规则文件；T-CFG6-1..7-LG 已实现 CLI/主配置/独立文件/env 来源接线；真实启动链路与文件集成测试仍待补齐，未匹配路径仍默认旁路。D43 已 Accepted，按 ConfigLayer 实现来源合并。
+- 缓存总开关默认关闭；只在本地显式规则打开的 host/path 生效。M0 部署使用环境变量/独立规则文件；T-CFG6-1..7-LG 已实现 CLI/主配置/独立文件/env 来源接线；组装二进制已验证非法主配置/重复 `cache:` fail-fast 与配置加载，in-process 启动集成测试受 B-4 边界保留为 P3；未匹配路径仍默认旁路。D43 已 Accepted，按 ConfigLayer 实现来源合并。
 - 只处理 GET/HEAD。带 Cookie、Authorization、Signature、Range/If-Range、Upgrade 的请求旁路；未匹配、API、`/fileserver` 默认关闭。
 - 响应安全准入：只存允许的 200/203/204；Set-Cookie、private/no-store、`Vary: *`、未知/超限 Body、SSE、Trailer 等不存；遵守已确认的 D42 表示协商策略。
 - 正确解析 Cache-Control、Vary、Age 和响应头；Cache-Control 不能用逗号简单切分；固定/动态 hop-by-hop 字段剥离后不存储、不回放。
@@ -44,6 +44,7 @@
 - 不提供 Admin/PURGE/BAN、不承诺 stale/Grace/Keep-on-error、不做 D21 Cloudflare 响应头注入；这些不能以“配置字段已存在”宣称支持。
 - M0 是试点，不通过发布验收；CFG-006/007、LIFE-001/002 属于 M0 必须通过的配置/启动门槛；完整指标、Admin、LIFE-003/004、T8/T10/T11、T14 和 GitHub workflow 仍须在完整 v1 阶段补齐。
 - 不交付 T8 stale/refresh、T9 PROBE、T10 Admin/完整指标、T14 与后台更新/`use_stale`；完整 v1 功能不因 M0 试点通过而自动交付。
+- 这些 Abandoned 字段（包括 `assume_public_media`、`allow_cookie_public`、`cloudflare_ttl`、`memory_index_budget`、`admin.enabled=true`、`metrics=true` 显式、`x_cache_header=true`、`probe.enabled=true` 与部分显式 `stale.*`）当前显式配置会触发 `config_unsupported` 并禁用整个 Cache，不得在 M0 配置中出现。
 
 ### M0 专用门禁（0.1.0 受控试点）
 
@@ -84,7 +85,7 @@
 
 ## 4. 完整 v1 的后续排期（历史计划；全部 Abandoned）
 
-> 2026-12-17 范围收敛：产品功能 R1（T8）、R2（Admin/完整指标/X-Cache 等）与 R4 中的 T14 已 `Abandoned`；R3（T11 质量/性能门禁）、R4 真实 GoToSocial E2E、R5 漏洞扫描与真实 CI/GHCR/Release 发布流程验证为 `Pending`（验证/发布工作，不标 Abandoned）；R5 自动上游同步 PR 继续为 `Abandoned`。保留表格作为历史计划记录。已实现能力与证据见 `docs/feature-status.md`。
+> 2026-12-17 范围收敛（2026-12-24 状态更新）：产品功能 R1（T8）、R2（Admin/完整指标/X-Cache 等）与 R4 中的 T14 已 `Abandoned`；R3（T11 质量/性能门禁）、R4 真实 GoToSocial E2E（最小 T13 验证为 0.1.0 准入）、R5 漏洞扫描与 legacy workflow 删除为 `Pending`（验证/发布工作，不标 Abandoned）；真实 GitHub Actions/GHCR/Release 验证已完成（2026-12-23/24）；R5 自动上游同步 PR 继续为 `Abandoned`。保留表格作为历史计划记录。已实现能力与证据见 `docs/feature-status.md`。
 
 M0 通过只允许进入受控试点；**不是发布许可**。下表 R1–R5 合称 M1（完整 v1 发布完成阶段），原计划按 M0 实测再细化估时：
 
@@ -94,7 +95,7 @@ M0 通过只允许进入受控试点；**不是发布许可**。下表 R1–R5 �
 | R2：T10 管理与观测 | **Abandoned** | Admin/PURGE/BAN、generation、完整 metrics、生命周期与 SIGTERM。 | ADMIN/OBS/LIFE-003/004、race/vet、日志扫描、低基数指标、在途 purge 不复活。 |
 | R3：T11 强化与性能 | **Pending**（质量/性能门禁） | 故障注入、上游升级回归、资源/恢复基准和运维文档。 | 崩溃恢复、磁盘满、文件损坏、负载下有界；覆盖率按关键需求核对。 |
 | R4：T14 与应用验收 | 产品功能 **Abandoned**；GTS 真实 E2E **Pending**（验证证据） | D21 `Cloudflare-CDN-Cache-Control`（默认关闭）；GoToSocial 真实 `/assets`，确认 `/fileserver` 零读写；上游 HTTP/WebSocket/TCP 回归。 | CF-001/002、GTS-001/002/004/005、上游回归；不把未确认的 `/fileserver` 风险纳入默认规则。 |
-| R5：发布基础设施 | 自动上游同步 PR **Abandoned**；漏洞扫描与真实 CI/GHCR/Release 验证 **Pending** | 配置 remote 后落地 Actions、上游同步、漏洞扫描、Release、产物校验和回滚流程。 | UPSTREAM-001..012；所有发布门槛通过；人工批准后发布。 |
+| R5：发布基础设施 | 自动上游同步 PR **Abandoned**；真实 Actions/GHCR/Release **已完成首次验证**；漏洞扫描 **Pending** | 落地统一 pipeline、上游选择、AI gate、漏洞扫描、Release、产物校验和回滚流程。 | UPSTREAM-001..012；所有发布门槛通过；人工批准后发布。 |
 
 R1–R5（M1）粗估另需 **10–18 person-days**，需要在 M0 结束后依据实际 Store、Transport、平台和 E2E 工作量重估。T9 PROBE、D34–D36 不在本次 v1 计划内；D35/D36 实现前须各自单独安全评审（缓存欺骗 / 管理面暴露），D34 随 T15 评估。D42/D43 已 Accepted；若未来修订或任一适用 v1 发布门槛未过，不得发布。
 
@@ -126,7 +127,6 @@ v1 **不增加直接依赖**。沿用 `docs/architecture.md §2.1` 与 `implemen
 ## 6. 开工条件与当前下一步
 
 - 2026-12-17 范围收敛：不再新增已 `Abandoned` 功能的实现；范围与证据以 `docs/feature-status.md` 为准。
-- 当前只处理 0.1.0 发布验证证据：T5b/T6/T7/F8/D55-F1/CFG-006 均已 Accepted（T7/D55-F1 为 2026-12-17 最终独立复审）；T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）与真实 CI/GHCR/Release 验证为 `Pending`；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件。
-- 0.1.0 准入为 `Blocked`；在维护者另行授权前，不启动已 `Abandoned` 产品功能（T8/T9/T10/T14、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）；待执行发布验证（真实 CI/GHCR/Release、T13 最小真实环境验证等）为 `Pending`，不得冒充完成；T11 完整 v1 强化/性能与完整 T13 E2E 属于完整 v1/后续阶段，不因 0.1.0 恢复。
-- 真实环境验证未执行，不得把本地测试或历史计划表述为已完成的外部验证；E-002/E-003 采样不在 0.1.0 范围且非交付阻断。
-- 本排期与本文件、测试矩阵均为工作区文档改动，尚未提交；没有改动运行时代码。
+- 当前只处理剩余 0.1.0 验证证据：T5b/T6/T7/F8/D55-F1/CFG-006 均已 Accepted（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 为 `Implemented / VPS Validation Pending`；真实 GitHub Actions/GHCR/Release 与 D62 统一 pipeline 验证已完成（2026-12-23/24）；T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描仍为 `Pending`；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件。
+- 0.1.0 准入为 `Blocked`；在维护者另行授权前，不启动已 `Abandoned` 产品功能（T8/T9/T10/T14/T15、D30、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）；显式配置相关字段按 D55 `config_unsupported` 禁用 Cache；待执行验证（T13 最小真实环境、D58 VPS、漏洞扫描等）不得冒充完成；T11 完整 v1 强化/性能与完整 T13 E2E 属于完整 v1/后续阶段，不因 0.1.0 恢复。
+- 真实环境验证（T13/D58 VPS）尚未执行，不得把本地测试、历史计划或远程 CI 验证表述为这些环境已验证；E-002/E-003 采样不在 0.1.0 范围且非交付阻断。

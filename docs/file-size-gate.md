@@ -9,12 +9,12 @@
 ```text
 cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── cache/                    # 缓存引擎源码（组装时复制进上游模块）
-├── patches/                  # 4 个补丁文件；0002 预留
-├── scripts/                  # 上游检测/组装/门禁脚本
-├── .github/                  # CI（待落地）
+├── patches/                  # 6 个补丁文件（0001–0006）与 series
+├── scripts/                  # 上游检测/组装/门禁、buildmanifest、imageidentity、CI helper
+├── .github/                  # 统一 pipeline.yml；legacy release-image.yml 保留隔离
 ├── docs/                     # 文档
 ├── references/               # 只读参考源码（浅克隆，git 忽略，不检查）
-├── upstream.lock             # 上游 tag + commit + go 版本
+├── upstream.lock             # 维护基线（不决定构建快照）
 ├── .build/                   # 组装产物与本地上游检出（git 忽略，不检查）
 └── README.md
 ```
@@ -103,13 +103,15 @@ max_test_lines=1200
 | 层 | 载体 | 行为 |
 | :-- | :-- | :-- |
 | 本地 | `go run ./scripts/filesize/main.go`（或 `sh scripts/check-file-size.sh`） | 超告警打印 `WARN`；超硬上限 `exit 1` |
-- CI | `.github/workflows/cache-gate.yml`（规划路径；当前仓库尚无 `.github/` 工作流） | 待落地 |
+| CI | 统一 `.github/workflows/pipeline.yml` 的 `verify` job → `scripts/verify.sh` → `go run ./scripts/filesize/main.go` | 超硬上限失败；告警仅提示，不阻断 |
+
+legacy `.github/workflows/release-image.yml` 仍保留在仓库但远程已禁用，不属于当前发布路径，验收后删除（`Pending`）。
 
 - Go 没有 `build.rs`，因此不设「编译期门禁」。
 - CI 不得使用 `go run ./...` 或全仓 `find`；只运行检查器，检查器按 policy 遍历。
 - 检查器本身（`scripts/filesize/main.go`）也受检。
-- `cache/` 与 `scripts/` 已有配置/引擎骨架和组装门禁代码；当前门禁通过只说明文件规模合规，不代表缓存功能实现完成。
-- 当前工作区已有本地 Git 仓库、`main` 分支和初始提交 `955f077`，但未配置 remote；`.github/` 工作流仍未落地。启用 CI/PR 前由维护者配置 remote、确认权限和忽略规则，并在目标提交上运行门禁。
+- `cache/` 已含完整缓存引擎实现（T1–T7、F8、D58、配置接线等），`scripts/` 含组装/校验/发布脚本；门禁通过只说明文件规模合规，不代表功能验收或真实环境验证完成。
+- 当前仓库已配置 remote，统一 `.github/workflows/pipeline.yml` 已接入；真实 GitHub Actions、GHCR 与 Release 流程已于 2026-12-23/24 完成远程验证。任何目标提交仍须在组装目录重跑 `scripts/verify.sh`。
 
 ## 6. 与上游的接入方式（已决策）
 
@@ -126,15 +128,15 @@ max_test_lines=1200
 | `cmd/cloudflared/tunnel/configuration.go` | `patches/0005-tunnel-config.patch` | 加载配置、创建 engine、失败降级/报错 |
 | `cmd/cloudflared/tunnel/cmd.go` | `patches/0006-tunnel-cmd.patch` | 将 `WaitForShutdown` 加入进程 `wg` |
 
-合计约 1723 行上游文件，实际 diff 预计 40-80 行。
-v1 实际应用 4 个补丁；`patches/0002-config.patch`（`config/configuration.go`）预留给 CLI/主配置接线。
+合计涉及约 6 个上游文件，实际 diff 为薄接入改动。
+当前实际应用 6 个补丁（0001–0006，按 `patches/series` 顺序）；`patches/0002-config.patch`（`config/configuration.go`）增加 `Cache yaml.Node` 字段以接入主配置 `cache:` 节点。
 
 ### 6.2 组装方式
 
-- 按 `upstream.lock` 的 tag + commit 拉取上游到 `.build/<tag>/`。
+- 按显式 tag + `EXPECTED_UPSTREAM_COMMIT` 拉取上游到 `.build/<tag>/`（`upstream.lock` 仅作维护基线，不决定构建快照）。
 - 复制 `cache/` 到 `.build/<tag>/cache/`。
-- 逐个 `git apply` 补丁；失败即停止。
-- 组装后 `go build ./...`、`go test ./cache/...`、白名单 diff。
+- 按 `patches/series` 逐个 `git apply` 补丁；失败即停止。
+- 组装后 `scripts/verify.sh` 执行构建、测试、race/vet、白名单 diff 与文件规模门禁。
 
 ### 6.3 不推荐：`-overlay` 全文件副本
 
@@ -198,7 +200,7 @@ file-size OK: source warn/max 400/800, test warn/max 600/1200
 | `scripts/file-size.policy` | 阈值、扫描范围与排除目录 |
 | `scripts/filesize/main.go` | Go 检查器 |
 | `scripts/check-file-size.sh` | 可选薄包装 |
-| `.github/workflows/cache-gate.yml` | CI |
+| `scripts/verify.sh` + `.github/workflows/pipeline.yml` | 本地/CI 统一验证入口（pipeline `verify` job） |
 | `docs/file-size-gate.md` | 本文档 |
 
 ## 11. 与既有文档的关系

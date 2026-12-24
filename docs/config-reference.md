@@ -34,7 +34,7 @@ D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默
 - 非法值由解析器返回错误；集成层按 D55 禁用 Cache 并 Warn（不得静默降级为“随便缓存”）。
 - `TUNNEL_CACHE_*` 与 `--cache-config` 在启动日志中脱敏。
 
-> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG`、CLI `--cache-config` 与主配置 `cache:` 段均已接入 `SetupWithSources`；独立文件空内容按 D43 视为 `{}`（`patches/0002-config.patch` 已生成并应用）；组装二进制已验证非法主配置 YAML 与顶层重复 `cache:` 键的 fail-fast 行为。配置接线与缓存运行时（HIT/存储读写、再验证）均已实现并验收（CFG-006 独立复审 `Accepted`，2026-12-17；状态见 [`feature-status.md`](feature-status.md)）。证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` 的 in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3；真实 CI/镜像/Release 验证仍为 `Pending`。
+> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG`、CLI `--cache-config` 与主配置 `cache:` 段均已接入 `SetupWithSources`；独立文件空内容按 D43 视为 `{}`（`patches/0002-config.patch` 已生成并应用）；组装二进制已验证非法主配置 YAML 与顶层重复 `cache:` 键的 fail-fast 行为。配置接线与缓存运行时（HIT/存储读写、再验证）均已实现并验收（CFG-006 独立复审 `Accepted`，2026-12-17；状态见 [`feature-status.md`](feature-status.md)）。证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` 的 in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3；真实 CI/镜像/Release 验证已于 2026-12-23/24 完成（见 `feature-status.md` §4.2）。
 
 ## 2. 环境变量
 
@@ -47,7 +47,7 @@ D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默
 | `TUNNEL_CACHE_MAX_SIZE` | size | `2GiB` | 磁盘缓存上限 |
 | `TUNNEL_CACHE_MAX_OBJECT_SIZE` | size | `64MiB` | 单对象上限 |
 | `TUNNEL_CACHE_MIN_FREE_BYTES` | size | `0` | 触发主动剩余空间检查；低于该值停止新写入；`0` 关闭 |
-| `TUNNEL_CACHE_MEMORY_INDEX_BUDGET` | size | `32MiB` | 索引内存预算 |
+| `TUNNEL_CACHE_MEMORY_INDEX_BUDGET` | size | `32MiB` | 已 `Abandoned`：仅解析/显式拒绝（任何显式设置均 `config_unsupported` 并禁用 Cache）；无运行时索引预算实现 |
 | `TUNNEL_CACHE_DURABILITY` | enum | `meta` | `none`/`meta`/`full` |
 | `TUNNEL_CACHE_RULES` | JSON array | `[]` | 规则列表（内联，适合小规模） |
 | `TUNNEL_CACHE_RULES_FILE` | path | 空 | 规则 JSON 文件（适合 10+ 站点/复杂规则） |
@@ -58,7 +58,7 @@ D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `TUNNEL_CACHE_DEFAULT_TTL` | `1h` | 无显式新鲜度时的回退 |
-| `TUNNEL_CACHE_DEFAULT_GRACE` | `30m` | stale 可返回窗口 |
+| `TUNNEL_CACHE_DEFAULT_GRACE` | `30m` | Grace 保留窗口元数据；T8 stale serving 已 `Abandoned`，当前不返回 stale 响应 |
 | `TUNNEL_CACHE_DEFAULT_KEEP` | `24h` | 对象保留用于验证 |
 
 ### 2.3 主动探测（Abandoned，2026-12-17；原 Deferred from v1）
@@ -235,12 +235,12 @@ cache:
 | `grace` | 继承 defaults | stale 窗口 |
 | `keep` | 继承 defaults | 保留时间 |
 | `ignore_origin_no_cache` | `false` | 显式覆盖源站 `no-cache`；仅建议公开静态资源 |
-| `allow_cookie_public` | `false` | 第一版不实现；保留字段 |
-| `anonymous_only` | `true` | 只对无身份头请求读写 |
-| `assume_public_media` | `false` | 显式承认 `/fileserver` 的隐私取舍 |
-| `cloudflare_ttl` | 空 | 非空时注入 `Cloudflare-CDN-Cache-Control` |
-| `probe.enabled` | 继承全局 | 是否纳入探测 |
-| `probe.interval` | 继承全局 | 目标探测间隔 |
+| `allow_cookie_public` | `false` | 第一版不实现；显式 `true` 按 D55 `config_unsupported` 禁用 Cache |
+| `anonymous_only` | `true` | 只对无身份头请求读写；显式 `false` 按 D55 `config_unsupported` 禁用 Cache |
+| `assume_public_media` | `false` | 已 `Abandoned`；显式 `true` 按 D55 `config_unsupported` 禁用 Cache（当前不能作为公开媒体 opt-in 使用） |
+| `cloudflare_ttl` | 空 | 已 `Abandoned`；非空按 D55 `config_unsupported` 禁用 Cache，不注入 `Cloudflare-CDN-Cache-Control` |
+| `probe.enabled` | 继承全局 | 已 `Abandoned`；显式 `true` 禁用 Cache |
+| `probe.interval` | 继承全局 | 已 `Abandoned`；仅解析，无探测调度 |
 
 ### 4.3 尺寸与时长
 
@@ -394,11 +394,12 @@ cache:
 
 此时 `/assets` 每次复用都会用 ETag 验证，收益是避免重复传输 Body。若确认要获得 TTL 命中，可按 Accepted 决策 D24 显式将 `ignore_origin_no_cache` 改为 `true`，但仅适用于确认可公开共享的资源。
 
-### 7.2 GoToSocial 公开媒体 opt-in（需用户确认；主动探测已 Abandoned）
+### 7.2 GoToSocial 公开媒体 opt-in（历史设计；0.1.0 不可用）
 
-> 此示例的 `probe.enabled` 属于已 `Abandoned` 的功能；当前不执行主动探测，显式启用按 D55/PD-07 触发 `config_unsupported`。媒体变化检测依赖 TTL 到期后的正常请求回源和人工 PURGE。
+> 此示例仅保留为历史设计，**不能直接用于 0.1.0**：`assume_public_media: true` 与 `probe.enabled: true` 均属已 `Abandoned` 能力，当前显式启用会按 D55/PD-07 触发 `config_unsupported` 并禁用整个 Cache。0.1.0 不提供主动探测、PURGE/BAN；`/fileserver` 应保持默认关闭，不要用普通规则绕过该限制。
 
 ```yaml
+# 历史设计（当前不可用，显式启用将禁用 Cache）
 cache:
   enabled: true
   rules:
@@ -412,9 +413,9 @@ cache:
         grace: 2m
         keep: 1h
         anonymous_only: true
-        assume_public_media: true
+        assume_public_media: true   # 0.1.0: config_unsupported
   probe:
-    enabled: true
+    enabled: true                 # 0.1.0: config_unsupported
     min_interval: 15m
     max_interval: 60m
 ```
@@ -459,26 +460,26 @@ cache:
 
 | nginx | 本项目 |
 | --- | --- |
-| `proxy_cache_path` | `directory` + `max_size` + `memory_index_budget` |
+| `proxy_cache_path` | `directory` + `max_size`（`memory_index_budget` 当前仅解析/显式拒绝） |
 | `inactive` | v1 用 `keep` + LRU 近似，没有独立字段 |
 | `proxy_cache_valid` | 规则 `ttl`（v1 只对 200/203/204） |
-| `proxy_cache_lock` | singleflight，默认开启 |
-| `proxy_cache_background_update` | stale + 后台刷新 |
-| `proxy_cache_use_stale` | `stale.serve_on_origin_error` + 状态集合 |
-| `proxy_cache_revalidate` | 条件验证 |
+| `proxy_cache_lock` | singleflight，默认开启（等待者上限 256，超限直接回源、不返回 503） |
+| `proxy_cache_background_update` | 未实现（T8 已 `Abandoned`） |
+| `proxy_cache_use_stale` | 未实现（T8 已 `Abandoned`；显式相关配置禁用 Cache） |
+| `proxy_cache_revalidate` | 条件验证（T7 已实现） |
 | `proxy_ignore_headers` | 不提供 |
-| `X-Cache-Status` | `observability.x_cache_header`，默认关闭 |
-| `ngx_cache_purge` | Admin PURGE/BAN |
+| `X-Cache-Status` | 旧 `x_cache_header`/`X-Cache` 已 `Abandoned`；现行诊断为 `X-Cloudflared-Cache` 三态（默认开启） |
+| `ngx_cache_purge` | 未实现（Admin/PURGE/BAN 已 `Abandoned`） |
 
 注意：`/fileserver` 默认关闭；`/assets` 默认尊重 `no-cache`。这与 nginx 里“直接 alias 静态目录并加 expires”的做法不同，因为这里不能绕过源站的隐私/缓存语义。
 
 ## 9. 安全提示
 
 - `ignore_origin_no_cache` 只应用于公开、可安全共享的静态资源。
-- `assume_public_media` 是显式风险确认；开启前必须阅读 `gotosocial.md`。
+- `assume_public_media` 原为显式风险确认；当前 0.1.0 该字段已 `Abandoned`，显式 `true` 会触发 `config_unsupported` 并禁用 Cache，不得用普通规则绕过 `/fileserver` 默认关闭策略。
 - 不要把缓存规则建立在“URL 难猜”上作为唯一安全边界。
-- 任何允许 Cookie/Authorization 请求复用的配置都视为高风险，第一版不支持。
-- 管理 token 文件权限应为 0600，且不得提交到仓库。
+- 任何允许 Cookie/Authorization 请求复用的配置都视为高风险，第一版不支持（`allow_cookie_public=true` 会禁用 Cache）。
+- 管理接口/PURGE/BAN 当前未实现（`Abandoned`）；若保留历史配置请勿启用 `admin.enabled=true`，其会被显式拒绝。
 
 ## 10. 配置规模与 OS 限制
 

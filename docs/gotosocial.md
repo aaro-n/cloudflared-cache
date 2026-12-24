@@ -4,7 +4,7 @@
 > 目的：确认 `/assets` 与 `/fileserver` 真实返回的缓存头，避免按错误假设设计。
 > 与静态缓存模型的对应见 `static-cache.md`；本项目的核心定位是静态文件/指定目录缓存。
 >
-> **范围收敛（2026-12-17）：** 真实 GoToSocial 端到端验证为 `Pending`（验证证据，不是产品功能，不标 Abandoned，未执行）；外部采样/证据采集不在 0.1.0 工作范围且非交付阻断；PROBE 为 `Abandoned`。本文响应事实与预设保留为设计参考，不得声称已完成真实环境验证。当前功能状态见 [`feature-status.md`](feature-status.md)。
+> **范围收敛（2026-12-17）：** 真实 GoToSocial 端到端验证为 `Pending`（验证证据，不是产品功能，不标 Abandoned，未执行）；外部采样/证据采集不在 0.1.0 工作范围且非交付阻断；PROBE、Admin/PURGE/BAN 与 `assume_public_media`/`allow_cookie_public` 运行时支持均为 `Abandoned`（显式配置后按 D55 `config_unsupported` 禁用 Cache）。本文响应事实与预设保留为设计参考，不得声称已完成真实环境验证。当前功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. `/assets/*`：可安全缓存，但源站要求每次验证
 
@@ -94,7 +94,7 @@ return
 2. **`/fileserver` 没有 Validator**。周期性 SHA-256 主动探测曾作为增强设计，现已标记 Abandoned（2026-12-17；原 Deferred from v1）；当前不承诺在 TTL 到期前发现同长度内容变化。
 3. **`/fileserver` 是否缓存必须由用户明确决定**。三种选择：
    - **安全模式（推荐第一版）**：不缓存 `/fileserver`，只缓存 `/assets`。命中率有限，但没有额外隐私风险。
-   - **公开媒体 opt-in**：只对**匿名请求**（无 `Cookie`、`Authorization`、`Signature`）读写缓存；TTL/Keep 设短（例如 5～15 分钟）；提供 PURGE。v1 没有周期性 PROBE，删除后的残留主要由 TTL 和人工 PURGE 控制，必须向用户说明；未来 PROBE 实现后才能增加主动 404/410 检测。
+   - **公开媒体 opt-in（0.1.0 当前不可用）**：原设计只对**匿名请求**（无 `Cookie`、`Authorization`、`Signature`）读写缓存，并使用 `assume_public_media: true` 显式确认隐私取舍；但该字段与 PURGE 均已 `Abandoned`，显式设置会触发 `config_unsupported` 并禁用整个 Cache。当前应保持 `/fileserver` 默认关闭，不得用普通规则绕过该安全确认；删除后的残留控制只能依赖 TTL/重启与人工删除缓存目录（无运行时 PURGE）。
    - **强制覆盖 `private`**：不建议，违反规范安全规则，且会让共享缓存承担本应由源站决定的可见性判断。
 4. **S3 模式不要启用 `/fileserver` 缓存**，除非后续实现重定向代理/签名 URL 处理。
 5. **Range 请求第一版旁路**。GoToSocial 支持 Range，缓存层不能返回错误的 200 完整 Body 冒充 206。
@@ -121,14 +121,9 @@ cache:
         hosts: ["social.example.com"]
         path_prefixes: ["/fileserver/"]
       cache:
-        enabled: false                 # 默认关闭
-        # 只有在用户确认后改为：
-        # enabled: true
-        # ttl: 10m
-        # grace: 2m
-        # keep: 1h
-        # anonymous_only: true         # 只缓存/只服务无身份请求
-        # assume_public_media: true    # 显式承认隐私取舍
+        enabled: false                 # 默认关闭，0.1.0 保持关闭
+        # 0.1.0 不可用：assume_public_media=true 会按 D55 触发 config_unsupported 并禁用整个 Cache；
+        # 原公开媒体 opt-in 需等待后续范围重新批准，不得用普通规则绕过该安全确认。
 
     - name: gts-bypass
       match:
@@ -158,9 +153,9 @@ environment:
 2. 实例是否允许匿名访问公开帖子？`/fileserver` URL 是否被视为不可猜测的访问凭证？
 3. 帖子/媒体删除后，缓存最多允许多久残留（例如 10 分钟、1 小时、24 小时）？
 4. 是否可以接受“只对匿名请求缓存和复用 `/fileserver`”的取舍？
-5. 是否需要在第一版就注入 `Cloudflare-CDN-Cache-Control`，让 Cloudflare Edge 也缓存公开媒体？
+5. 是否需要在第一版就注入 `Cloudflare-CDN-Cache-Control`，让 Cloudflare Edge 也缓存公开媒体？（T14 已 `Abandoned`；显式 `cloudflare_ttl` 会触发 `config_unsupported`）
 
-在这些问题确认前，默认配置只缓存 `/assets`，`/fileserver` 保持关闭。周期性无 Validator PROBE 已标记 Abandoned（2026-12-17）；若显式启用 `/fileserver`，残留控制依赖短 TTL 与 PURGE，不得宣称具备 15--60 分钟主动变化发现。
+在这些问题确认前，默认配置只缓存 `/assets`，`/fileserver` 保持关闭。周期性无 Validator PROBE、Admin/PURGE/BAN 与 public-media opt-in 字段均已标记 Abandoned（2026-12-17）；当前不存在可用的 `/fileserver` 公开媒体 opt-in，也不得宣称具备 15--60 分钟主动变化发现。
 
 ## 7. 如何自行验证
 
@@ -204,32 +199,31 @@ curl -sSI https://social.example.com/fileserver/<account>/<type>/<size>/<file>
 
 - GoToSocial 的 `GetFile` 只校验账号、域名、附件归属，不校验帖子可见性；URL 是访问凭证。
 - 媒体被清理或帖子删除后，本地文件缺失会导致 `404`；缓存可能在 TTL/Grace/Keep 内继续提供旧内容。
-- 因此 `/fileserver` 若开启缓存，必须：
+- 因此 `/fileserver` 在 0.1.0 保持关闭；若未来重新纳入缓存范围，必须：
   - 只缓存匿名请求的响应；
   - TTL/Keep 短；
-  - v1 由短 TTL 和 PURGE 限制残留；周期性探测发现 404/410 属于 Deferred PROBE 增强；
-  - 提供 PURGE；
-  - 在文档中明确残留时间，不能宣称主动探测已提供实时删除感知。
+  - 残留控制仅依赖 TTL/重启清理（PURGE 与周期性探测 404/410 当前均未实现，已 `Abandoned`）；
+  - 明确披露残留时间，不得宣称主动探测或 PURGE 已提供实时删除感知。
 - 不要用“URL 不可猜”作为共享缓存的唯一安全依据。
 
-## 9. 建议观测
+## 9. 建议观测（当前无 Prometheus 指标实现）
 
-- `cache_bypass_total{reason="fileserver_disabled"}`：确认默认关闭时零读写。
-- `cache_requests_total{path_class="assets"}` / `{path_class="fileserver"}`：区分收益。
-- `cache_origin_requests_total{purpose="probe"}`：未来实现 PROBE 后的探测流量；v1 不应宣称该指标已有运行数据。
-- `cache_objects{path_class="fileserver"}`：媒体缓存规模。
-- `cache_evictions_total{reason="keep_expired"}`：删除/清理是否及时。
+> T10 完整 metrics 与 `X-Cache` 已 `Abandoned`；以下指标名为历史设计，当前不提供运行时数据。现行可用观测为 `X-Cloudflared-Cache: HIT|MISS|BYPASS` 三态标头（D58，默认开启）与结构化日志（DEBUG 级别需 `--loglevel debug`）：
+
+- `cache_request` / `cache_response_not_stored` 日志：确认 `/fileserver` 默认配置下出现 BYPASS 且无写入。
+- `cache_store_ready` / `cache_storage_state`：启动恢复与存储只读状态。
+- 历史指标（未实现）：`cache_bypass_total`、`cache_requests_total`、`cache_origin_requests_total{purpose="probe"}`、`cache_objects`、`cache_evictions_total`。
 
 ## 10. 验收测试用例
 
 | 用例 | 输入 | 预期 |
 | --- | --- | --- |
-| GTS-A1 | 两次匿名 GET `/assets/x.css` | 第一次 MISS，第二次按 `no-cache` 触发缓存内部条件验证（源站 304）；客户端最终收到正常 200 响应及 Body（非 304）；若开启 `ignore_origin_no_cache` 且新鲜期内则 HIT（T8 stale 尚未实现） |
+| GTS-A1 | 两次匿名 GET `/assets/x.css` | 第一次 MISS，第二次按 `no-cache` 触发缓存内部条件验证（源站 304）；客户端最终收到正常 200 响应及 Body（非 304）；若开启 `ignore_origin_no_cache` 且新鲜期内则 HIT（HIT 复用不依赖 T8 stale；T8 stale serving 已 `Abandoned`） |
 | GTS-A2 | 带正确 `If-None-Match` | 因客户端条件请求全旁路由源站返回 304，不传输 Body |
 | GTS-A3 | 内部再验证源站 304 携带 `Set-Cookie` | 不写入共享 metadata；仅本次最终响应可见；后续 HIT 不重现 |
 | GTS-F1 | 匿名 GET `/fileserver/...`，默认配置 | BYPASS，不写盘 |
 | GTS-F2 | 带 Cookie GET `/fileserver/...`，媒体规则开启 | BYPASS，不读不写 |
-| GTS-F3 | 匿名 GET `/fileserver/...`，媒体规则开启 | 首次 MISS 写盘，后续 HIT |
+| GTS-F3 | 匿名 GET `/fileserver/...`，媒体规则开启（含 `assume_public_media`） | 当前 0.1.0：配置触发 `config_unsupported` 并禁用 Cache（不写盘）；原设计用例保留为历史 |
 | GTS-F4 | 媒体规则开启，缓存对象 TTL 已过，正常请求回源得到 404 | 不返回旧对象；主动 PROBE 的 404 连续确认用例已 Abandoned |
 | GTS-S1 | S3 模式 GET `/fileserver/...` | 302 旁路，不写盘，不跟随 |
 | GTS-B1 | GET `/api/v1/...` | BYPASS |
