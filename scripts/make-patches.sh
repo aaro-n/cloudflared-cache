@@ -19,13 +19,21 @@ gen() {
 	name="$1"
 	shift
 	out="patches/$name.patch"
+	# 0006 touches subcommands.go, whose first CLI flag after the insertion
+	# point differs between 2026.12.0 (postQuantumFlag) and 2026.12.2
+	# (newPostQuantumFlag). Two trailing context lines keep the hunk applicable
+	# to both the maintenance baseline and current stable.
+	diff_opts=""
+	case "$name" in
+	0006-tunnel-cmd) diff_opts="-U2" ;;
+	esac
 	if git -C "$DEST" diff --quiet HEAD -- "$@"; then
 		if [ -e "$out" ]; then
 			rm -f "$out"
 			echo "removed $out"
 		fi
 	else
-		git -C "$DEST" diff HEAD -- "$@" > "$out"
+		git -C "$DEST" diff $diff_opts HEAD -- "$@" > "$out"
 		echo "wrote $out"
 	fi
 }

@@ -34,4 +34,6 @@ EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/asse
 ./scripts/check-patch-boundary.sh 2026.12.0
 ```
 
+`make-patches.sh` 对 `0006-tunnel-cmd` 使用 `-U2`（两行尾随上下文），以保持对维护基线 `2026.12.0` 与当前 stable `2026.12.2` 的直接应用兼容；不要用 3 行上下文重新生成后覆盖该补丁。
+
 详见 `docs/upstream-maintenance.md`。
