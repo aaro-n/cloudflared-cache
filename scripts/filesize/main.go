@@ -76,7 +76,7 @@ func main() {
 			case lines > warn:
 				warnings++
 				if os.Getenv("GITHUB_ACTIONS") == "true" {
-					fmt.Printf("::warning file=%s::%d lines > %d\n", rel, lines, warn)
+					fmt.Printf("::warning file=%s::WARN %s: %d lines > %d\n", rel, rel, lines, warn)
 				} else {
 					fmt.Printf("WARN %s: %d lines > %d\n", rel, lines, warn)
 				}
