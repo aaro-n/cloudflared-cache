@@ -75,7 +75,11 @@ func main() {
 				fmt.Printf("FAIL %s: %d lines > %d\n", rel, lines, max)
 			case lines > warn:
 				warnings++
-				fmt.Printf("WARN %s: %d lines > %d\n", rel, lines, warn)
+				if os.Getenv("GITHUB_ACTIONS") == "true" {
+					fmt.Printf("::warning file=%s::%d lines > %d\n", rel, lines, warn)
+				} else {
+					fmt.Printf("WARN %s: %d lines > %d\n", rel, lines, warn)
+				}
 			}
 			return nil
 		})

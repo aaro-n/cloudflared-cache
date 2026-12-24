@@ -42,11 +42,13 @@ extract_job_run() {
 		!r && /^        run: / { sub(/^        run: /, "", $0); print; exit }
 	'
 }
-
 # --- Candidate behavior: order, fail-closed gates and conflict protection ---
 CAND="$TMP/candflow"
-mkdir -p "$CAND/bin" "$CAND/work/scripts" "$CAND/runner" "$CAND/state" "$CAND/steps"
+mkdir -p "$CAND/bin" "$CAND/work/scripts" "$CAND/work/scripts/ci" "$CAND/runner" "$CAND/state" "$CAND/steps"
 cp "$ROOT/scripts/project-version.sh" "$CAND/work/scripts/project-version.sh"
+cp "$ROOT/scripts/ci/verify-build-identity.sh" "$CAND/work/scripts/ci/verify-build-identity.sh"
+cp "$ROOT/scripts/ci/verify-image-bundle.sh" "$CAND/work/scripts/ci/verify-image-bundle.sh"
+chmod +x "$CAND/work/scripts/ci/verify-build-identity.sh" "$CAND/work/scripts/ci/verify-image-bundle.sh"
 printf '0.1.0' > "$CAND/work/VERSION"
 MANIFEST_COMMIT="$(printf '%040s' '' | tr ' ' a)"
 BASE_DIGEST="$(printf '%064s' '' | tr ' ' b)"
@@ -79,7 +81,6 @@ VERSION=2026.12.2
 EOF
 sed 's#^CLOUDFLARED_IMAGE=.*#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:'"$(printf '%064s' '' | tr ' ' c)'"'#' "$CAND/identity.env" > "$CAND/identity-badbase.env"
 sed 's#^PROJECT_VERSION=.*#PROJECT_VERSION=0.2.0#' "$CAND/identity.env" > "$CAND/identity-badversion.env"
-
 cat > "$CAND/bin/go" <<'FAKE_GO'
 #!/bin/sh
 set -eu
@@ -192,7 +193,6 @@ printf 'verify %s\n' "$*" >> "$FAKE_LOG/verify.log"
 exit "${FAKE_VERIFY_RC:-0}"
 FAKE_VERIFY
 chmod +x "$CAND/bin/go" "$CAND/bin/git" "$CAND/bin/gh" "$CAND/bin/docker" "$CAND/runner/candidaterecord" "$CAND/work/scripts/image-identity.sh" "$CAND/work/scripts/project-version.sh" "$CAND/work/scripts/verify.sh"
-
 CAND_STEP_VERIFY_GATE="$CAND/steps/verify-gate.sh"
 CAND_STEP_VALIDATE="$CAND/steps/validate-version.sh"
 CAND_STEP_IDENTITY="$CAND/steps/verify-downloaded.sh"
@@ -214,7 +214,6 @@ extract_job_run candidate "Create candidate Pre-release with verified assets" "$
 for cand_step in "$CAND_STEP_VERIFY_GATE" "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_TAGCHECK" "$CAND_STEP_OCICHECK" "$CAND_STEP_PUBLISH" "$CAND_STEP_BUNDLE" "$CAND_STEP_RECORD" "$CAND_STEP_PRERELEASE"; do
 	[ -s "$cand_step" ] || bad "candidate behavior: extracted step is empty: $cand_step"
 done
-
 cand_reset() {
 	rm -rf "$CAND/state"
 	mkdir -p "$CAND/state" "$CAND/runner"
@@ -298,7 +297,6 @@ cand_run_chain() {
 		cand_run_step "$cand_next" || return 1
 	done
 }
-
 # Job and step order: candidate needs verify; verification before writes; record before Pre-release.
 cand_block="$(job_block candidate "$CW")"
 cand_order_ok=1
@@ -329,7 +327,6 @@ if [ -z "$cand_continue" ]; then
 else
 	bad "candidate order: continue-on-error can mask failures: $cand_continue"
 fi
-
 verify_order_ok=1
 verify_prev=0
 for name in "Validate candidate version" "Use fixed precheck upstream snapshot" "Assemble upstream snapshot" "Assemble, verify, and gate" "Write build input manifest (pending)" "Build linux/amd64 binary" "Upload candidate build"; do
@@ -450,7 +447,6 @@ elif ! cand_no_publish_calls; then
 else
 	ok "candidate identity guard: candidate job independently rejects non-main refs"
 fi
-
 # Verify downloaded build identity: success and fail-closed identity checks.
 cand_reset
 if cand_run_step "$CAND_STEP_IDENTITY" >/dev/null 2>"$CAND/err" &&
@@ -597,7 +593,6 @@ else
 		bad "candidate identity: project version mismatch reached publish/pre-release"
 	fi
 fi
-
 # Candidate tag/Pre-release conflict protection.
 CAND_TAG_LINE="$(printf '%s\trefs/tags/v0.1.0-rc.1' "$MANIFEST_COMMIT")"
 cand_reset
@@ -640,7 +635,6 @@ elif cand_no_release_writes; then
 else
 	bad "candidate conflict: GitHub API failure reached release writes"
 fi
-
 # Candidate OCI tag existence check.
 cand_reset
 if cand_run_step "$CAND_STEP_OCICHECK" >/dev/null 2>&1; then
@@ -666,7 +660,6 @@ elif ! grep -q 'push' "$CAND/state/docker.log" 2>/dev/null && cand_no_formal_wri
 else
 	bad "candidate conflict: uncertain OCI tag query reached push"
 fi
-
 # Candidate publish/bundle/record gates.
 cand_reset
 if cand_run_step "$CAND_STEP_PUBLISH" >/dev/null 2>"$CAND/err" &&
@@ -746,7 +739,6 @@ if cand_run_step "$CAND_STEP_RECORD" >/dev/null 2>"$CAND/err" &&
 else
 	bad "candidate record: valid verified record rejected: $(cat "$CAND/err")"
 fi
-
 # Candidate Pre-release success and failure behavior.
 cand_reset
 if cand_run_step "$CAND_STEP_PRERELEASE" >/dev/null 2>"$CAND/err" &&
@@ -789,8 +781,6 @@ else
 		bad "candidate Pre-release: failed Pre-release touched formal channels"
 	fi
 fi
-
-
 if [ "$fail" -ne 0 ]; then
 	echo "CI candidate workflow behavior tests: FAILED" >&2
 	exit 1

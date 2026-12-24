@@ -63,12 +63,13 @@ jobs:
       latest_config_digest: ${{ steps.precheck.outputs.latest_config_digest }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: scripts/candidaterecord/go.mod
+          cache-dependency-path: scripts/candidaterecord/go.sum
 
       - name: Build candidate record helper
         run: |
@@ -122,7 +123,7 @@ jobs:
       upstream_commit: ${{ steps.upstream.outputs.commit }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Validate run identity
         run: |
@@ -235,9 +236,10 @@ jobs:
         run: ./scripts/resolve-go-version.sh "$UPSTREAM_TAG"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ steps.go.outputs.version }}
+          cache-dependency-path: .build/${{ steps.upstream.outputs.tag }}/go.sum
 
       - name: Enable unprivileged ICMP ping sockets (ingress ICMP tests)
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
@@ -442,7 +444,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Fetch read-only upstream change summary
         env:
@@ -509,12 +511,13 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ needs.verify.outputs.go_version }}
+          cache: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -536,41 +539,7 @@ jobs:
           EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
           EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
           PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          set -eu
-          MANIFEST_SHA="$(sha256sum build-manifest.json | awk '{print $1}')"
-          if [ "$MANIFEST_SHA" != "$EXPECTED_MANIFEST_SHA256" ]; then
-            echo "downloaded manifest SHA-256 mismatch" >&2
-            exit 1
-          fi
-          BINARY_SHA="$(sha256sum cloudflared-linux-amd64 | awk '{print $1}')"
-          if [ "$BINARY_SHA" != "$EXPECTED_BINARY_SHA256" ]; then
-            echo "downloaded binary SHA-256 mismatch" >&2
-            exit 1
-          fi
-          go run ./scripts/imageidentity/main.go verify-binary \
-            -manifest build-manifest.json \
-            -manifest-sha256 "$MANIFEST_SHA" \
-            -binary cloudflared-linux-amd64 \
-            -expected-name "cloudflared-linux-amd64"
-          ENV_FILE="$RUNNER_TEMP/identity.env"
-          go run ./scripts/imageidentity/main.go build-env \
-            -manifest build-manifest.json \
-            -manifest-sha256 "$MANIFEST_SHA" \
-            -source "$PROJECT_SOURCE" > "$ENV_FILE"
-          BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
-          if [ "$BASE_FROM_MANIFEST" != "$EXPECTED_BASE_IMAGE" ]; then
-            echo "manifest base image does not match verify job output" >&2
-            exit 1
-          fi
-          PROJECT_VERSION="$(./scripts/project-version.sh)"
-          PROJECT_FROM_MANIFEST="$(sed -n 's/^PROJECT_VERSION=//p' "$ENV_FILE")"
-          if [ "$PROJECT_FROM_MANIFEST" != "$PROJECT_VERSION" ]; then
-            echo "manifest project version does not match VERSION" >&2
-            exit 1
-          fi
-          cat "$ENV_FILE" >> "$GITHUB_ENV"
-          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+        run: ./scripts/ci/verify-build-identity.sh
 
       - name: Build local test image
         run: |
@@ -590,36 +559,11 @@ jobs:
         id: drift
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          OUT="$(GITHUB_OUTPUT= ./scripts/detect-upstream.sh)"
-          NOW_TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
-          NOW_COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
-          echo "built tag=$UPSTREAM_TAG commit=$UPSTREAM_SHA"
-          echo "detected tag=$NOW_TAG commit=$NOW_COMMIT"
-          if [ "$NOW_TAG" = "$UPSTREAM_TAG" ] && [ "$NOW_COMMIT" = "$UPSTREAM_SHA" ]; then
-            echo "should_push=true" >> "$GITHUB_OUTPUT"
-            echo "upstream unchanged; push allowed"
-          else
-            echo "should_push=false" >> "$GITHUB_OUTPUT"
-            echo "skip push: upstream moved during build (built $UPSTREAM_TAG/$UPSTREAM_SHA, latest $NOW_TAG/$NOW_COMMIT)"
-          fi
+        run: ./scripts/ci/check-upstream-drift.sh
 
       - name: Re-check project branch tip before push
         id: tip
-        run: |
-          set -eu
-          git fetch --depth=1 origin main
-          TIP="$(git rev-parse FETCH_HEAD)"
-          echo "built commit=$PROJECT_SHA"
-          echo "origin/main tip=$TIP"
-          if [ "$TIP" = "$PROJECT_SHA" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            echo "project branch tip unchanged; push allowed"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "skip push: main advanced (built $PROJECT_SHA, tip $TIP)"
-          fi
+        run: ./scripts/ci/check-project-tip.sh
 
       - name: Log in to GHCR
         if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'
@@ -649,15 +593,7 @@ jobs:
 
       - name: Verify test image identity bundle
         if: steps.publish.outputs.image_digest != ''
-        run: |
-          set -eu
-          sha256sum cloudflared-linux-amd64 build-manifest.json image-identity.json > SHA256SUMS
-          ./scripts/image-identity.sh verify-bundle \
-            --manifest build-manifest.json \
-            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
-            --record image-identity.json \
-            --binary cloudflared-linux-amd64 \
-            --sums SHA256SUMS
+        run: ./scripts/ci/verify-image-bundle.sh
 
       - name: Upload test image identity bundle
         if: steps.publish.outputs.image_digest != ''
@@ -706,12 +642,13 @@ jobs:
       PRECHECK_BUILD_TIME: ${{ needs.precheck.outputs.build_time }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ needs.verify.outputs.go_version }}
+          cache: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -731,41 +668,7 @@ jobs:
           EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
           EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
           PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          set -eu
-          MANIFEST_SHA="$(sha256sum build-manifest.json | awk '{print $1}')"
-          if [ "$MANIFEST_SHA" != "$EXPECTED_MANIFEST_SHA256" ]; then
-            echo "downloaded manifest SHA-256 mismatch" >&2
-            exit 1
-          fi
-          BINARY_SHA="$(sha256sum cloudflared-linux-amd64 | awk '{print $1}')"
-          if [ "$BINARY_SHA" != "$EXPECTED_BINARY_SHA256" ]; then
-            echo "downloaded binary SHA-256 mismatch" >&2
-            exit 1
-          fi
-          go run ./scripts/imageidentity/main.go verify-binary \
-            -manifest build-manifest.json \
-            -manifest-sha256 "$MANIFEST_SHA" \
-            -binary cloudflared-linux-amd64 \
-            -expected-name "cloudflared-linux-amd64"
-          ENV_FILE="$RUNNER_TEMP/identity.env"
-          go run ./scripts/imageidentity/main.go build-env \
-            -manifest build-manifest.json \
-            -manifest-sha256 "$MANIFEST_SHA" \
-            -source "$PROJECT_SOURCE" > "$ENV_FILE"
-          BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
-          if [ "$BASE_FROM_MANIFEST" != "$EXPECTED_BASE_IMAGE" ]; then
-            echo "manifest base image does not match verify job output" >&2
-            exit 1
-          fi
-          PROJECT_VERSION="$(./scripts/project-version.sh)"
-          PROJECT_FROM_MANIFEST="$(sed -n 's/^PROJECT_VERSION=//p' "$ENV_FILE")"
-          if [ "$PROJECT_FROM_MANIFEST" != "$PROJECT_VERSION" ]; then
-            echo "manifest project version does not match VERSION" >&2
-            exit 1
-          fi
-          cat "$ENV_FILE" >> "$GITHUB_ENV"
-          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+        run: ./scripts/ci/verify-build-identity.sh
 
       - name: Compute latest image tags
         run: |
@@ -819,36 +722,11 @@ jobs:
         id: drift
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eu
-          OUT="$(GITHUB_OUTPUT= ./scripts/detect-upstream.sh)"
-          NOW_TAG="$(printf '%s\n' "$OUT" | awk -F= '/^tag=/{print $2}')"
-          NOW_COMMIT="$(printf '%s\n' "$OUT" | awk -F= '/^commit=/{print $2}')"
-          echo "built tag=$UPSTREAM_TAG commit=$UPSTREAM_SHA"
-          echo "detected tag=$NOW_TAG commit=$NOW_COMMIT"
-          if [ "$NOW_TAG" = "$UPSTREAM_TAG" ] && [ "$NOW_COMMIT" = "$UPSTREAM_SHA" ]; then
-            echo "should_push=true" >> "$GITHUB_OUTPUT"
-            echo "upstream unchanged; push allowed"
-          else
-            echo "should_push=false" >> "$GITHUB_OUTPUT"
-            echo "skip push: upstream moved during build (built $UPSTREAM_TAG/$UPSTREAM_SHA, latest $NOW_TAG/$NOW_COMMIT)"
-          fi
+        run: ./scripts/ci/check-upstream-drift.sh
 
       - name: Re-check project branch tip before push
         id: tip
-        run: |
-          set -eu
-          git fetch --depth=1 origin main
-          TIP="$(git rev-parse FETCH_HEAD)"
-          echo "built commit=$PROJECT_SHA"
-          echo "origin/main tip=$TIP"
-          if [ "$TIP" = "$PROJECT_SHA" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-            echo "project branch tip unchanged; push allowed"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "skip push: main advanced (built $PROJECT_SHA, tip $TIP)"
-          fi
+        run: ./scripts/ci/check-project-tip.sh
 
       - name: Log in to GHCR
         if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'
@@ -881,15 +759,7 @@ jobs:
 
       - name: Verify latest image identity bundle
         if: steps.publish.outputs.image_digest != ''
-        run: |
-          set -eu
-          sha256sum cloudflared-linux-amd64 build-manifest.json image-identity.json > SHA256SUMS
-          ./scripts/image-identity.sh verify-bundle \
-            --manifest build-manifest.json \
-            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
-            --record image-identity.json \
-            --binary cloudflared-linux-amd64 \
-            --sums SHA256SUMS
+        run: ./scripts/ci/verify-image-bundle.sh
 
       - name: Upload latest image identity bundle
         if: steps.publish.outputs.image_digest != ''
@@ -939,12 +809,13 @@ jobs:
       CANDIDATE_TAG: ${{ needs.precheck.outputs.candidate_tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: ${{ needs.verify.outputs.go_version }}
+          cache-dependency-path: scripts/candidaterecord/go.sum
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -966,91 +837,7 @@ jobs:
           EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
           EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
           PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
-        run: |
-          set -eu
-          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
-            echo "error: candidate build is only allowed from refs/heads/main (got '${GITHUB_REF:-}')" >&2
-            exit 1
-          fi
-          DISPATCH_SHA="${GITHUB_SHA:-}"
-          case "$DISPATCH_SHA" in
-            '' | *[!0-9a-f]*) echo "error: GITHUB_SHA must be a full lowercase hexadecimal commit" >&2; exit 1 ;;
-          esac
-          if [ "${#DISPATCH_SHA}" -ne 40 ] && [ "${#DISPATCH_SHA}" -ne 64 ]; then
-            echo "error: GITHUB_SHA must be a full lowercase hexadecimal commit" >&2
-            exit 1
-          fi
-          if ! CHECKOUT_COMMIT="$(git rev-parse HEAD)"; then
-            echo "error: cannot resolve workflow checkout commit" >&2
-            exit 1
-          fi
-          if [ "$CHECKOUT_COMMIT" != "$DISPATCH_SHA" ]; then
-            echo "error: workflow checkout commit does not match dispatched GITHUB_SHA" >&2
-            exit 1
-          fi
-          MANIFEST_SHA="$(sha256sum build-manifest.json | awk '{print $1}')"
-          if [ "$MANIFEST_SHA" != "$EXPECTED_MANIFEST_SHA256" ]; then
-            echo "downloaded manifest SHA-256 mismatch" >&2
-            exit 1
-          fi
-          BINARY_SHA="$(sha256sum cloudflared-linux-amd64 | awk '{print $1}')"
-          if [ "$BINARY_SHA" != "$EXPECTED_BINARY_SHA256" ]; then
-            echo "downloaded binary SHA-256 mismatch" >&2
-            exit 1
-          fi
-          normalize_project_repo() {
-            lower="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
-            printf '%s\n' "$lower" | grep -Eq '^[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*/[a-z0-9]+((__|[._]|-+)[a-z0-9]+)*$' || return 1
-            printf '%s\n' "$lower"
-          }
-          MANIFEST_PROJECT_COMMIT="$(jq -er '.project.commit' build-manifest.json)"
-          MANIFEST_PROJECT_REPOSITORY="$(jq -er '.project.repository' build-manifest.json)"
-          MANIFEST_RUN_ID="$(jq -er '.run_id' build-manifest.json)"
-          MANIFEST_BUILD_ID="$(jq -er '.build_id' build-manifest.json)"
-          GITHUB_REPOSITORY_NORM="$(normalize_project_repo "$GITHUB_REPOSITORY")" || {
-            echo "error: workflow repository must be a full owner/repo" >&2
-            exit 1
-          }
-          MANIFEST_PROJECT_REPOSITORY_NORM="$(normalize_project_repo "$MANIFEST_PROJECT_REPOSITORY")" || {
-            echo "error: manifest project repository must be a full owner/repo" >&2
-            exit 1
-          }
-          EXPECTED_IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY_NORM}"
-          if [ "$MANIFEST_PROJECT_REPOSITORY_NORM" != "$GITHUB_REPOSITORY_NORM" ]; then
-            echo "error: manifest project repository does not match workflow repository" >&2
-            exit 1
-          fi
-          if [ "$MANIFEST_PROJECT_COMMIT" != "$CHECKOUT_COMMIT" ]; then
-            echo "manifest project commit does not match workflow checkout commit" >&2
-            exit 1
-          fi
-          if [ "$MANIFEST_RUN_ID" != "$GITHUB_RUN_ID" ] || [ "$MANIFEST_BUILD_ID" != "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]; then
-            echo "manifest run/build identity does not match current workflow run" >&2
-            exit 1
-          fi
-          go run ./scripts/imageidentity/main.go verify-binary \
-            -manifest build-manifest.json \
-            -manifest-sha256 "$MANIFEST_SHA" \
-            -binary cloudflared-linux-amd64 \
-            -expected-name "cloudflared-linux-amd64"
-          ENV_FILE="$RUNNER_TEMP/identity.env"
-          go run ./scripts/imageidentity/main.go build-env \
-            -manifest build-manifest.json \
-            -manifest-sha256 "$MANIFEST_SHA" \
-            -source "$PROJECT_SOURCE" > "$ENV_FILE"
-          BASE_FROM_MANIFEST="$(sed -n 's/^CLOUDFLARED_IMAGE=//p' "$ENV_FILE")"
-          if [ "$BASE_FROM_MANIFEST" != "$EXPECTED_BASE_IMAGE" ]; then
-            echo "manifest base image does not match verify job output" >&2
-            exit 1
-          fi
-          PROJECT_VERSION="$(./scripts/project-version.sh)"
-          PROJECT_FROM_MANIFEST="$(sed -n 's/^PROJECT_VERSION=//p' "$ENV_FILE")"
-          if [ "$PROJECT_FROM_MANIFEST" != "$PROJECT_VERSION" ]; then
-            echo "manifest project version does not match VERSION" >&2
-            exit 1
-          fi
-          cat "$ENV_FILE" >> "$GITHUB_ENV"
-          echo "IMAGE_NAME=${EXPECTED_IMAGE_NAME}" >> "$GITHUB_ENV"
+        run: ./scripts/ci/verify-build-identity.sh
 
       - name: Build candidate record tool
         run: |
@@ -1137,15 +924,7 @@ jobs:
 
       - name: Verify candidate image identity bundle
         if: steps.publish.outputs.image_digest != ''
-        run: |
-          set -eu
-          sha256sum cloudflared-linux-amd64 build-manifest.json image-identity.json > SHA256SUMS
-          ./scripts/image-identity.sh verify-bundle \
-            --manifest build-manifest.json \
-            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
-            --record image-identity.json \
-            --binary cloudflared-linux-amd64 \
-            --sums SHA256SUMS
+        run: ./scripts/ci/verify-image-bundle.sh
 
       - name: Create verified candidate record
         if: steps.publish.outputs.image_digest != ''
@@ -1222,7 +1001,7 @@ jobs:
       sums_sha256: ${{ steps.candidate_verify.outputs.sums_sha256 }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Validate workflow inputs
         env:
@@ -1261,9 +1040,10 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: scripts/candidaterecord/go.mod
+          cache-dependency-path: scripts/candidaterecord/go.sum
 
       - name: Build candidate record helper
         run: |
@@ -1436,7 +1216,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Validate workflow inputs
         env:
@@ -1477,9 +1257,10 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: scripts/candidaterecord/go.mod
+          cache-dependency-path: scripts/candidaterecord/go.sum
 
       - name: Build candidate record helper
         run: |

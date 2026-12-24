@@ -605,7 +605,7 @@ if grep -q "EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml
 	ok "workflows: release assemble expected-commit gate present"
 else bad "workflows: release assemble expected-commit gate missing"; fi
 for wf in pipeline.yml; do
-	if grep -q "image-identity.sh publish" "$ROOT/.github/workflows/$wf" && grep -q "image-identity.sh verify-bundle" "$ROOT/.github/workflows/$wf" && grep -q 'BUILD_MANIFEST_SHA256="' "$ROOT/.github/workflows/$wf" && grep -q 'BINARY_SHA256="' "$ROOT/.github/workflows/$wf"; then
+	if grep -q "image-identity.sh publish" "$ROOT/.github/workflows/$wf" && grep -q "image-identity.sh verify-bundle" "$ROOT/scripts/ci/verify-image-bundle.sh" && grep -q 'BUILD_MANIFEST_SHA256="' "$ROOT/.github/workflows/$wf" && grep -q 'BINARY_SHA256="' "$ROOT/.github/workflows/$wf"; then
 		ok "workflows: $wf uses shared identity verification and new label args"
 	else bad "workflows: $wf identity verification contract incomplete"; fi
 done

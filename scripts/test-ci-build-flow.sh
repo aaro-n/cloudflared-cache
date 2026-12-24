@@ -27,6 +27,7 @@ extract_run() {
 	awk -v want="$1" '
 		$0 ~ "^      - name: " { if (on && run) exit; name=$0; sub(/^      - name: /, "", name); on=(name==want); run=0; next }
 		on && $0 == "        run: |" { run=1; next }
+		!run && on && /^        run: / { sub(/^        run: /, "", $0); print; exit }
 		run && /^          / { sub(/^          /, "", $0); print }
 	' "$2"
 }
@@ -57,7 +58,7 @@ if grep -q 'image-identity.sh resolve-base-image --tag "\$UPSTREAM_TAG"' "$TW" &
 else
 	bad "verify/publish jobs: base image resolution/build arg contract incomplete"
 fi
-if grep -q 'built tag=\$UPSTREAM_TAG commit=\$UPSTREAM_SHA' "$TW" && grep -Fq -- '- upstream commit: \`$UPSTREAM_SHA\`' "$TW" && ! grep -Fq -- '- upstream commit: \`$UPSTREAM_COMMIT\`' "$TW"; then
+if grep -q 'built tag=\$UPSTREAM_TAG commit=\$UPSTREAM_SHA' "$ROOT/scripts/ci/check-upstream-drift.sh" && grep -Fq -- '- upstream commit: \`$UPSTREAM_SHA\`' "$TW" && ! grep -Fq -- '- upstream commit: \`$UPSTREAM_COMMIT\`' "$TW"; then
 	ok "publish jobs: pre-push drift check uses exported upstream identity"
 else
 	bad "publish jobs: pre-push drift check uses unavailable/ambiguous upstream commit variable"
@@ -77,7 +78,6 @@ if grep -q 'needs: \[precheck, verify, ai-gate\]' "$TW" && grep -q 'group: ghcr-
 else
 	bad "publish job: publish gating/concurrency/drift checks incomplete"
 fi
-# --- test-image triggers and publish gate: no schedule path ---
 tw_events_of() {
 	awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$1" |
 		awk '/^  [^[:space:]][^:]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' |
@@ -214,7 +214,6 @@ if ! grep -q 'upstream.lock' "$VERIFY" && grep -Fq 'EXPECTED_UPSTREAM_COMMIT is 
 else
 	bad "verify.sh: upstream snapshot source contract incomplete"
 fi
-# --- unified build/verify gate shared by test-image/candidate and legacy release-image (quarantined) ---
 if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-upstream-selection.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
 	ok "verify.sh: unified gate covers file size, decisions, helper tests, patch boundary, tests, race and vet"
 else
@@ -236,7 +235,6 @@ if grep -Fq 'image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$RW" &
 else
 	bad "release workflow: base image or manifest gate weaker than test workflow"
 fi
-# --- workflow channel permissions and isolation ---
 top_perms() {
 	awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1"
 }
@@ -502,13 +500,15 @@ else
 	bad "detect: expected changed=true for newer tag (got $(field "$out" changed))"
 fi
 TW_DRIFT="$TMP/test-drift"
-mkdir -p "$TW_DRIFT/scripts"
+mkdir -p "$TW_DRIFT/scripts/ci"
+cp "$ROOT/scripts/ci/check-upstream-drift.sh" "$TW_DRIFT/scripts/ci/check-upstream-drift.sh"
+chmod +x "$TW_DRIFT/scripts/ci/check-upstream-drift.sh"
 extract_run "Re-check upstream for drift before push" "$TW" > "$TW_DRIFT/drift.sh"
 cat > "$TW_DRIFT/scripts/detect-upstream.sh" <<'DRIFT_FAKE'
 #!/bin/sh
 printf '%s\n' "${FAKE_DETECT_OUT:?}"
 DRIFT_FAKE
-chmod +x "$TW_DRIFT/scripts/detect-upstream.sh"
+chmod +x "$TW_DRIFT/scripts/detect-upstream.sh" "$TW_DRIFT/scripts/ci/check-upstream-drift.sh"
 run_drift_step() {
 	: > "$TW_DRIFT/out"
 	(cd "$TW_DRIFT" && GITHUB_OUTPUT="$TW_DRIFT/out" UPSTREAM_TAG="$1" UPSTREAM_SHA="$2" \
