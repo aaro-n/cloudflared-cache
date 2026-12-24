@@ -604,6 +604,9 @@ else bad "workflows: push concurrency groups missing"; fi
 if grep -q "EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml" && grep -q "REQUIRE_EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml"; then
 	ok "workflows: release assemble expected-commit gate present"
 else bad "workflows: release assemble expected-commit gate missing"; fi
+if grep -A8 'name: Resolve upstream tag and commit' "$ROOT/.github/workflows/release-image.yml" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
+	ok "workflows: release upstream resolution passes GH_TOKEN to detect-upstream"
+else bad "workflows: release upstream resolution missing GH_TOKEN"; fi
 for wf in pipeline.yml; do
 	if grep -q "image-identity.sh publish" "$ROOT/.github/workflows/$wf" && grep -q "image-identity.sh verify-bundle" "$ROOT/scripts/ci/verify-image-bundle.sh" && grep -q 'BUILD_MANIFEST_SHA256="' "$ROOT/.github/workflows/$wf" && grep -q 'BINARY_SHA256="' "$ROOT/.github/workflows/$wf"; then
 		ok "workflows: $wf uses shared identity verification and new label args"

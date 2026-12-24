@@ -85,6 +85,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_REV: ${{ steps.preflight.outputs.cache_rev }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           REPO="https://github.com/cloudflare/cloudflared"

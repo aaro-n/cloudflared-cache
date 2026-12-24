@@ -2,6 +2,13 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-24：release-image 上游解析 GH_TOKEN 修复
+
+- 现象：远程 `release-image` workflow_dispatch run `51592663183`（commit `cae48b7`）在 `check` 任务的 “Resolve upstream tag and commit” 步骤失败；`pipeline` push main run `51581472359` 成功。
+- 根因：`scripts/detect-upstream.sh` 已改为通过 `gh api` 查询 GitHub Releases 校验正式发布状态，但 legacy `.github/workflows/release-image.yml` 该步骤只传了 `EVENT_NAME`/`REF_NAME`/`INPUT_REV`，未传 `GH_TOKEN`；`pipeline.yml` 的 precheck 已正确传入。
+- 修复：在 `release-image.yml` 的 “Resolve upstream tag and commit” 步骤 env 增加 `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`；`scripts/test-ci-scripts.sh` 增加工作流契约断言，防止再次遗漏。
+- 验证：`js-yaml` 解析 `pipeline.yml`/`release-image.yml`/`dependabot.yml` 均 OK；`test-ci-scripts.sh`、`test-ci-build-flow.sh`、`test-ci-release-workflow.sh`、`test-ci-pipeline.sh`、`test-ci-release-latest-guard.sh` 均退出码 0；`git diff --check` 通过。真实 GitHub Actions 需在推送后复验。
+
 ## 2026-12-24：残留边界修复验证（非 Linux 安全打开、门控顺序、文档计数）
 
 - 项目基线：分支 `t6-integration`，HEAD `115189d` + 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行远端写操作（推送见后续维护操作）。
