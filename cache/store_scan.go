@@ -138,7 +138,11 @@ func walkStoreDepth(fs storeFS, root string, depth int, fn func(string, os.DirEn
 	}
 	for _, entry := range entries {
 		path := filepath.Join(root, entry.Name())
-		if entry.IsDir() {
+		isDir, err := storeEntryIsDir(fs, path, entry)
+		if err != nil {
+			return err
+		}
+		if isDir {
 			if err := walkStoreDepth(fs, path, depth+1, fn); err != nil {
 				return err
 			}
@@ -151,6 +155,39 @@ func walkStoreDepth(fs storeFS, root string, depth int, fn func(string, os.DirEn
 	return nil
 }
 
+// storeEntryIsDir resolves DT_UNKNOWN directory entries with lstat (Envoy
+// directory iterator pattern) so an unknown type is never treated as a plain
+// file. A symlink to a directory is not followed.
+func storeEntryIsDir(fs storeFS, path string, entry os.DirEntry) (bool, error) {
+	if t := entry.Type(); t != 0 {
+		return t.IsDir(), nil
+	}
+	info, err := fs.lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return info.IsDir(), nil
+}
+
+// storeEntryIsRegular resolves DT_UNKNOWN entries with lstat before the caller
+// decides to read or remove them.
+func storeEntryIsRegular(fs storeFS, path string, entry os.DirEntry) (bool, error) {
+	if t := entry.Type(); t != 0 {
+		return t.IsRegular(), nil
+	}
+	info, err := fs.lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
 func recoverMetadataFile(
 	ctx context.Context,
 	fs storeFS,
@@ -160,7 +197,11 @@ func recoverMetadataFile(
 	path string,
 	entry os.DirEntry,
 ) error {
-	if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+	regular, err := storeEntryIsRegular(fs, path, entry)
+	if err != nil {
+		return err
+	}
+	if !regular || !strings.HasSuffix(entry.Name(), ".json") {
 		return removeStorePath(fs, path, report, &report.RemovedMetadata)
 	}
 
@@ -240,7 +281,11 @@ func cleanupBodyFile(
 	path string,
 	entry os.DirEntry,
 ) error {
-	if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".body") {
+	regular, err := storeEntryIsRegular(fs, path, entry)
+	if err != nil {
+		return err
+	}
+	if !regular || !strings.HasSuffix(entry.Name(), ".body") {
 		return removeStorePath(fs, path, report, &report.RemovedBodies)
 	}
 	rel, err := filepath.Rel(layout.bodyRoot(), path)
@@ -299,6 +344,13 @@ func readStoredMetadata(fs storeFS, path string) (storedMetadata, error) {
 		return storedMetadata{}, err
 	}
 	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return storedMetadata{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return storedMetadata{}, fmt.Errorf("%w: metadata is not a regular file", errMetadataInvalid)
+	}
 
 	data, err := io.ReadAll(io.LimitReader(file, maxRecoveryMetadataBytes+1))
 	if err != nil {
@@ -338,6 +390,13 @@ func hashStoreFile(ctx context.Context, fs storeFS, path string) ([32]byte, int6
 		return [32]byte{}, 0, err
 	}
 	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return [32]byte{}, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return [32]byte{}, 0, fmt.Errorf("%w: body is not a regular file", errStoreFSInvalid)
+	}
 
 	hash := sha256.New()
 	buf := make([]byte, 32*1024)

@@ -43,7 +43,9 @@ if [ -n "${UPSTREAM_COMMIT:-}" ] && [ "$UPSTREAM_COMMIT" != "$EXPECTED_COMMIT" ]
 	exit 1
 fi
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
-export GOSUMDB="${GOSUMDB:-off}"
+# CI default keeps module checksum verification enabled. Offline/local runs may
+# override GOSUMDB=off explicitly instead of weakening the default gate.
+export GOSUMDB="${GOSUMDB:-sum.golang.org}"
 
 # Offline helper tests must not inherit build identity exported by CI
 # (GITHUB_ENV). They also sanitize this internally; pass a clean env here so
@@ -74,6 +76,14 @@ run_isolated sh ./scripts/test-ci-pipeline.sh
 echo "== helper Go tests =="
 go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/strictjson.go scripts/buildmanifest/main_test.go
 go test -count=1 scripts/imageidentity/main.go scripts/imageidentity/main_test.go
+go test -count=1 \
+	scripts/decisioncheck/main.go \
+	scripts/decisioncheck/model.go \
+	scripts/decisioncheck/parse.go \
+	scripts/decisioncheck/markdown.go \
+	scripts/decisioncheck/validate.go \
+	scripts/decisioncheck/checks.go \
+	scripts/decisioncheck/main_test.go
 echo "== candidaterecord module =="
 (
 	cd scripts/candidaterecord

@@ -231,6 +231,7 @@ D58 实现的静态结构化日志字段（不包含路径、完整 query、Cook
 - **初始化失败**：目录不可用、权限不足、恢复失败等存储类错误记录 WARN（`event=cache_disabled reason=store_init_failed`）并禁用缓存；Tunnel 继续 passthrough，不阻止启动（LIFE-002）。
 - **关闭（SIGTERM）**：先停止新请求进入缓存（新请求直接 passthrough），再有界等待在途写入排空（上限 10s）并清理 `tmp/`；超时记录 `cache_close result=incomplete reason=timeout`，遗留临时文件由下次启动恢复清理（LIFE-003）。
 - 关闭排空依赖进程在退出前等待 orchestrator（`patches/0006` 将 `WaitForShutdown` 加入进程 wait group）；若进程被强制终止，行为等同于崩溃，下次启动恢复负责清理。
+- `--cache-config` 可在 `cloudflared tunnel --cache-config <file> run ...` 或 `cloudflared tunnel run --cache-config <file> ...` 中指定；两种形式均由 `patches/0006` 注册。
 
 ## 7. 升级与回滚
 

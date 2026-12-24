@@ -58,9 +58,7 @@ func newStoreFS() storeFS {
 		stat:      os.Stat,
 		lstat:     os.Lstat,
 		freeBytes: statfsFreeBytes,
-		open: func(path string) (storeReadFile, error) {
-			return os.Open(path)
-		},
+		open:      openStoreReadFile,
 	}
 }
 
@@ -69,6 +67,23 @@ func (fs storeFS) valid() bool {
 		fs.remove != nil && fs.removeAll != nil && fs.syncDir != nil &&
 		fs.readDir != nil && fs.stat != nil && fs.lstat != nil && fs.open != nil &&
 		fs.freeBytes != nil
+}
+
+// ensurePlainDirectory creates dir and requires the resulting path to be a
+// plain directory (lstat, so a symlink is rejected). It is used for tmp/trash
+// and object directories before creating or renaming files inside them.
+func ensurePlainDirectory(fs storeFS, dir string) error {
+	if err := fs.mkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := fs.lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: target is not a plain directory", errStoreFSInvalid)
+	}
+	return nil
 }
 
 func syncDirectory(path string) error {

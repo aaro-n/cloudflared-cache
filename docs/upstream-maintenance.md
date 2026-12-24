@@ -10,7 +10,7 @@
 **本仓库不保留上游代码。**
 
 - 仓库内容：`cache/`、`patches/`、`scripts/`、`.github/`、`docs/`、`README.md`、`upstream.lock`。
-- 本地上游检出与组装产物放 `.build/`（git 忽略），不提交。
+- 本地上游检出与组装产物放 `.build/`（git 忽略），不提交。`.build/<tag>` 是本地历史快照/组装产物，不代表当前工作区验证状态；验证记录必须注明实际使用的基线，不得用旧 `.build/2026.12.0` 冒充当前版本验证。
 - `cache/` 是缓存引擎源码，**没有独立 `go.mod`**；组装时复制进上游模块，成为 `github.com/cloudflare/cloudflared/cache`。
 - 设计列出 5 个可能接入点；当前仓库有 6 个补丁文件（0001–0006），其中 `0002-config.patch` 已生成并应用；组装时用 `git apply` 应用到上游代码。
 - `cache/` 当前依赖白名单见 `docs/architecture.md` §2.1：标准库、`zerolog`、`prometheus/client_golang`、`gopkg.in/yaml.v3`；新增直接依赖须先更新依赖评估并确认。
@@ -38,7 +38,7 @@
 | `patches/0003-orchestration-config.patch` | `orchestration/config.go` | 仅增加 `Cache` 字段 |
 | `patches/0004-orchestrator.patch` | `orchestration/orchestrator.go` | engine 传递、`SetCache`、关闭排空与 `WaitForShutdown` |
 | `patches/0005-tunnel-config.patch` | `cmd/cloudflared/tunnel/configuration.go` | 仅创建/启动/注入 engine |
-| `patches/0006-tunnel-cmd.patch` | `cmd/cloudflared/tunnel/cmd.go` | 将 `orchestrator.WaitForShutdown()` 加入进程 `wg` |
+| `patches/0006-tunnel-cmd.patch` | `cmd/cloudflared/tunnel/cmd.go`、`cmd/cloudflared/tunnel/subcommands.go` | 将 `--cache-config` 注册到父命令与 `run` 子命令；将 `orchestrator.WaitForShutdown()` 加入进程 `wg` |
 | `cache/**` | — | 本项目维护，直接复制 |
 | `scripts/**`、`.github/**`、`docs/**`、`patches/**` | — | 本项目维护 |
 
@@ -227,7 +227,7 @@ jobs:
 环境变量（在仓库 secrets/vars 中配置）：
 
 - `GOPROXY=https://goproxy.cn,direct`（按 CI 网络环境调整）；
-- `GOSUMDB=off`（仅在无法访问 sumdb 时）。
+- `GOSUMDB=sum.golang.org`（CI 默认启用校验；仅在离线且无法访问 sumdb 时显式设为 `off`）。
 
 ## 6. 兼容性报告模板
 

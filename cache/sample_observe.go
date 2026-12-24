@@ -627,7 +627,7 @@ func (s *sampler) tick(now time.Time) {
 	s.lastSnapshot = now
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
-		s.log.Warn().Err(err).Msg("cache sample: marshal failed")
+		s.log.Warn().Str("event", "cache_sample_error").Msg("cache sample: marshal failed")
 		return
 	}
 	if s.out != "" {
@@ -644,7 +644,8 @@ func (s *sampler) tick(now time.Time) {
 			if errors.Is(err, errSamplerStopping) {
 				return
 			}
-			s.log.Warn().Err(err).Msg("cache sample: snapshot write failed")
+			// Never log err: os.PathError would expose the local snapshot path.
+			s.log.Warn().Str("event", "cache_sample_error").Msg("cache sample: snapshot write failed")
 		}
 	}
 	if s.stopping() {

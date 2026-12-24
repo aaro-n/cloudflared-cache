@@ -200,7 +200,20 @@ func (s *store) completeMetadataRetryClaimLocked(c ledgerClaim) bool {
 	if !ok || c.Kind != claimMetadataRetry || rec.Phase != ledgerPhaseRetiring {
 		return false
 	}
-	return s.finishMetadataRemovalLocked(rec)
+	if s.finishMetadataRemovalLocked(rec) {
+		return true
+	}
+	// Completion failed (for example a generation mismatch). Release the
+	// active claim and keep the record uncertain/faulted so it is isolated and
+	// cannot permanently occupy the single claim slot.
+	rec.ClaimKind = claimNone
+	rec.ClaimToken = 0
+	rec.MetaStateUncertain = true
+	if rec.Fault == ledgerFaultNone {
+		rec.Fault = ledgerFaultMetadataUnknown
+	}
+	s.refreshStoreFaultLocked()
+	return false
 }
 
 func (s *store) finishMetadataRemovalLocked(rec *ledgerRecord) bool {
@@ -268,6 +281,9 @@ func (s *store) completeBodyCleanupClaimLocked(c ledgerClaim) bool {
 		return false
 	}
 	if rec.Phase != ledgerPhaseRetired && rec.Phase != ledgerPhaseCleanupPending {
+		rec.ClaimKind = claimNone
+		rec.ClaimToken = 0
+		rec.CleanupInRetry = true
 		return false
 	}
 	s.subUsageLocked(rec.BodyLength)

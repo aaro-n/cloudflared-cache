@@ -23,6 +23,7 @@ func (s *store) resetCapacityLocked() {
 	s.quotaBlocked = false
 	s.trashRetry = make(map[string]int64)
 	s.bodyRetry = make(map[string]bodyDeletion)
+	s.probePath = ""
 }
 
 func (s *store) writableState() bool {
@@ -699,9 +700,24 @@ func (s *store) retryLedgerBodyCleanup(ctx context.Context) error {
 	return nil
 }
 
-// probeWritable verifies that a small write is allowed. A probe whose cleanup
-// fails is not counted as success.
+// probeWritable verifies that a small write is allowed. If deleting the probe
+// fails, its path is remembered and the next probe retries that deletion before
+// creating anything new, so a repeatedly failing cleanup cannot grow the tmp
+// directory without bound.
 func (s *store) probeWritable() bool {
+	s.mu.Lock()
+	pending := s.probePath
+	s.mu.Unlock()
+	if pending != "" {
+		if err := s.fs.remove(pending); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+		s.mu.Lock()
+		if s.probePath == pending {
+			s.probePath = ""
+		}
+		s.mu.Unlock()
+	}
 	file, err := s.fs.createTemp(s.layout.tmpDir(), "probe-*.tmp")
 	if err != nil {
 		return false
@@ -710,5 +726,11 @@ func (s *store) probeWritable() bool {
 	_, writeErr := file.Write([]byte{'x'})
 	closeErr := file.Close()
 	removeErr := s.fs.remove(name)
+	if removeErr != nil && !os.IsNotExist(removeErr) {
+		s.mu.Lock()
+		s.probePath = name
+		s.mu.Unlock()
+		return false
+	}
 	return writeErr == nil && closeErr == nil && removeErr == nil
 }

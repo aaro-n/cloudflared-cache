@@ -312,6 +312,38 @@ summary_budget_case "oversized filename" "$TMP/summary-filename.json"
 jq -n '{patched_files: [{filename:"a.go",patch:("x" * 6001)}]}' > "$TMP/summary-patch.json"
 summary_budget_case "oversized patched file diff" "$TMP/summary-patch.json"
 
+# --- Truncated upstream summary is fail-closed before the API call ---
+reset_gate
+printf '%s\n' '{"status":"ahead","ahead_by":200,"total_commits":200,"commits":[],"files":[],"file_count":0,"patched_files":[],"truncated":true,"truncation_reason":"summary exceeded total byte budget"}' > "$TMP/summary-truncated.json"
+SUMMARY_FILE="$TMP/summary-truncated.json"
+set_model_response '{"result":"PASS","reason":"must not be used"}'
+if [ "$(run_and_validate "truncated change summary")" = "UNCERTAIN" ] && [ ! -s "$LOG" ]; then
+	ok "AI gate: truncated upstream summary rejected before API call"
+else
+	bad "AI gate: truncated upstream summary reached API call"
+fi
+
+# --- Upstream change summary total byte budget and truncation marker ---
+SUM_BIN="$TMP/sumbin"
+mkdir -p "$SUM_BIN"
+cat > "$SUM_BIN/gh" <<'FAKE_GH'
+#!/bin/sh
+cat "${FAKE_COMPARE_FILE:?}"
+FAKE_GH
+chmod +x "$SUM_BIN/gh"
+big_compare="$TMP/big-compare.json"
+jq -n '{status:"ahead",ahead_by:150,total_commits:150,commits:[],files:[range(0;150) | {filename:(("cmd/cloudflared/tunnel/" + ("x" * 500)) + "-" + tostring)}]}' > "$big_compare"
+big_summary="$(env -i PATH="$SUM_BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
+	GH_TOKEN="test-token" FAKE_COMPARE_FILE="$big_compare" \
+	sh ./scripts/upstream-change-summary.sh 2026.12.1 2026.12.3 2>"$ERR")"
+big_size="$(printf '%s' "$big_summary" | wc -c | tr -d ' ')"
+if [ "$big_size" -le 65536 ] &&
+	printf '%s' "$big_summary" | jq -e '.truncated == true and (.truncation_reason | type) == "string" and (.files | length) <= 50' >/dev/null 2>&1; then
+	ok "upstream summary: oversized compare output is byte-bounded with truncation marker"
+else
+	bad "upstream summary: byte budget/truncation marker missing (size=$big_size): $(cat "$ERR")"
+fi
+
 # --- Project patch input budget ---
 FAKE_ROOT="$TMP/fakeroot"
 mkdir -p "$FAKE_ROOT/scripts" "$FAKE_ROOT/patches"

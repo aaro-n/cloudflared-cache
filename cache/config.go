@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"time"
 )
@@ -279,21 +278,19 @@ func (c Config) Validate() error {
 			add("ADMIN-001", "admin listen %q is not loopback and no token_file is set", c.Admin.Listen)
 		}
 		if c.Admin.TokenFile != "" {
-			info, err := os.Stat(c.Admin.TokenFile)
-			if err != nil {
-				add("ADMIN-001", "admin token_file %q is not readable: %v", c.Admin.TokenFile, err)
-			} else {
-				if !info.Mode().IsRegular() {
-					add("ADMIN-001", "admin token_file %q must be a regular file", c.Admin.TokenFile)
-				}
+			// Open with the same safe open/fstat path as other config inputs:
+			// a FIFO or device must never block startup validation, and a
+			// symlink is not followed. The opened fd is closed without reading.
+			f, info, reason := openRegularInput(c.Admin.TokenFile)
+			switch {
+			case reason == "not a regular file":
+				add("ADMIN-001", "admin token_file %q must be a regular file", c.Admin.TokenFile)
+			case reason != "":
+				add("ADMIN-001", "admin token_file %q is not readable: %s", c.Admin.TokenFile, reason)
+			default:
+				_ = f.Close()
 				if info.Mode().Perm()&0o077 != 0 {
 					add("ADMIN-001", "admin token_file %q must not be group/world accessible; use chmod 600", c.Admin.TokenFile)
-				}
-				f, err := os.Open(c.Admin.TokenFile)
-				if err != nil {
-					add("ADMIN-001", "admin token_file %q is not readable: %v", c.Admin.TokenFile, err)
-				} else {
-					f.Close()
 				}
 			}
 		}

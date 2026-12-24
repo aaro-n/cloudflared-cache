@@ -60,3 +60,18 @@ diff --git a/cmd/cloudflared/tunnel/cmd.go b/cmd/cloudflared/tunnel/cmd.go
 +			Usage: "Path to a standalone cache configuration file (YAML).",
 +		},
  		credentialsFileFlag,
+
+diff --git a/cmd/cloudflared/tunnel/subcommands.go b/cmd/cloudflared/tunnel/subcommands.go
+--- a/cmd/cloudflared/tunnel/subcommands.go
++++ b/cmd/cloudflared/tunnel/subcommands.go
+@@ -718,6 +718,10 @@ func newPostQuantumFlag(shouldHide bool) *altsrc.BoolFlag {
+ func buildRunCommand() *cli.Command {
+ 	//nolint: prealloc
+ 	cliFlags := []cli.Flag{
++		&cli.StringFlag{
++			Name:  cacheConfigFlagName,
++			Usage: "Path to a standalone cache configuration file (YAML).",
++		},
+ 		credentialsFileFlag,
+ 		credentialsContentsFlag,
+ 		newPostQuantumFlag(false),

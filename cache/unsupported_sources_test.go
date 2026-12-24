@@ -123,20 +123,14 @@ func TestF1B2UnsupportedProbeRuleYAML(t *testing.T) {
 	}
 }
 
-// TestF1B2JSONAllowCookiePublicRejected pins the accepted source difference:
-// allow_cookie_public is expressible only in YAML rules, not in rules JSON.
-// The JSON parser rejects unknown fields, so this must be config_invalid, not a
-// silent ignore and not config_unsupported.
-func TestF1B2JSONAllowCookiePublicRejected(t *testing.T) {
+// TestF1B2JSONAllowCookiePublicUnsupported pins CC-26: JSON and YAML both parse
+// the abandoned allow_cookie_public field and classify an explicit true as
+// config_unsupported (never silently ignored and never re-enabled).
+func TestF1B2JSONAllowCookiePublicUnsupported(t *testing.T) {
 	res, out := runUnsupportedSetup(t, map[string]string{
 		"TUNNEL_CACHE_RULES": `[{"name":"r","path_prefix":"/r/","allow_cookie_public":true}]`,
 	})
-	if res.Disabled != DisabledConfigInvalid {
-		t.Fatalf("reason=%q, want %q", res.Disabled, DisabledConfigInvalid)
-	}
-	if strings.Contains(out, `"reason":"config_unsupported"`) {
-		t.Fatalf("unknown JSON field must be a parse error, not unsupported: %s", out)
-	}
+	assertUnsupported(t, res, out, FeatureAllowCookiePublic)
 }
 
 // TestF1B2ValidationErrorBeatsUnsupportedCombos covers D1 boundary combinations:

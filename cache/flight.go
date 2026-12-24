@@ -15,6 +15,10 @@ const defaultMaxFlightWaiters = 256
 // not stall its waiters forever; they fall through to their own origin fetch.
 const flightWaitCap = 30 * time.Second
 
+// flightWaitTimeout is the runtime wait bound. It equals flightWaitCap in
+// production; tests may shorten it to exercise follower timeout deterministically.
+var flightWaitTimeout = flightWaitCap
+
 // flightKind is the caller's role for one object identity.
 type flightKind int
 

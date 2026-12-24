@@ -16,6 +16,8 @@
 
 `--cache-config ""` 视为未设置；选中文件读取或解析失败按 D55 禁用 Cache，**不回退**另一选择器。
 
+`--cache-config` 同时注册在 `tunnel` 父命令与 `run` 子命令上：`cloudflared tunnel --cache-config <file> run ...` 与 `cloudflared tunnel run --cache-config <file> ...` 两种形式均可用（`patches/0006`）。
+
 **字段合并**（低到高）：
 
 1. 内置默认值；
@@ -279,6 +281,7 @@ cache:
 | `admin.enabled=true` 且 listen 非 loopback 且无 token | Warn `reason=config_invalid`；禁用 Cache |
 | `admin.listen` host 为空（如 `:8080`，监听所有接口） | 视为非 loopback，必须配置 token，否则 Warn + 禁用 Cache |
 | `admin.token_file` 存在但不可读 | Warn `reason=config_invalid`；禁用 Cache |
+| `admin.token_file` 为符号链接/FIFO/设备等非普通文件 | Warn `reason=config_invalid`；禁用 Cache；不会因 FIFO 打开而阻塞启动 |
 | `admin.token_file` 权限含 group/world 可访问位 | Warn `reason=config_invalid`；禁用 Cache（要求 `chmod 600`） |
 | 规则名为空或重复 | Warn `reason=config_invalid`；禁用 Cache |
 | 任何规则（简单模式、JSON、YAML 均如此）未设置 `path_prefixes` 和 `paths` | Warn `reason=config_invalid`；禁用 Cache |

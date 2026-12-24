@@ -2,6 +2,33 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-24：批次 5–7 修复验证（CC-05～CC-28 剩余项）
+
+- 项目基线：分支 `t6-integration`，HEAD `2c7eaa9ba4a6beb6b5f4746f4505fa6a314431a9`（批次 0–4 已提交）+ 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push/reset，未访问 VPS、GitHub Actions、GHCR 或 Release。
+- 上游/工具链：`cache/` 测试在 `/tmp/cfc-cc-rem` 临时副本执行（复制 `.build/2026.12.2` 的 `go.mod`/`go.sum` 与当前 `cache/`），`GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=sum.golang.org`；组装 CLI 验证以 `.build/2026.12.2` 当前工作副本构建（同步当前 `cache/`），`.build/2026.12.0` 历史快照未修改。
+- CC-05（`tunnel run --cache-config`）：`patches/0006-tunnel-cmd.patch` 同时在 `cmd/cloudflared/tunnel/cmd.go` 与 `subcommands.go` 注册 `--cache-config`（`run` 子命令以 `&cli.StringFlag` 注册）；`scripts/check-patch-boundary.sh` 白名单与 `scripts/make-patches.sh` 已更新；`git apply --check` 对 `.build/2026.12.2` HEAD 基线干净通过；真实组装二进制 `tunnel --help` 与 `tunnel run --help` 均显示 `--cache-config value`。
+- CC-11（非 Linux 平台门控）：`cache/platform.go` + `cache/setup.go` 在 `SetupWithSources` 统一入口判断平台，非 Linux 返回 `config_unsupported`/`platform_unsupported` + WARN，不触碰配置/statfs/store；`TestCC11PlatformGate` 覆盖 linux/windows/darwin；`GOOS=windows GOARCH=amd64` 与 `GOOS=darwin GOARCH=amd64` 构建 `./cache/...` 均通过。
+- CC-12/CC-15（文件系统边界）：新增 Linux `safe_open_linux.go`/`store_open_linux.go`（`O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC` + 打开后 `fstat` 普通文件校验）与非 Linux fallback；`config_file.go`、`rules.go`、`env.go`（含 `CLOUDFLARED_CACHE_CONFIG`）改为安全打开并拒绝符号链接/FIFO/非普通文件且错误不含本地路径；`config.go` 的 `admin.token_file` 校验也改为安全打开，FIFO/符号链接不会阻塞启动；`store_fs.go` 新增普通目录校验（tmp/meta/body/trash），`store_scan.go` 对 `DT_UNKNOWN` 使用 `lstat` 回退，`store_reader.go`/`store_scan.go`/`store_publish_backup.go` 增加打开后类型校验。
+- CC-13/CC-14/CC-24（文档校正）：`docs/security.md` 明确 stale serving 未实现（401/403/404/410 为未来约束）、Metrics 已 Abandoned、符号链接/FIFO 防护的实际实现与配置边界；`AGENTS.md` 对齐 D55 配置错误语义；`docs/config-reference.md`、`docs/operations.md`、`patches/README.md`、`docs/upstream-maintenance.md` 补充两种 `--cache-config` 形式、0006 双目标与 `.build` 历史快照边界；`docs/review/cc-remaining-issues.md` 更新处理状态。
+- 其余低优先级修复：CC-16 记住未清理 probe 路径并有界重试；CC-17 采样失败日志使用静态事件不输出本地路径；CC-18 `scripts/verify.sh` 默认 `GOSUMDB=sum.golang.org`；CC-19 `upstream-change-summary.sh` 增加 64 KiB 总预算与确定性截断标记，AI Gate 对 `truncated:true` 直接 `UNCERTAIN`；CC-20 复核 AI Gate 清洗并补控字符/长度测试；CC-22/23 文档标注 `.build` 快照边界并保持 0006 无 index 行；CC-26 JSON/YAML `allow_cookie_public` 均显式拒绝；CC-27 ledger claim 完成失败时释放/隔离 claim；CC-28 补齐 `classifyWriteError` 分类测试、`verify.sh` 接入 `scripts/decisioncheck` 测试与 `cache/import_boundary_test.go` import 边界测试。
+- 新增/更新测试：`cache/cc_remaining_test.go`（平台门控、配置/rules/admin token 符号链接与 FIFO、store 符号链接/FIFO、DT_UNKNOWN、probe 有界清理、采样日志不泄漏路径、Engine+Store 端到端旁路、Set-Cookie/private/no-store 不落盘、/fileserver 零读写、日志敏感值、singleflight follower 超时旁路、CC-26/27/28）、`cache/import_boundary_test.go`、`cache/unsupported_sources_test.go`；`scripts/test-ci-ai-gate.sh` 新增截断 summary fail-closed 与总预算/截断标记断言。
+- 执行的检查与结果：
+  - `gofmt -l cache scripts/candidaterecord scripts/decisioncheck`：无输出
+  - `go -C /tmp/cfc-cc-rem test -count=1 ./cache/...`（临时副本）：PASS（`ok`，1.007s）
+  - `go -C /tmp/cfc-cc-rem test -race -count=1 ./cache/...`：PASS（`ok`，3.414s）
+  - `go -C /tmp/cfc-cc-rem vet ./cache/...`：PASS（无输出）
+  - `go -C /tmp/cfc-cc-rem test -count=1 -cover ./cache/...`：PASS，coverage 85.3%
+  - 定向 `-run 'CC11|CC12|CC16|CC17|CC25|CC26|CC27|CC28|ImportBoundary' -v`：全部 PASS
+  - `GOOS=windows GOARCH=amd64 go build ./cache/...`、`GOOS=darwin GOARCH=amd64 go build ./cache/...`：PASS
+  - 组装二进制构建与 CLI 检查：`BUILD_OK`，`tunnel --help` 与 `tunnel run --help` 均含 `--cache-config value`
+  - `sh scripts/test-ci-ai-gate.sh` / `test-ci-scripts.sh` / `test-ci-pipeline.sh` / `test-ci-build-flow.sh` / `test-ci-upstream-selection.sh` / `test-ci-upstream-watch.sh` / `test-ci-candidate-workflow.sh` / `test-ci-release-workflow.sh` / `test-ci-release-latest-guard.sh`：全部退出码 0
+  - `sh scripts/check-decisions.sh`：PASS；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`
+  - `go run ./scripts/filesize/main.go`：`file-size OK`（31 个既有 warning，0 FAIL）
+  - `go test -count=1 scripts/decisioncheck/main.go scripts/decisioncheck/model.go scripts/decisioncheck/parse.go scripts/decisioncheck/markdown.go scripts/decisioncheck/validate.go scripts/decisioncheck/checks.go scripts/decisioncheck/main_test.go`：PASS（`ok`，0.014s）
+  - `go -C scripts/candidaterecord test -count=1 ./...`：PASS（`ok`，25.077s）；`go -C scripts/candidaterecord vet ./...`：PASS
+  - `node` + `js-yaml` 解析 `pipeline.yml`、`release-image.yml`、`dependabot.yml`：OK；`git diff --check`：通过
+- 状态与边界：CC-05、CC-11、CC-12/CC-15、CC-13/CC-14/CC-24、CC-16～CC-20、CC-22～CC-28 本地实现/文档/离线证据完成；CC-21 仍存档等待决策；CC-26/CC-27 保留设计边界说明。**未在真实 GitHub Actions/GHCR/VPS 上验证**；0.1.0 验收阻塞项保持 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描，以及真实 Actions/GHCR/Release 对本次修改的复验），未以本地测试冒充外部环境验证。
+
 ## 2026-12-24：批次 4 修复验证（CC-06～CC-10 发布链路与供应链安全）
 
 - 项目基线：分支 `t6-integration`，HEAD `161e77fb753e89063a24bde7510c1d8b22b75908`（批次 0–3 本地提交）+ 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push，未访问 VPS/GitHub Actions/GHCR/Release。

@@ -22,6 +22,15 @@ func metadataBackupPath(fs storeFS, layout objectLayout, metaPath string) (strin
 		}
 		return "", err
 	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		_ = file.Close()
+		return "", statErr
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return "", fmt.Errorf("%w: metadata is not a regular file", errStoreFSInvalid)
+	}
 	data, readErr := io.ReadAll(io.LimitReader(file, maxRecoveryMetadataBytes+1))
 	closeErr := file.Close()
 	if readErr != nil {

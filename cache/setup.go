@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"runtime"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -81,6 +82,12 @@ func SetupWithSources(ctx context.Context, log zerolog.Logger, getenv func(strin
 
 	if !requestedWithSources(mainPresent, standaloneSelected, getenv) {
 		return SetupResult{}
+	}
+	// D52/D57: non-Linux platforms are disabled at the unified setup entry
+	// before any config file, statfs or store operation. The tunnel continues
+	// in passthrough (D55).
+	if res, disabled := setupPlatformGate(runtime.GOOS, log, sources); disabled {
+		return res
 	}
 
 	cfg := DefaultConfig()

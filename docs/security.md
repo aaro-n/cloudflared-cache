@@ -27,7 +27,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 不同用户共享同一对象 | 缓存键不包含用户身份，因此只允许无身份请求参与；不得缓存身份相关响应 |
 | singleflight 把 leader 的私有结果给等待者 | 只有通过无身份准入的 key 才进入 flight；不可缓存响应让等待者各自回源 |
 | 媒体删除后仍可访问 | `/fileserver` 默认关闭且 0.1.0 不提供 `assume_public_media` opt-in（显式启用会禁用 Cache）；当前无运行时 PURGE/BAN/主动探测，删除后的残留只能依赖 TTL/重启清理与人工删缓存目录 |
-| 认证错误被 stale 隐藏 | 401/403/404/410 永不 stale |
+| 认证错误被 stale 隐藏 | 当前 stale serving 未实现（T8 已 `Abandoned`，不返回 stale 响应）；若未来重新纳入，401/403/404/410 永不 stale |
 
 ### 2.2 缓存键污染 / 缓存欺骗
 
@@ -79,7 +79,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 威胁 | 缓解 |
 | --- | --- |
 | 路径穿越 | 文件名只由哈希、generation、固定后缀组成；不使用用户输入拼接路径 |
-| 符号链接攻击 | 创建目录 0700；写入前 `Lstat` 拒绝符号链接；不跟随缓存目录内链接 |
+| 符号链接/特殊文件攻击 | 创建目录 0700 并用 `lstat` 校验为普通目录；Linux 运行期打开 body/metadata/配置/rules 使用 `O_NOFOLLOW\|O_NONBLOCK` 后 `fstat` 校验普通文件（符号链接/FIFO/设备立即拒绝）；恢复扫描遇 `DT_UNKNOWN` 用 `lstat` 回退；非 Linux 按 D52 禁用 Cache |
 | 磁盘耗尽 | max_size、max_object_size、低水位停止写入；淘汰有界 |
 | 权限过宽 | 缓存目录仅 cloudflared 用户可读写；容器挂载最小权限 |
 | 崩溃留下半成品 | 临时文件 + 原子 rename；启动清理；元数据 schema 校验 |
@@ -91,7 +91,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | Cookie/Authorization 泄漏 | 不记录请求头；只记录 key hash、脱敏 host、状态、耗时 |
 | 签名 URL 参数泄漏 | 不记录完整 query；只记录 query hash |
 | Body 泄漏 | 永不记录 Body |
-| 指标高基数/隐私 | 只用枚举标签；禁止 URL、用户 ID、token |
+| 指标高基数/隐私 | 完整 Metrics 已 `Abandoned`，当前不注册缓存指标；若未来重新纳入，只用枚举标签，禁止 URL、用户 ID、token |
 | 错误信息泄漏内部路径 | 对外错误统一化；详细原因只进脱敏日志 |
 
 ### 2.8 配置与运维
@@ -99,6 +99,7 @@ cloudflared-cache 是共享缓存，不是客户端私有缓存。任何“某�
 | 威胁 | 缓解 |
 | --- | --- |
 | 环境变量注入恶意规则 | JSON 严格解析、未知字段失败、规则大小上限、启动校验 |
+| 配置文件 FIFO/符号链接阻塞或越界读取 | 独立配置/rules/admin token 文件经安全打开后 `fstat` 拒绝非普通文件；FIFO 不阻塞启动，符号链接不被跟随 |
 | 正则/通配符 DoS | 第一版不支持用户正则；路径前缀按字面量边界匹配 |
 | 管理 token 进入镜像/仓库 | 使用 secret/文件挂载；`.env` 不提交；文档提醒 |
 | 上游供应链 | 锁定上游 commit；同步 CI 审查 diff；依赖漏洞扫描；不自动合并 |

@@ -28,7 +28,8 @@ config/configuration.go
 orchestration/config.go
 orchestration/orchestrator.go
 cmd/cloudflared/tunnel/configuration.go
-cmd/cloudflared/tunnel/cmd.go"
+cmd/cloudflared/tunnel/cmd.go
+cmd/cloudflared/tunnel/subcommands.go"
 
 # Diff against the assembled tag's own upstream commit (HEAD), not the moving
 # upstream.lock baseline: auto-tracking a new tag must work, and upstream's own

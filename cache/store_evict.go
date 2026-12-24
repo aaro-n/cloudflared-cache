@@ -124,7 +124,7 @@ func (s *store) trashBody(key indexKey, generation uint64, bodyPath string, body
 	if err != nil {
 		return err
 	}
-	if err := s.fs.mkdirAll(s.layout.trashDir(), 0o700); err != nil {
+	if err := ensurePlainDirectory(s.fs, s.layout.trashDir()); err != nil {
 		s.queueBodyRetry(bodyDeletion{path: bodyPath, trashPath: trashPath, bytes: bodyLength, useTrash: true})
 		return nil
 	}
@@ -189,7 +189,7 @@ func (s *store) retryBodyDeletion(deletion bodyDeletion) {
 		return
 	}
 	if deletion.useTrash {
-		if err := s.fs.mkdirAll(s.layout.trashDir(), 0o700); err != nil {
+		if err := ensurePlainDirectory(s.fs, s.layout.trashDir()); err != nil {
 			return
 		}
 		if err := s.fs.rename(deletion.path, deletion.trashPath); err != nil {

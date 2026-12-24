@@ -22,6 +22,7 @@ const (
 	FeatureAssumePublicMedia     UnsupportedFeature = "assume_public_media"
 	FeatureCloudflareTTL         UnsupportedFeature = "cloudflare_ttl"
 	FeatureAnonymousOnlyDisabled UnsupportedFeature = "anonymous_only_false"
+	FeaturePlatformUnsupported   UnsupportedFeature = "platform_unsupported"
 )
 
 // ExplicitUnsupported returns the first explicitly requested unimplemented

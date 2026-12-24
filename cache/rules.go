@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 	"time"
 )
@@ -59,18 +59,25 @@ func ParseRulesJSON(data []byte, inline bool) ([]Rule, []string, error) {
 	return rules, warnings, nil
 }
 
-// ParseRulesFile reads and parses a JSON rules file.
+// ParseRulesFile reads and parses a JSON rules file. It uses the same safe
+// open/fstat path as the standalone YAML config: non-regular files (FIFO,
+// directory, device) and symlinks are rejected without being followed, and
+// error text never includes the local path.
 func ParseRulesFile(path string) ([]Rule, []string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("CFG-007: read rules file %q: %w", path, err)
+	f, info, reason := openRegularInput(path)
+	if reason != "" {
+		return nil, nil, fmt.Errorf("CFG-007: read rules file: %s", reason)
 	}
+	defer func() { _ = f.Close() }()
 	if info.Size() > maxRulesBytes {
 		return nil, nil, fmt.Errorf("CFG-008: rules file is %d bytes, limit is %d", info.Size(), maxRulesBytes)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(f, maxRulesBytes+1))
 	if err != nil {
-		return nil, nil, fmt.Errorf("CFG-007: read rules file %q: %w", path, err)
+		return nil, nil, fmt.Errorf("CFG-007: read rules file: read failed")
+	}
+	if len(data) > maxRulesBytes {
+		return nil, nil, fmt.Errorf("CFG-008: rules file is %d bytes, limit is %d", len(data), maxRulesBytes)
 	}
 	return ParseRulesJSON(data, false)
 }
@@ -96,6 +103,7 @@ type jsonRule struct {
 	IgnoreOriginNoCache *bool      `json:"ignore_origin_no_cache"`
 	AnonymousOnly       *bool      `json:"anonymous_only"`
 	AssumePublicMedia   *bool      `json:"assume_public_media"`
+	AllowCookiePublic   *bool      `json:"allow_cookie_public"`
 	CloudflareTTL       string     `json:"cloudflare_ttl"`
 	Probe               *jsonProbe `json:"probe"`
 }
@@ -118,9 +126,11 @@ func (jr jsonRule) toRule() (Rule, error) {
 		IgnoreOriginNoCache:  boolValue(jr.IgnoreOriginNoCache, false),
 		AnonymousOnly:        boolValue(jr.AnonymousOnly, true),
 		AssumePublicMedia:    boolValue(jr.AssumePublicMedia, false),
+		AllowCookiePublic:    boolValue(jr.AllowCookiePublic, false),
 		CloudflareTTL:        strings.TrimSpace(jr.CloudflareTTL),
 		AnonymousOnlySet:     jr.AnonymousOnly != nil,
 		AssumePublicMediaSet: jr.AssumePublicMedia != nil,
+		AllowCookiePublicSet: jr.AllowCookiePublic != nil,
 	}
 	if len(r.Hosts) == 0 {
 		r.Hosts = []string{"*"}

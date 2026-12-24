@@ -59,19 +59,10 @@ func publishStagedBodyGuarded(
 		_ = fs.remove(bodyTemp)
 		return publishedObject{}, err
 	}
-	for _, dir := range []string{metaDir, bodyDir} {
-		if err := fs.mkdirAll(dir, 0o700); err != nil {
+	for _, dir := range []string{layout.tmpDir(), metaDir, bodyDir} {
+		if err := ensurePlainDirectory(fs, dir); err != nil {
 			_ = fs.remove(bodyTemp)
 			return publishedObject{}, err
-		}
-		info, err := fs.lstat(dir)
-		if err != nil {
-			_ = fs.remove(bodyTemp)
-			return publishedObject{}, err
-		}
-		if !info.IsDir() {
-			_ = fs.remove(bodyTemp)
-			return publishedObject{}, errStoreFSInvalid
 		}
 	}
 

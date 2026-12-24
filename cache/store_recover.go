@@ -64,6 +64,9 @@ type store struct {
 	quotaBlocked bool
 	trashRetry   map[string]int64
 	bodyRetry    map[string]bodyDeletion
+	// probePath retains at most one failed writability probe file so cleanup
+	// is retried instead of accumulating new temporary files.
+	probePath string
 
 	// stateLog optionally reports writable state transitions. It is set once by
 	// the Engine and must be a static logging callback that never re-enters the

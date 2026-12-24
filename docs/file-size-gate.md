@@ -126,9 +126,10 @@ legacy `.github/workflows/release-image.yml` 仍保留在仓库但远程已禁�
 | `orchestration/config.go` | `patches/0003-orchestration-config.patch` | +1 字段 |
 | `orchestration/orchestrator.go` | `patches/0004-orchestrator.patch` | engine 传递、`SetCache`、关闭排空/`WaitForShutdown` |
 | `cmd/cloudflared/tunnel/configuration.go` | `patches/0005-tunnel-config.patch` | 加载配置、创建 engine、失败降级/报错 |
-| `cmd/cloudflared/tunnel/cmd.go` | `patches/0006-tunnel-cmd.patch` | 将 `WaitForShutdown` 加入进程 `wg` |
+| `cmd/cloudflared/tunnel/cmd.go` | `patches/0006-tunnel-cmd.patch` | 注册 `--cache-config`；将 `WaitForShutdown` 加入进程 `wg` |
+| `cmd/cloudflared/tunnel/subcommands.go` | `patches/0006-tunnel-cmd.patch` | 将 `--cache-config` 注册到 `run` 子命令 |
 
-合计涉及约 6 个上游文件，实际 diff 为薄接入改动。
+合计涉及约 7 个上游文件，实际 diff 为薄接入改动。
 当前实际应用 6 个补丁（0001–0006，按 `patches/series` 顺序）；`patches/0002-config.patch`（`config/configuration.go`）增加 `Cache yaml.Node` 字段以接入主配置 `cache:` 节点。
 
 ### 6.2 组装方式

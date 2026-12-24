@@ -17,15 +17,15 @@ mkdir -p patches
 
 gen() {
 	name="$1"
-	path="$2"
+	shift
 	out="patches/$name.patch"
-	if git -C "$DEST" diff --quiet HEAD -- "$path"; then
+	if git -C "$DEST" diff --quiet HEAD -- "$@"; then
 		if [ -e "$out" ]; then
 			rm -f "$out"
 			echo "removed $out"
 		fi
 	else
-		git -C "$DEST" diff HEAD -- "$path" > "$out"
+		git -C "$DEST" diff HEAD -- "$@" > "$out"
 		echo "wrote $out"
 	fi
 }
@@ -35,4 +35,4 @@ gen 0002-config config/configuration.go
 gen 0003-orchestration-config orchestration/config.go
 gen 0004-orchestrator orchestration/orchestrator.go
 gen 0005-tunnel-config cmd/cloudflared/tunnel/configuration.go
-gen 0006-tunnel-cmd cmd/cloudflared/tunnel/cmd.go
+gen 0006-tunnel-cmd cmd/cloudflared/tunnel/cmd.go cmd/cloudflared/tunnel/subcommands.go

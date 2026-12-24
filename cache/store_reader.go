@@ -12,6 +12,7 @@ var (
 	errObjectSizeMismatch = errors.New("cache object size mismatch")
 	errObjectStatFailed   = errors.New("cache object stat failed")
 	errObjectBodyMissing  = errors.New("cache object body missing")
+	errObjectTypeInvalid  = errors.New("cache object is not a regular file")
 )
 
 // objectOpenError carries the pinned generation so callers can invalidate the
@@ -104,6 +105,15 @@ func (s *store) openObjectEntry(ctx context.Context, id objectIdentity) (*object
 			generation: entry.Generation,
 			invalidate: errors.Is(statErr, fs.ErrNotExist),
 			cause:      statErr,
+		}
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		_ = s.releaseRead(key, entry.Generation)
+		return nil, entry, &objectOpenError{
+			sentinel:   errObjectTypeInvalid,
+			generation: entry.Generation,
+			invalidate: true,
 		}
 	}
 	if info.Size() != entry.BodyLength {

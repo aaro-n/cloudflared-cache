@@ -3,6 +3,7 @@ package cache
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -337,16 +338,20 @@ func FromEnv(getenv func(string) string) (Config, error) {
 
 	yamlFile, hasYAML := get("CLOUDFLARED_CACHE_CONFIG")
 	if hasYAML {
-		info, err := os.Stat(yamlFile)
-		if err != nil {
-			return cfg, fmt.Errorf("CFG-007: read CLOUDFLARED_CACHE_CONFIG: %w", err)
+		f, info, reason := openRegularInput(yamlFile)
+		if reason != "" {
+			return cfg, fmt.Errorf("CFG-007: read CLOUDFLARED_CACHE_CONFIG: %s", reason)
 		}
+		defer func() { _ = f.Close() }()
 		if info.Size() > maxRulesBytes {
 			return cfg, fmt.Errorf("CFG-008: CLOUDFLARED_CACHE_CONFIG is %d bytes, limit is %d", info.Size(), maxRulesBytes)
 		}
-		data, err := os.ReadFile(yamlFile)
+		data, err := io.ReadAll(io.LimitReader(f, maxRulesBytes+1))
 		if err != nil {
-			return cfg, fmt.Errorf("CFG-007: read CLOUDFLARED_CACHE_CONFIG: %w", err)
+			return cfg, fmt.Errorf("CFG-007: read CLOUDFLARED_CACHE_CONFIG: read failed")
+		}
+		if len(data) > maxRulesBytes {
+			return cfg, fmt.Errorf("CFG-008: CLOUDFLARED_CACHE_CONFIG is %d bytes, limit is %d", len(data), maxRulesBytes)
 		}
 		parsed, err := ParseYAMLConfig(data)
 		if err != nil {

@@ -136,9 +136,14 @@ if [ -n "$change_summary_file" ]; then
 		all((.patched_files // [])[];
 			(type == "object") and
 			((.filename // "") | type == "string") and (((.filename // "") | length) <= 512) and
-			((.patch // "") | type == "string") and (((.patch // "") | length) <= 6000))
+			((.patch // "") | type == "string") and (((.patch // "") | length) <= 6000)) and
+		((.truncated == null) or ((.truncated | type) == "boolean")) and
+		((.truncation_reason == null) or (((.truncation_reason | type) == "string") and ((.truncation_reason | length) <= 200)))
 	' "$change_summary_file" >/dev/null 2>&1; then
 		emit_uncertain "upstream change summary exceeds AI gate input budget" "$evaluator"
+	fi
+	if jq -e '.truncated == true' "$change_summary_file" >/dev/null 2>&1; then
+		emit_uncertain "upstream change summary is truncated" "$evaluator"
 	fi
 	change_summary="$(jq -c . "$change_summary_file")"
 else

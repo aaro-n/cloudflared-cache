@@ -179,7 +179,7 @@ func (e *Engine) flightMiss(req *http.Request, origin Origin, decision requestDe
 		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, nil)
 	case flightFollower:
 		defer e.flight.waiterDone(id, fl)
-		timer := time.NewTimer(flightWaitCap)
+		timer := time.NewTimer(flightWaitTimeout)
 		defer timer.Stop()
 		select {
 		case <-fl.done:

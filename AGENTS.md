@@ -54,7 +54,7 @@ go run ./scripts/filesize/main.go
 - 仓库**不保存上游代码**；`cache/` 是自有包，组装时复制进模块，路径变为 `github.com/cloudflare/cloudflared/cache`。
 - 上游只通过 `patches/` 修改；`cache/` 不得 import `proxy`、`ingress`、`connection`、`orchestration`、`config`。
 - 发布形态：GitHub Releases + 可选容器镜像（官方镜像固定 digest + COPY 二进制），见 D41。
-- 配置非法应启动失败（CFG-005）；只有存储类故障才降级（LIFE-002）。
+- Cache 专属配置/规则/Engine/Store 初始化错误按 D55 禁用 Cache + WARN，Tunnel 继续（解析器仍严格报错）；Cloudflared 自身配置错误仍 fail-fast；存储类故障按 LIFE-002 降级为 passthrough。
 
 ## 完成定义
 

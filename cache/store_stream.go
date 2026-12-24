@@ -192,7 +192,7 @@ func (s *store) newStreamWriterWith(ctx context.Context, lease *writeLease, id o
 		return nil, err
 	}
 
-	if err := s.fs.mkdirAll(s.layout.tmpDir(), 0o700); err != nil {
+	if err := ensurePlainDirectory(s.fs, s.layout.tmpDir()); err != nil {
 		s.settleReservation(reserved)
 		lease.release()
 		return nil, err

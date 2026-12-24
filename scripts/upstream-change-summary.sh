@@ -44,6 +44,7 @@ fi
 patch_targets="$(grep -hE '^\+\+\+ b/' "$ROOT"/patches/*.patch 2>/dev/null | sed 's#^+++ b/##' | sort -u || true)"
 targets_json="$(printf '%s\n' "$patch_targets" | jq -R . | jq -s .)"
 
+max_summary_bytes=65536
 if ! raw="$(gh api "repos/cloudflare/cloudflared/compare/${latest_tag}...${upstream_tag}" 2>/dev/null)"; then
 	echo "error: failed to fetch upstream compare summary" >&2
 	exit 1
@@ -54,14 +55,36 @@ if ! summary="$(printf '%s' "$raw" | jq -c --argjson targets "$targets_json" '
 		ahead_by: .ahead_by,
 		total_commits: .total_commits,
 		commits: ([.commits[]? | {sha: ((.sha // "")[0:12]), message: (((.commit.message // "") | split("\n")[0])[0:200])}] | .[0:50]),
-		files: ([.files[]? | .filename] | .[0:150]),
+		files: ([.files[]? | ((.filename // "")[0:512])] | .[0:150]),
 		file_count: ((.files // []) | length),
 		patched_files: ([.files[]? | select(.filename as $f | ($targets | index($f)) != null) |
-			{filename: .filename, status: .status, additions: .additions, deletions: .deletions, patch: ((.patch // "")[0:6000])}])
+			{filename: ((.filename // "")[0:512]), status: .status, additions: .additions, deletions: .deletions, patch: ((.patch // "")[0:6000])}])
 	}
 ' 2>/dev/null)"; then
 	echo "error: upstream compare summary is invalid" >&2
 	exit 1
+fi
+# Total byte budget: if the normal bounded summary still exceeds the AI gate
+# input budget, emit a deterministic reduced summary with an explicit truncation
+# marker. The AI gate turns truncated=true into UNCERTAIN (fail-closed).
+if [ "$(printf '%s' "$summary" | wc -c | tr -d ' ')" -gt "$max_summary_bytes" ]; then
+	if ! summary="$(printf '%s' "$raw" | jq -c --argjson targets "$targets_json" '
+		{
+			status: .status,
+			ahead_by: .ahead_by,
+			total_commits: .total_commits,
+			truncated: true,
+			truncation_reason: "summary exceeded total byte budget",
+			commits: ([.commits[]? | {sha: ((.sha // "")[0:12]), message: (((.commit.message // "") | split("\n")[0])[0:200])}] | .[0:20]),
+			files: ([.files[]? | ((.filename // "")[0:512])] | .[0:50]),
+			file_count: ((.files // []) | length),
+			patched_files: ([.files[]? | select(.filename as $f | ($targets | index($f)) != null) |
+				{filename: ((.filename // "")[0:512]), status: .status, additions: .additions, deletions: .deletions, patch: ((.patch // "")[0:2000])}] | .[0:5])
+		}
+	' 2>/dev/null)"; then
+		echo "error: upstream compare summary is invalid" >&2
+		exit 1
+	fi
 fi
 if ! printf '%s' "$summary" | jq -e '
 	(type == "object") and
@@ -70,9 +93,15 @@ if ! printf '%s' "$summary" | jq -e '
 	(.commits | type == "array") and
 	(.files | type == "array") and
 	(.patched_files | type == "array") and
-	(.file_count | type == "number")
+	(.file_count | type == "number") and
+	((.truncated == null) or ((.truncated | type) == "boolean")) and
+	((.truncation_reason == null) or (((.truncation_reason | type) == "string") and ((.truncation_reason | length) <= 200)))
 ' >/dev/null 2>&1; then
 	echo "error: upstream compare summary is invalid" >&2
+	exit 1
+fi
+if [ "$(printf '%s' "$summary" | wc -c | tr -d ' ')" -gt "$max_summary_bytes" ]; then
+	echo "error: upstream compare summary exceeds total byte budget" >&2
 	exit 1
 fi
 printf '%s\n' "$summary"
