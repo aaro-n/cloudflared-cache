@@ -74,6 +74,9 @@ func (s *store) generationHasStateLocked(key indexKey) bool {
 	if s.activeKeyRemovals[key] > 0 {
 		return true
 	}
+	if s.metadataRemovals[key] > 0 {
+		return true
+	}
 	for id := range s.retiredLedger {
 		if id.key == key {
 			return true
@@ -113,6 +116,16 @@ func (s *store) endKeyRemoval(key indexKey) {
 	}
 	s.markGenerationReclaimableLocked(key)
 	s.mu.Unlock()
+}
+
+// endMetadataRemovalLocked releases one in-flight metadata removal and allows
+// writers/retirements for the key again once no removal remains.
+func (s *store) endMetadataRemovalLocked(key indexKey) {
+	if count := s.metadataRemovals[key]; count <= 1 {
+		delete(s.metadataRemovals, key)
+	} else {
+		s.metadataRemovals[key] = count - 1
+	}
 }
 
 func (s *store) activeKeyRemovalCountLocked() int {

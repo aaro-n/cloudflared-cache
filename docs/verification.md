@@ -2,6 +2,23 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-24：批次 3 修复验证（CC-03 发布回滚 + CC-04 锁外慢 IO）
+
+- 项目基线：分支 `t6-integration`，HEAD `d394c2f43b51119894e2559e333be99427812cd7`（批次 0–2 本地提交）+ 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push，未访问 VPS/GitHub Actions/GHCR/Release。
+- 上游/工具链：当前 `cache/` 复制到 `/tmp/cfc-audit-20261224/cache` 临时副本（`.build/2026.12.2` 的 `go.mod`/`go.sum`），`GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=sum.golang.org`；未修改 `.build/`、上游文件、补丁、脚本或 workflow。
+- CC-03 修复（发布失败不破坏旧对象）：新增 `cache/store_publish_backup.go`；metadata 替换前有界复制旧 metadata 到 tmp 备份；`publishObjectGuarded`/`publishStagedBodyGuarded` 在 metadata rename 后失败时通过 fence 感知回调回滚（fence 未变且未关闭则恢复旧 metadata 并删除新 Body；fence 已变则丢弃备份且不复活旧对象；恢复失败时保留新 metadata+Body 配对，不留悬空 metadata）；成功提交（`commitObject`/`commitStream`）在索引更新后清理备份；stale/关闭回滚与并发失效通过 `store.mu` 下决策串行。
+- CC-04 修复（慢 IO 不持有 `store.mu`）：`removeObjectGeneration` 的 metadata 删除移至锁外，用 `metadataRemovals` 阻止同 Key 新 writer/retire 并防止回滚误恢复；锁内重新校验 generation 后才移除 index/usage/调度 Body 删除，删除失败保持对象完整；`reserveCommitCapacityExcluding` 与 `recoverWritable` 的 `freeBytes` statfs 移至锁外，重新加锁校验 ready/writable、`max_size`、reserved 与 `min_free_bytes`；关闭超时后完成的 metadata 删除不再修改已关闭 Store 状态。
+- 新增回归测试：`cache/cc03_publish_rollback_test.go`（成功替换清理备份；commit 与 stream 两条路径的 metadata syncDir 失败均保留旧对象且重启可读；fence 变化时不复活旧 metadata；关闭超时不产生损坏对象/恢复为 miss；rollback 恢复失败时留下配对的新对象且重启一致）、`cache/cc04_lock_io_test.go`（freeBytes 阻塞不阻塞其他 Key HIT；recoverWritable 慢 statfs 不阻塞 HIT；metadata remove 阻塞不阻塞其他 Key HIT 且阻塞同 Key 新 writer；remove 失败保持对象并释放 Key；并发 reserve/evict 账目一致且重启一致；关闭与阻塞 remove 并发有界返回）。
+- 执行的检查与结果：
+  - `go test -count=1 ./cache/...`：PASS（`ok`，0.960s）
+  - `go test -race -count=1 ./cache/...`：PASS（`ok`，3.081s）
+  - `go vet ./cache/...`：PASS（无输出）
+  - `go test -count=1 -cover ./cache/...`：PASS，coverage 85.2%
+  - 定向 `go test -count=1 -run 'CC03|CC04' -v ./cache/...`：全部 PASS
+  - `go run ./scripts/filesize/main.go`：file-size OK（30 个既有 warning，0 FAIL）
+  - `gofmt -l cache`：无输出；`git diff --check`：通过
+- 状态与边界：CC-03、CC-04 本地实现与回归证据完成，**等待维护者审查**；未进入批次 4（CC-06～CC-10）及之后批次；0.1.0 验收阻塞项保持 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描），未以本地测试冒充外部环境验证。
+
 ## 2026-12-24：批次 0–2 审计复核与 CC-01/CC-02 修复验证
 
 - 项目基线：分支 `t6-integration`，HEAD `ff2287d73602f416f6cf3fb705a474a01310ff9e`（与 `origin/main` 一致）+ 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push/reset，未访问 VPS、GitHub Actions、GHCR 或 Release。

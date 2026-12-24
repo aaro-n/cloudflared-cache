@@ -111,11 +111,21 @@ type publishedObject struct {
 	BodyLength     int64
 	BodySHA256     string
 	MetadataLength int64
+
+	// MetadataBackupPath holds a temporary snapshot of the previously published
+	// metadata until the caller commits the index entry. Rollback restores it;
+	// successful commit drops it.
+	MetadataBackupPath string
 }
 
 // publishObject writes one complete object using the D52 order: body temp,
 // optional body fsync, body rename, metadata temp, optional metadata fsync,
 // metadata rename. It never registers an index entry and never serves a HIT.
+//
+// When an existing metadata file is replaced, a bounded snapshot is kept until
+// the caller commits the index entry. Failures after the metadata rename
+// restore that snapshot through onFailure when provided (store callers use it
+// to check the generation fence) or directly for standalone callers.
 //
 // On a runtime error it rolls back the files it created. A process crash between
 // body rename and metadata rename leaves an orphan body; T4c recovery owns that
@@ -128,6 +138,19 @@ func publishObject(
 	body io.Reader,
 	maxObjectSize int64,
 	durability durabilityMode,
+) (publishedObject, error) {
+	return publishObjectGuarded(ctx, fs, layout, meta, body, maxObjectSize, durability, nil)
+}
+
+func publishObjectGuarded(
+	ctx context.Context,
+	fs storeFS,
+	layout objectLayout,
+	meta storedMetadata,
+	body io.Reader,
+	maxObjectSize int64,
+	durability durabilityMode,
+	onFailure func(publishedObject) error,
 ) (publishedObject, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -259,7 +282,26 @@ func publishObject(
 		bodyPublished = false
 		return publishedObject{}, err
 	}
+	backupPath, err := metadataBackupPath(fs, layout, paths.Metadata)
+	if err != nil {
+		_ = fs.remove(paths.Body)
+		bodyPublished = false
+		return publishedObject{}, err
+	}
+	published := publishedObject{
+		Identity:           meta.Identity,
+		Generation:         meta.Generation,
+		MetadataPath:       paths.Metadata,
+		BodyPath:           paths.Body,
+		BodyLength:         meta.BodyLength,
+		BodySHA256:         meta.BodySHA256,
+		MetadataLength:     int64(len(metaBytes)),
+		MetadataBackupPath: backupPath,
+	}
 	if err := fs.rename(metaTemp, paths.Metadata); err != nil {
+		if backupPath != "" {
+			_ = fs.remove(backupPath)
+		}
 		_ = fs.remove(paths.Body)
 		bodyPublished = false
 		return publishedObject{}, err
@@ -267,23 +309,18 @@ func publishObject(
 	metaPublished = true
 	if durability == durabilitySync {
 		if err := fs.syncDir(filepath.Dir(paths.Metadata)); err != nil {
-			_ = fs.remove(paths.Metadata)
-			_ = fs.remove(paths.Body)
+			if onFailure != nil {
+				_ = onFailure(published)
+			} else {
+				_ = rollbackPublishedFiles(fs, published, true)
+			}
 			metaPublished = false
 			bodyPublished = false
 			return publishedObject{}, err
 		}
 	}
 
-	return publishedObject{
-		Identity:       meta.Identity,
-		Generation:     meta.Generation,
-		MetadataPath:   paths.Metadata,
-		BodyPath:       paths.Body,
-		BodyLength:     meta.BodyLength,
-		BodySHA256:     meta.BodySHA256,
-		MetadataLength: int64(len(metaBytes)),
-	}, nil
+	return published, nil
 }
 
 func copyBody(ctx context.Context, w io.Writer, r io.Reader, maxObjectSize int64) ([32]byte, int64, error) {

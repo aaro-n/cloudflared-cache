@@ -360,6 +360,9 @@ func (s *store) acquireWrite(ctx context.Context, id objectIdentity) (*writeLeas
 	if _, busy := s.writers[key]; busy {
 		return nil, errWriteLeaseBusy
 	}
+	if s.metadataRemovals[key] > 0 {
+		return nil, errWriteLeaseBusy
+	}
 	if s.hasRetiringLedgerLocked(key) {
 		return nil, errWriteLeaseBusy
 	}
@@ -397,6 +400,9 @@ func (s *store) acquireWriteIfGeneration(ctx context.Context, id objectIdentity,
 		return nil, errStoreNotReady
 	}
 	if _, busy := s.writers[key]; busy {
+		return nil, errWriteLeaseBusy
+	}
+	if s.metadataRemovals[key] > 0 {
 		return nil, errWriteLeaseBusy
 	}
 	if s.hasRetiringLedgerLocked(key) {
@@ -524,7 +530,8 @@ func (s *store) commitObject(
 		return publishedObject{}, errGenerationStale
 	}
 
-	published, err := publishObject(ctx, s.fs, s.layout, meta, body, effective, durability)
+	published, err := publishObjectGuarded(ctx, s.fs, s.layout, meta, body, effective, durability,
+		func(pub publishedObject) error { return s.rollbackPublishedAtFence(pub, fence) })
 	if err != nil {
 		s.mu.Lock()
 		s.settleReservationLocked(reserved)
@@ -539,12 +546,13 @@ func (s *store) commitObject(
 	var oldBodies []string
 	var oldBodyLengths []int64
 	s.mu.Lock()
-	if !s.readyState || s.generations[key] != fence || s.writers[key] != lease {
+	if !s.readyState || s.generations[key] != fence || s.writers[key] != lease || s.metadataRemovals[key] > 0 {
 		storeReady := s.readyState
 		writerOK := s.writers[key] == lease
+		fenceOK := s.generations[key] == fence && s.metadataRemovals[key] == 0
 		s.settleReservationLocked(reserved)
 		s.mu.Unlock()
-		s.rollbackPublished(published)
+		_ = s.rollbackPublished(published, fence, !fenceOK)
 		if !storeReady {
 			return publishedObject{}, errStoreNotReady
 		}
@@ -581,6 +589,7 @@ func (s *store) commitObject(
 	needEnforce := s.limits.MaxSize > 0
 	s.mu.Unlock()
 
+	dropPublishedBackup(s.fs, published)
 	for i, path := range oldBodies {
 		_ = s.deleteBodyDirect(path, oldBodyLengths[i])
 	}
@@ -627,7 +636,6 @@ func (s *store) removeObjectGeneration(ctx context.Context, id objectIdentity, w
 	var bodyPath, metaPath string
 	var bodyLength, metaLength int64
 	var generation uint64
-	var deleteBody bool
 
 	s.mu.Lock()
 	if s.closedLocked() {
@@ -642,12 +650,6 @@ func (s *store) removeObjectGeneration(ctx context.Context, id objectIdentity, w
 		s.mu.Unlock()
 		return nil
 	}
-	s.activeRemovals++
-	defer func() {
-		s.mu.Lock()
-		s.activeRemovals--
-		s.mu.Unlock()
-	}()
 	entry, found := s.index.lookup(id)
 	if want != 0 && (!found || entry.Generation != want) {
 		// The pinned generation is gone or was replaced: no-op without touching
@@ -655,33 +657,63 @@ func (s *store) removeObjectGeneration(ctx context.Context, id objectIdentity, w
 		s.mu.Unlock()
 		return nil
 	}
-	if found {
-		var err error
-		metaPath, err = s.layout.metadataPath(entry.Identity)
-		if err != nil {
-			s.mu.Unlock()
-			return err
-		}
-		bodyPath, err = s.layout.bodyPath(entry.Identity, entry.Generation)
-		if err != nil {
-			s.mu.Unlock()
-			return err
-		}
-		bodyLength = entry.BodyLength
-		metaLength = entry.MetadataLength
-		generation = entry.Generation
-		// Remove metadata before mutating the index. If this fails, leave the
-		// object fully intact so a restart cannot resurrect a half-invalidated
-		// object.
-		if removeErr := s.fs.remove(metaPath); removeErr != nil && !os.IsNotExist(removeErr) {
-			s.mu.Unlock()
-			return removeErr
-		}
+	if !found {
+		// Advance the fence even when no entry exists, so a writer that acquired
+		// a lease before this invalidation cannot later publish over it.
+		s.generations[key]++
+		s.markGenerationReclaimableLocked(key)
+		s.mu.Unlock()
+		return nil
 	}
-	// Advance the fence even when no entry exists, so a writer that acquired a
-	// lease before this invalidation cannot later publish over it.
+	var err error
+	metaPath, err = s.layout.metadataPath(entry.Identity)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	bodyPath, err = s.layout.bodyPath(entry.Identity, entry.Generation)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	bodyLength = entry.BodyLength
+	metaLength = entry.MetadataLength
+	generation = entry.Generation
+	s.activeRemovals++
+	s.metadataRemovals[key]++
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.activeRemovals--
+		s.mu.Unlock()
+	}()
+
+	// D52 removes metadata before mutating the index. Filesystem work runs
+	// outside store.mu; metadataRemovals blocks new writers and retirements for
+	// this key so the captured entry cannot change underneath the removal. If
+	// the remove fails, the object remains fully intact in the index.
+	if removeErr := s.fs.remove(metaPath); removeErr != nil && !os.IsNotExist(removeErr) {
+		s.mu.Lock()
+		s.endMetadataRemovalLocked(key)
+		s.mu.Unlock()
+		return removeErr
+	}
+
+	var deleteBody bool
+	s.mu.Lock()
+	s.endMetadataRemovalLocked(key)
+	if s.closed {
+		// Shutdown timed out while the metadata remove was in flight; leave
+		// index/usage repair to restart recovery instead of mutating a closed
+		// store. The metadata is already gone, so recovery removes the orphan
+		// body rather than resurrecting the object.
+		s.mu.Unlock()
+		return errStoreClosed
+	}
+	// Advance the fence so a writer that acquired a lease before this
+	// invalidation cannot later publish over it.
 	s.generations[key]++
-	if found {
+	if cur, ok := s.index.lookup(id); ok && cur.Generation == generation {
 		s.index.remove(id)
 		s.subUsageLocked(metaLength)
 		if s.readRefs[key][generation] == 0 {
@@ -690,26 +722,22 @@ func (s *store) removeObjectGeneration(ctx context.Context, id objectIdentity, w
 			s.addPendingBodyLocked(key, generation, pendingDeletion{BodyLength: bodyLength, UseTrash: useTrash})
 		}
 	}
-	if deleteBody {
-		s.beginKeyRemovalLocked(key)
+	if !deleteBody {
+		s.markGenerationReclaimableLocked(key)
 		s.mu.Unlock()
-		var removeErr error
-		if useTrash {
-			removeErr = s.trashBody(key, generation, bodyPath, bodyLength)
-		} else {
-			removeErr = s.deleteBodyDirect(bodyPath, bodyLength)
-		}
-		s.endKeyRemoval(key)
-		return removeErr
+		return nil
 	}
-	s.markGenerationReclaimableLocked(key)
+	s.beginKeyRemovalLocked(key)
 	s.mu.Unlock()
-	return nil
-}
 
-func (s *store) rollbackPublished(published publishedObject) {
-	_ = s.fs.remove(published.MetadataPath)
-	_ = s.fs.remove(published.BodyPath)
+	var removeErr error
+	if useTrash {
+		removeErr = s.trashBody(key, generation, bodyPath, bodyLength)
+	} else {
+		removeErr = s.deleteBodyDirect(bodyPath, bodyLength)
+	}
+	s.endKeyRemoval(key)
+	return removeErr
 }
 
 func (s *store) addPendingBodyLocked(key indexKey, generation uint64, deletion pendingDeletion) {
@@ -732,6 +760,7 @@ func (s *store) resetLeaseStateLocked() {
 	s.retiredLedger = make(map[ledgerID]*ledgerRecord)
 	s.storeFault = ledgerFaultNone
 	s.activeKeyRemovals = make(map[indexKey]int)
+	s.metadataRemovals = make(map[indexKey]int)
 	s.generationReclaimCandidates = nil
 	s.generationReclaimQueued = make(map[indexKey]struct{})
 }

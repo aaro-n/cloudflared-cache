@@ -385,7 +385,8 @@ func (s *store) recordPublishFailure(err error) {
 // commitStream publishes the staged body+metadata and registers the index entry
 // under the generation fence. Any error rolls back the published files.
 func (s *store) commitStream(ctx context.Context, w *streamWriter) error {
-	published, err := publishStagedBody(ctx, s.fs, s.layout, w.meta, w.tmp, w.durability)
+	published, err := publishStagedBodyGuarded(ctx, s.fs, s.layout, w.meta, w.tmp, w.durability,
+		func(pub publishedObject) error { return s.rollbackPublishedAtFence(pub, w.fence) })
 	if err != nil {
 		w.abortLocked(err)
 		return err
@@ -395,11 +396,12 @@ func (s *store) commitStream(ctx context.Context, w *streamWriter) error {
 	var oldBodies []string
 	var oldBodyLengths []int64
 	s.mu.Lock()
-	if !s.readyState || s.generations[w.key] != w.fence || s.writers[w.key] != w.lease {
+	if !s.readyState || s.generations[w.key] != w.fence || s.writers[w.key] != w.lease || s.metadataRemovals[w.key] > 0 {
 		storeReady := s.readyState
 		writerOK := s.writers[w.key] == w.lease
+		fenceOK := s.generations[w.key] == w.fence && s.metadataRemovals[w.key] == 0
 		s.mu.Unlock()
-		s.rollbackPublished(published)
+		_ = s.rollbackPublished(published, w.fence, !fenceOK)
 		w.releaseResourcesLocked()
 		if !storeReady {
 			return errStoreNotReady
@@ -440,6 +442,7 @@ func (s *store) commitStream(ctx context.Context, w *streamWriter) error {
 	needEnforce := s.limits.MaxSize > 0
 	s.mu.Unlock()
 
+	dropPublishedBackup(s.fs, published)
 	for i, path := range oldBodies {
 		_ = s.deleteBodyDirect(path, oldBodyLengths[i])
 	}

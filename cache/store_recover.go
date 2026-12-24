@@ -38,6 +38,10 @@ type store struct {
 	// activeKeyRemovals counts physical body removals per key so generation
 	// fences are not reclaimed while a removal still targets an old path.
 	activeKeyRemovals map[indexKey]int
+	// metadataRemovals blocks new writers and retirements while invalidate/evict
+	// removes a metadata file outside store.mu. It also prevents a failed
+	// publish from restoring metadata that an invalidation just removed.
+	metadataRemovals map[indexKey]int
 
 	// T4d lease and generation state. All maps are guarded by mu.
 	generations   map[indexKey]uint64

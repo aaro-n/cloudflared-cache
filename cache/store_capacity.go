@@ -147,28 +147,54 @@ func (s *store) reserveCommitCapacityExcluding(ctx context.Context, needed int64
 			s.mu.Unlock()
 			return 0, errStorageUnavailable
 		}
-		if s.limits.MaxSize > 0 && !enforceTried && sumExceeds(s.usage, s.reserved, needed, s.limits.MaxSize) {
-			s.mu.Unlock()
-			enforceTried = true
-			if err := s.enforceCapacityExcluding(ctx, exclude); err != nil {
-				return 0, err
-			}
-			continue
-		}
 		if s.limits.MaxSize > 0 && sumExceeds(s.usage, s.reserved, needed, s.limits.MaxSize) {
+			if !enforceTried {
+				s.mu.Unlock()
+				enforceTried = true
+				if err := s.enforceCapacityExcluding(ctx, exclude); err != nil {
+					return 0, err
+				}
+				continue
+			}
 			s.mu.Unlock()
 			return 0, errCapacityExceeded
 		}
 		if s.limits.MinFreeBytes > 0 {
-			free, err := s.fs.freeBytes(s.layout.root)
+			root := s.layout.root
+			s.mu.Unlock()
+			free, err := s.fs.freeBytes(root)
 			if err != nil {
-				s.mu.Unlock()
 				return 0, fmt.Errorf("%w: %v", errDiskCheckFailed, err)
 			}
-			required := uint64(s.limits.MinFreeBytes) + uint64(s.reserved) + uint64(needed)
-			if free < required {
+			s.mu.Lock()
+			if !s.readyState {
 				s.mu.Unlock()
-				return 0, errFreeSpaceLow
+				return 0, errStoreNotReady
+			}
+			if !s.writable {
+				s.mu.Unlock()
+				return 0, errStorageUnavailable
+			}
+			// Another reservation or eviction may have changed usage/reserved
+			// while statfs ran; revalidate both budgets before reserving.
+			if s.limits.MaxSize > 0 && sumExceeds(s.usage, s.reserved, needed, s.limits.MaxSize) {
+				if !enforceTried {
+					s.mu.Unlock()
+					enforceTried = true
+					if err := s.enforceCapacityExcluding(ctx, exclude); err != nil {
+						return 0, err
+					}
+					continue
+				}
+				s.mu.Unlock()
+				return 0, errCapacityExceeded
+			}
+			if s.limits.MinFreeBytes > 0 {
+				required := uint64(s.limits.MinFreeBytes) + uint64(s.reserved) + uint64(needed)
+				if free < required {
+					s.mu.Unlock()
+					return 0, errFreeSpaceLow
+				}
 			}
 		}
 		s.reserved += needed
@@ -345,9 +371,16 @@ func (s *store) recoverWritable(ctx context.Context) {
 		return
 	}
 	if needStatfs {
+		s.mu.RLock()
+		root := s.layout.root
+		s.mu.RUnlock()
+		free, err := s.fs.freeBytes(root)
+		if err != nil {
+			return
+		}
 		var fn func(bool, string)
 		s.mu.Lock()
-		if !s.writable && !s.quotaBlocked && s.freeSpaceRecoveredLocked() {
+		if !s.writable && !s.quotaBlocked && freeSpaceSatisfies(free, s.limits.MinFreeBytes, s.reserved) {
 			s.writable = true
 			fn = s.stateLog
 		}
@@ -374,15 +407,11 @@ func (s *store) runPendingMaintenance(ctx context.Context) error {
 	return nil
 }
 
-func (s *store) freeSpaceRecoveredLocked() bool {
-	free, err := s.fs.freeBytes(s.layout.root)
-	if err != nil {
-		return false
-	}
-	if s.limits.MinFreeBytes <= 0 {
+func freeSpaceSatisfies(free uint64, minFree, reserved int64) bool {
+	if minFree <= 0 {
 		return free > 0
 	}
-	required := uint64(s.limits.MinFreeBytes) + uint64(s.reserved)
+	required := uint64(minFree) + uint64(reserved)
 	return free >= required
 }
 
@@ -467,6 +496,10 @@ func (s *store) retireObjectWithLease(ctx context.Context, id objectIdentity, ex
 	if s.writers[key] != lease {
 		s.mu.Unlock()
 		return retireOutcomeNoop, errWriteLeaseReleased
+	}
+	if s.metadataRemovals[key] > 0 {
+		s.mu.Unlock()
+		return retireOutcomeNoop, errWriteLeaseBusy
 	}
 	entry, ok := s.index.lookup(id)
 	if !ok || entry.Generation != expected {

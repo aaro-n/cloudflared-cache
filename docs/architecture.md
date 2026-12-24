@@ -355,9 +355,15 @@ T3b 以纯函数 `evaluateFreshness` 实现上述规则，输入为显式 `Reque
 2. 按 durability 模式决定是否 `fsync` Body 临时文件。
 3. rename Body 到最终 generation 路径。
 4. 写元数据临时文件；按 durability 模式决定是否 `fsync`。
-5. rename 元数据到最终 `<variantHash>.json`。
-6. 校验 Body/metadata 的 generation、长度、SHA-256 配对通过后，才注册索引。
+5. 替换已有元数据前，将有界的旧 metadata 副本保存到 tmp；rename 元数据到最终 `<variantHash>.json`。
+6. 校验 Body/metadata 的 generation、长度、SHA-256 配对通过后，才注册索引；成功提交后清理旧 metadata 备份。
 7. 旧 generation 的 Body 在引用归零后删除；逻辑退休/刷新替换后的旧 Body 由 retired-body ledger 管理，见 §8.4。
+
+元数据替换失败回滚：
+
+- metadata rename 之后的失败（`sync` 模式目录 fsync 失败、fence 失效、关闭）必须按 generation fence 决定：fence 未改变且 Store 未关闭时恢复旧 metadata 并删除新 Body；fence 已改变（失效/淘汰/退休）时丢弃旧备份并删除新文件，不得复活已失效对象。
+- 回滚决策与 metadata 恢复/删除在 `store.mu` 下串行，避免与并发失效交叉；恢复 rename 失败时保留新 metadata 与新 Body 的配对，不留下指向缺失 Body 的 metadata。
+- 备份仅在 tmp 中暂存，启动恢复清理 tmp；崩溃只可能留下完整的旧对象或新对象，不产生混合 generation。
 
 Durability 模式：
 
@@ -380,6 +386,7 @@ Durability 模式：
 - 读租约通过打开 fd 保持；淘汰、替换和删除必须等待租约归零。
 - 内存索引不是权威数据源，必须可从磁盘重建；分片是实现细节，不作为验收合同。
 - 启动扫描清理临时文件、孤儿 Body、缺 Body 的 metadata、损坏 JSON、长度/hash 不符对象；旧对象若已过期，恢复为 stale，不得恢复为 fresh。
+- `store.mu` 不持有慢文件 I/O：`invalidate`/`evict` 的 metadata 删除与 `statfs`（容量预留、可写恢复）在锁外执行；锁外期间通过 `metadataRemovals`、generation 与 usage/reserved 重新校验保持索引、账目和 lease 约束一致。metadata 删除失败时对象保持完整可读，且移除阻塞标记后允许重试。
 - 恢复失败按 LIFE-002：禁用缓存、记录错误、Tunnel 继续 passthrough。
 - 淘汰顺序：先清失效/超 Keep，再 LRU；先移出索引，引用归零后 rename 到 trash 再删除。
 - 磁盘剩余低于阈值 → 停止写入，读取不受影响；容量账本必须覆盖临时文件和 trash 占用。
