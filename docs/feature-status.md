@@ -1,7 +1,7 @@
 # 功能状态总表与范围收敛记录
 
 - 日期：2026-12-24（初版 2026-12-17；已增补 D58、2026-12-23 发布验证与 2026-12-24 D62 统一 pipeline）
-- 盘点基线：分支 `t6-integration`、HEAD `ad8848a`（代码检查基于当前仓库；2026-12-17 初版基线为 `f7a0c0a` + 未提交工作区，保留其作为历史盘点记录）
+- 盘点基线：分支 `t6-integration`；2026-12-24 文档同步基线为 `ad8848a`（当前本地提交与工作区以 `git log`/`git status` 为准；2026-12-17 初版基线 `f7a0c0a` + 未提交工作区保留为历史盘点记录）
 - 性质：项目当前功能范围的权威状态汇总；不修改任何 Accepted 决策正文，不替代独立验收记录、CI 日志或真实环境证据。
 - 范围决定：**0.1.0 只覆盖已实现功能及其验收/发布证据；尚未实现的计划产品功能统一标记 `Abandoned`。发布与验收验证工作（真实 CI、GHCR 镜像构建/推送/Digest、Release 流程等）不标 `Abandoned`，统一列为 `Pending`。**
 
@@ -38,7 +38,7 @@
 ### 2.1 T7 实现证据核实（2026-12-17 只读检查）
 
 - **实现文件与范围**：`cache/revalidate.go`（304 合并、请求快照与重建、条件/无条件请求构造、200 再验证 tee Body、最终响应头构建）、`cache/engine.go`（再验证编排、客户端条件请求旁路、expected-generation 200 替换、304 退休与损坏分类、无条件回退）、`cache/store_lease.go`、`cache/store_capacity.go`、`cache/store_stream.go`、`cache/store_reader.go`、`cache/store_evict.go`、`cache/store_recover.go` 的配套改动。
-- **测试文件与结果**：`cache/t7_request_test.go`（13 个测试函数）、`cache/t7_304_test.go`（8）、`cache/t7_error_test.go`（17）、`cache/t7_generation_test.go`（17）、`cache/t7_lock_test.go`（4），共 **59 个顶层测试函数**；2026-12-17 在临时副本执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 -run '^TestT7' -v ./cache/`，全部 `PASS`（`ok github.com/cloudflare/cloudflared/cache`）。
+- **测试文件与结果**：`cache/t7_request_test.go`（13 个测试函数）、`cache/t7_304_test.go`（8）、`cache/t7_error_test.go`（17）、`cache/t7_generation_test.go`（16）、`cache/t7_lock_test.go`（4），共 **58 个顶层测试函数**（2026-12-24 复核；此前记录为 59，按当前文件计数更正）；2026-12-17 在临时副本执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 -run '^TestT7' -v ./cache/`，全部 `PASS`（`ok github.com/cloudflare/cloudflared/cache`）。
 - **阶段 7 TDD 红灯证据**：`docs/review/t7-implementation-plan.md` / `t7-test-matrix.md` 明确记录阶段 7 测试在实现前编写，但**未保留独立红灯输出**；该 TDD 验收偏差仍保留，不能用 FIX-1/2/3 的红灯/绿灯记录倒推补齐。阶段 1–6 与 FIX-1/2/3 有红灯/绿灯记录；M0-ACC-1 锁门禁四个测试首次运行为 `baseline pass`。
 - **验收状态**：2026-12-17 最终独立只读复审通过，结论 **`Accepted`**（批次 A/B 修复后未发现 P0/P1）。阶段 7 TDD 红灯证据缺失保留为过程偏差/验收偏差（P3 留档），不再是未关闭的验收条件。PD-02/PD-04 外部采样不属于 0.1.0 范围、不再是 0.1.0 交付阻断（见 §4.1），但缺失证据不得声称已取得。
 

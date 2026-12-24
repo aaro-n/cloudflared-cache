@@ -18,6 +18,8 @@
 
 `--cache-config` 同时注册在 `tunnel` 父命令与 `run` 子命令上：`cloudflared tunnel --cache-config <file> run ...` 与 `cloudflared tunnel run --cache-config <file> ...` 两种形式均可用（`patches/0006`）。
 
+独立配置、rules 与 admin token 文件必须是普通文件；Linux 以 `O_NOFOLLOW|O_NONBLOCK` 打开后 `fstat` 校验类型，符号链接、FIFO、设备等会被拒绝，FIFO 不会阻塞启动（非 Linux 按 D52 禁用 Cache）。
+
 **字段合并**（低到高）：
 
 1. 内置默认值；
@@ -112,11 +114,11 @@ D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默
 | `TUNNEL_CACHE_EXTENSIONS` | 空 | 可选附加过滤，例如 `.css,.js,.webp,.woff2` |
 | `TUNNEL_CACHE_METHODS` | `GET,HEAD` | 逗号分隔 |
 | `TUNNEL_CACHE_TTL` | 继承 `defaults.ttl` | 简单规则的新鲜度 |
-| `TUNNEL_CACHE_GRACE` | 继承 `defaults.grace` | stale 窗口 |
+| `TUNNEL_CACHE_GRACE` | 继承 `defaults.grace` | 仅保留/metadata；T8 stale serving 已 `Abandoned`，当前不返回 stale 响应 |
 | `TUNNEL_CACHE_KEEP` | 继承 `defaults.keep` | 保留时间 |
 | `TUNNEL_CACHE_IGNORE_NO_CACHE` | `false` | 是否覆盖源站 `no-cache`（D24，高风险） |
 | `TUNNEL_CACHE_ANONYMOUS_ONLY` | `true` | 只对无身份头请求读写 |
-| `TUNNEL_CACHE_CLOUDFLARE_TTL` | 空 | 非空时注入 `Cloudflare-CDN-Cache-Control` |
+| `TUNNEL_CACHE_CLOUDFLARE_TTL` | 空 | 已 `Abandoned`；非空按 D55 `config_unsupported` 禁用 Cache，不注入 `Cloudflare-CDN-Cache-Control` |
 
 示例：
 
@@ -143,6 +145,8 @@ environment:
 - 路径前缀按路径边界匹配；`/media` 不匹配 `/mediator`。
 
 ## 3. YAML 完整结构
+
+> 下例仅展示完整字段结构；其中 `probe.*`、`stale.*`、`admin.*`、`metrics`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media` 等已 `Abandoned` 字段若显式启用/设置会按 D55 `config_unsupported` 禁用 Cache，不能作为可用配置。
 
 ```yaml
 cache:
@@ -234,7 +238,7 @@ cache:
 | --- | --- | --- |
 | `enabled` | `true`（规则存在时） | `false` 显式旁路 |
 | `ttl` | 继承 defaults | 无显式新鲜度时使用 |
-| `grace` | 继承 defaults | stale 窗口 |
+| `grace` | 继承 defaults | 仅保留/metadata；T8 stale serving 已 `Abandoned`，当前不返回 stale 响应 |
 | `keep` | 继承 defaults | 保留时间 |
 | `ignore_origin_no_cache` | `false` | 显式覆盖源站 `no-cache`；仅建议公开静态资源 |
 | `allow_cookie_public` | `false` | 第一版不实现；显式 `true` 按 D55 `config_unsupported` 禁用 Cache |

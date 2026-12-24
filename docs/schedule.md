@@ -14,7 +14,7 @@
 
 ### 当前状态
 
-- 本地/仓库基线：当前分支 `t6-integration`，HEAD `ad8848a`；已配置 `origin`。当前统一 workflow 为 `.github/workflows/pipeline.yml`（D62），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 保留隔离待删除；自动上游同步 PR 为 `Abandoned`；真实 GitHub Actions/GHCR/Release 验证已于 2026-12-23/24 完成；漏洞扫描、T13 最小环境与 D58 VPS 验证为 `Pending`。
+- 本地/仓库基线：当前分支 `t6-integration`（2026-12-24 批次 5–7 本地提交；当前 HEAD 以 `git rev-parse HEAD` 为准，历史文档同步基线为 `ad8848a`）；已配置 `origin`。当前统一 workflow 为 `.github/workflows/pipeline.yml`（D62），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 保留隔离待删除；自动上游同步 PR 为 `Abandoned`；真实 GitHub Actions/GHCR/Release 验证已于 2026-12-23/24 完成；漏洞扫描、T13 最小环境与 D58 VPS 验证为 `Pending`。
 - 锁定上游（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go `1.24.4`，通过 `GOTOOLCHAIN=go1.27.4` 实际构建和测试。
 - 配置解析、引擎骨架、T2、T2b、T3a–T3d、D50、T4a–T4f、T5（单请求 MISS 写入）、T5b（Store 生产生命周期集成）、T6（HIT + singleflight）、T7（条件再验证）、F8、D55/F1、CFG-006 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。HIT/MISS/再验证代码已接入；0.1.0 准入仍为 `Blocked`（功能验收与首次发布验证已完成，待 T13 最小真实环境验证与 D58 VPS 验证；T11 完整 v1 强化/性能不是 0.1.0 准入条件）。
 - `GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0` 已于 2026-12-12 在当前工作区通过，详见 `verification.md`；合并或发布前须在目标提交上重跑。

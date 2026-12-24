@@ -64,7 +64,7 @@ diff --git a/cmd/cloudflared/tunnel/cmd.go b/cmd/cloudflared/tunnel/cmd.go
 diff --git a/cmd/cloudflared/tunnel/subcommands.go b/cmd/cloudflared/tunnel/subcommands.go
 --- a/cmd/cloudflared/tunnel/subcommands.go
 +++ b/cmd/cloudflared/tunnel/subcommands.go
-@@ -718,6 +718,10 @@ func newPostQuantumFlag(shouldHide bool) *altsrc.BoolFlag {
+@@ -718,5 +718,9 @@ func newPostQuantumFlag(shouldHide bool) *altsrc.BoolFlag {
  func buildRunCommand() *cli.Command {
  	//nolint: prealloc
  	cliFlags := []cli.Flag{
@@ -74,4 +74,3 @@ diff --git a/cmd/cloudflared/tunnel/subcommands.go b/cmd/cloudflared/tunnel/subc
 +		},
  		credentialsFileFlag,
  		credentialsContentsFlag,
- 		newPostQuantumFlag(false),
