@@ -1,15 +1,11 @@
 #!/bin/sh
-# Offline tests for the test-image build flow: latest-stable snapshot contract,
-# Dockerfile base-image argument contract, resolve-base-image helper and
-# pre-push drift gate. Uses temporary state/fakes; no network or Docker daemon.
+# Offline tests for the unified pipeline: snapshot, Dockerfile, resolve-base-image and drift gate.
 set -eu
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/cfc-build-flow.XXXXXX")"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
-
 fail=0
 ok() { printf 'ok - %s\n' "$1"; }
 bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
@@ -34,31 +30,37 @@ extract_run() {
 		run && /^          / { sub(/^          /, "", $0); print }
 	' "$2"
 }
-
-TW="$ROOT/.github/workflows/test-image.yml"
+TW="$ROOT/.github/workflows/pipeline.yml"
 RW="$ROOT/.github/workflows/release-image.yml"
 VERIFY="$ROOT/scripts/verify.sh"
 GO_RESOLVER="$ROOT/scripts/resolve-go-version.sh"
 PROJECT_VERSION_SCRIPT="$ROOT/scripts/project-version.sh"
-if grep -q 'Detect latest stable upstream' "$TW" && grep -q 'steps.upstream.outputs.tag' "$TW" && grep -q 'steps.upstream.outputs.commit' "$TW" && ! grep -q 'upstream.lock' "$TW"; then
-	ok "test workflow: upstream snapshot comes from detect-upstream, not upstream.lock"
+job_block() {
+	awk -v job="$1" '
+		$0 ~ "^  " job ":$" { p=1; next }
+		p && /^  [^[:space:]]/ { exit }
+		p { print }
+	' "$2"
+}
+if grep -q 'Use fixed precheck upstream snapshot' "$TW" && grep -q 'PRECHECK_TAG: ${{ needs.precheck.outputs.upstream_tag }}' "$TW" && grep -q 'PRECHECK_COMMIT: ${{ needs.precheck.outputs.upstream_commit }}' "$TW" && grep -Fq './scripts/detect-upstream.sh' "$ROOT/scripts/pipeline-precheck.sh" && ! grep -q 'upstream.lock' "$TW"; then
+	ok "pipeline workflow: upstream snapshot resolved once in precheck and reused by verify"
 else
-	bad "test workflow: upstream snapshot source is not detect-upstream only"
+	bad "pipeline workflow: upstream snapshot source is not a single precheck snapshot"
 fi
 if grep -q 'EXPECTED_UPSTREAM_COMMIT' "$TW" && grep -q 'REQUIRE_EXPECTED_UPSTREAM_COMMIT=1' "$TW" && grep -q 'Confirm assembled commit matches detected commit' "$TW"; then
-	ok "test workflow: detected commit is enforced on assemble and verified"
+	ok "verify job: detected commit is enforced on assemble and verified"
 else
-	bad "test workflow: detected commit gate missing"
+	bad "verify job: detected commit gate missing"
 fi
 if grep -q 'image-identity.sh resolve-base-image --tag "\$UPSTREAM_TAG"' "$TW" && grep -q -- '--build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE"' "$TW" && ! grep -q 'docker inspect --format .{{index .RepoDigests 0}}.' "$TW"; then
-	ok "test workflow: base image resolves through validated helper and is passed to build"
+	ok "verify/publish jobs: base image resolves through validated helper and is passed to build"
 else
-	bad "test workflow: base image resolution/build arg contract incomplete"
+	bad "verify/publish jobs: base image resolution/build arg contract incomplete"
 fi
 if grep -q 'built tag=\$UPSTREAM_TAG commit=\$UPSTREAM_SHA' "$TW" && grep -Fq -- '- upstream commit: \`$UPSTREAM_SHA\`' "$TW" && ! grep -Fq -- '- upstream commit: \`$UPSTREAM_COMMIT\`' "$TW"; then
-	ok "test workflow: pre-push drift check uses exported upstream identity"
+	ok "publish jobs: pre-push drift check uses exported upstream identity"
 else
-	bad "test workflow: pre-push drift check uses unavailable/ambiguous upstream commit variable"
+	bad "publish jobs: pre-push drift check uses unavailable/ambiguous upstream commit variable"
 fi
 if grep -q '^ARG CLOUDFLARED_IMAGE$' "$ROOT/Dockerfile" && ! grep -Eq '^[[:space:]]*ARG[[:space:]]+CLOUDFLARED_IMAGE=' "$ROOT/Dockerfile" && grep -q '^FROM \${CLOUDFLARED_IMAGE}$' "$ROOT/Dockerfile"; then
 	ok "Dockerfile: CLOUDFLARED_IMAGE has no default and is required"
@@ -70,10 +72,10 @@ if grep -Fq 'ARG PROJECT_VERSION=unknown' "$ROOT/Dockerfile" && grep -Fq 'org.op
 else
 	bad "Dockerfile: project/upstream version labels or args are incorrect"
 fi
-if grep -q '^    needs: verify$' "$TW" && grep -q 'group: ghcr-test-push' "$TW" && grep -q "steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'" "$TW" && grep -q 'verify.sh "\$UPSTREAM_TAG"' "$TW" && grep -q 'test-ci-build-flow.sh' "$VERIFY"; then
-	ok "test workflow: verify gates publish; serialized push requires drift and tip checks"
+if grep -q 'needs: \[precheck, verify, ai-gate\]' "$TW" && grep -q 'group: ghcr-test-push' "$TW" && grep -q "steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true'" "$TW" && grep -q 'verify.sh "\$UPSTREAM_TAG"' "$TW" && grep -q 'test-ci-build-flow.sh' "$VERIFY"; then
+	ok "publish job: verify gates publish; serialized push requires drift and tip checks"
 else
-	bad "test workflow: publish gating/concurrency/drift checks incomplete"
+	bad "publish job: publish gating/concurrency/drift checks incomplete"
 fi
 # --- test-image triggers and publish gate: no schedule path ---
 tw_events_of() {
@@ -86,12 +88,17 @@ tw_push_branches_of() {
 		awk '/^  push:/{p=1;next} p && /^  [^[:space:]]/{exit} p' |
 		sed -n 's/^[[:space:]]*- //p' | tr '\n' ',' | sed 's/,$//'
 }
+# --- pipeline triggers and publish gate: push main only builds :test ---
 tw_events="$(tw_events_of "$TW")"
 tw_push_branches="$(tw_push_branches_of "$TW")"
-if [ "$tw_events" = "pull_request,push,workflow_dispatch" ] && [ "$tw_push_branches" = "main" ] && ! grep -vE '^[[:space:]]*#' "$TW" | grep -qi 'schedule'; then
-	ok "test workflow: triggers are push(main), pull_request and workflow_dispatch only (no schedule)"
+publish_block="$(job_block publish "$TW")"
+if [ "$tw_events" = "pull_request,push,schedule,workflow_dispatch" ] && [ "$tw_push_branches" = "main" ] &&
+	! printf '%s\n' "$publish_block" | grep -qi 'schedule' &&
+	printf '%s\n' "$publish_block" | grep -Fq -- '-t "${IMAGE_NAME}:test"' &&
+	! printf '%s\n' "$publish_block" | grep -q ':latest'; then
+	ok "pipeline workflow: push(main)/PR/dispatch/schedule triggers; test publish never runs on schedule or writes latest"
 else
-	bad "test workflow: unexpected triggers $tw_events push_branches=$tw_push_branches or schedule reference present"
+	bad "pipeline workflow: unexpected triggers $tw_events push_branches=$tw_push_branches or test channel boundary invalid"
 fi
 cat > "$TMP/tw-hyphen.yml" <<'EOF'
 on:
@@ -117,7 +124,7 @@ publish_if="$(awk '
 	cap && /^    [^[:space:]]/ { exit }
 	cap && /^      / { sub(/^      /, "", $0); print }
 ' "$TW")"
-publish_expr="$(printf '%s\n' "$publish_if" | tr '\n' ' ' | sed "s/github\.event_name/name/g; s/github\.ref/ref/g; s/'/\"/g")"
+publish_expr="$(printf '%s\n' "$publish_if" | tr '\n' ' ' | sed "s/needs\.precheck\.outputs\.publish_target == 'test'/1/g; s/needs\.precheck\.outputs\.need_build == 'true'/1/g; s/github\.event_name/name/g; s/github\.ref/ref/g; s/'/\"/g")"
 publish_awk="$TMP/publish-if.awk"
 printf 'BEGIN { if (%s) { exit 0 } else { exit 1 } }\n' "$publish_expr" > "$publish_awk"
 publish_allows() {
@@ -134,17 +141,17 @@ if [ -z "$pub_bad" ] && ! printf '%s' "$publish_if" | grep -Eq '\bschedule\b' &&
 else
 	bad "test workflow: publish condition invalid:${pub_bad}"
 fi
-awk '/^      - name: Detect latest stable upstream/{d=NR} /^      - name: Assemble, verify, and gate/{a=NR} /^      - name: Resolve official base image by digest/{b=NR} /^      - name: Write build input manifest \(pending\)/{m=NR} /^      - name: Re-check upstream for drift before push/{r=NR} END{exit !(d&&a&&b&&m&&r&&d<a&&a<b&&b<m&&m<r)}' "$TW" || bad "test workflow: version/base/manifest/push step order not fail-closed"
+awk '/^      - name: Use fixed precheck upstream snapshot/{d=NR} /^      - name: Assemble, verify, and gate/{a=NR} /^      - name: Resolve official base image by digest/{b=NR} /^      - name: Write build input manifest \(pending\)/{m=NR} /^      - name: Re-check upstream for drift before push/{r=NR} END{exit !(d&&a&&b&&m&&r&&d<a&&a<b&&b<m&&m<r)}' "$TW" || bad "pipeline: version/base/manifest/push step order not fail-closed"
 if grep -Fq 'Resolve required Go version' "$TW" && grep -Fq './scripts/resolve-go-version.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$TW" && grep -Fq 'go-version: ${{ needs.verify.outputs.go_version }}' "$TW" && ! has_literal_go_version "$TW" && [ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$TW")" = 3 ]; then
 	ok "test workflow: Go version comes from assembled go.mod and reaches setup-go/buildmanifest"
 else
 	bad "test workflow: Go version resolution/buildmanifest contract incomplete"
 fi
-CW="$ROOT/.github/workflows/candidate-image.yml"
-if ! grep -q 'upstream_version' "$CW" && ! grep -q 'REQUESTED_UPSTREAM_VERSION' "$CW" && grep -Fq 'run: ./scripts/detect-upstream.sh' "$CW" && grep -A3 'name: Detect stable upstream snapshot' "$CW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
-	ok "candidate workflow: always uses detect-upstream latest published stable without manual version input"
+CW="$TW"
+if ! grep -q 'upstream_version' "$CW" && ! grep -q 'REQUESTED_UPSTREAM_VERSION' "$CW" && grep -Fq 'PRECHECK_TAG: ${{ needs.precheck.outputs.upstream_tag }}' "$CW" && grep -Fq 'pipeline-precheck.sh' "$CW" && grep -Fq './scripts/detect-upstream.sh' "$ROOT/scripts/pipeline-precheck.sh"; then
+	ok "pipeline: always uses single precheck detect-upstream snapshot without manual version input"
 else
-	bad "candidate workflow: upstream input/selection contract incomplete"
+	bad "pipeline: upstream input/selection contract incomplete"
 fi
 if grep -Fq 'EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}' "$CW" &&
 	grep -Fq 'REQUIRE_EXPECTED_UPSTREAM_COMMIT=1' "$CW" &&
@@ -161,7 +168,7 @@ if grep -Fq 'EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}' "$CW
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go write' "$CW" &&
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$CW" &&
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$CW"; then ok "candidate workflow: fixed upstream snapshot, dynamic Go, unified verify gate and buildmanifest lifecycle"; else bad "candidate workflow: unified verify/build-input contract incomplete"; fi
-if [ "$(grep -Fc -- 'name: candidate-build' "$CW")" = 2 ] &&
+if [ "$(grep -Fc -- 'name: pipeline-build' "$CW")" = 4 ] &&
 	grep -Fq 'manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}' "$CW" &&
 	grep -Fq 'binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}' "$CW" &&
 	grep -Fq 'base_image: ${{ steps.identity.outputs.base_image }}' "$CW" &&
@@ -181,7 +188,7 @@ awk '
 	inv && /^  [^[:space:]]/ { exit }
 	inv && /^      - name: / {
 		name=$0; sub(/^      - name: /, "", name); l=NR
-		if (name == "Detect stable upstream snapshot") d=l
+		if (name == "Use fixed precheck upstream snapshot") d=l
 		else if (name == "Export fixed build identity") e=l
 		else if (name == "Assemble upstream snapshot") a=l
 		else if (name == "Resolve required Go version") g=l
@@ -197,17 +204,16 @@ awk '
 	}
 	END { exit !(d && e && a && g && v && c && b && w && bl && f && fv && id && up && d < e && e < a && a < g && g < v && v < c && c < b && b < w && w < bl && bl < f && f < fv && fv < id && id < up) }
 ' "$CW" || bad "candidate workflow: verify/build/manifest/identity/upload order not fail-closed"
-if grep -A3 'name: Detect latest stable upstream' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' && grep -A3 'name: Re-check upstream for drift before push' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
-	ok "test workflow: both upstream queries authenticate GitHub Releases API access"
+if grep -A8 'name: Precheck pipeline mode and upstream state' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' && grep -A3 'name: Re-check upstream for drift before push' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
+	ok "pipeline workflow: precheck and drift queries authenticate GitHub Releases API access"
 else
-	bad "test workflow: upstream GitHub Releases API token missing"
+	bad "pipeline workflow: upstream GitHub Releases API token missing"
 fi
 if ! grep -q 'upstream.lock' "$VERIFY" && grep -Fq 'EXPECTED_UPSTREAM_COMMIT is required' "$VERIFY"; then
 	ok "verify.sh: requires explicit upstream snapshot and never selects from upstream.lock"
 else
 	bad "verify.sh: upstream snapshot source contract incomplete"
 fi
-
 # --- unified build/verify gate shared by test-image/candidate and legacy release-image (quarantined) ---
 if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-upstream-selection.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
 	ok "verify.sh: unified gate covers file size, decisions, helper tests, patch boundary, tests, race and vet"
@@ -230,7 +236,6 @@ if grep -Fq 'image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$RW" &
 else
 	bad "release workflow: base image or manifest gate weaker than test workflow"
 fi
-
 # --- workflow channel permissions and isolation ---
 top_perms() {
 	awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1"
@@ -253,10 +258,16 @@ if grep -Fq 'manifestVersion         = "build-input-manifest-v2"' "$ROOT/scripts
 else
 	bad "manifest tools: manifest v2 constants are inconsistent"
 fi
-if [ "$(top_perms "$TW")" = "contents: read" ] && ! grep -q 'contents: write' "$TW" && ! grep -q 'publish-release' "$TW" && ! grep -q ':latest' "$TW" && ! grep -q 'ghcr-release-push' "$TW" && grep -q 'group: ghcr-test-push' "$TW" && grep -Fq -- '-t "${IMAGE_NAME}:test"' "$TW"; then
-	ok "workflow isolation: test-image is read-only for contents and only pushes :test"
+if [ "$(top_perms "$TW")" = "contents: read" ] && [ "$(job_perms "$TW" publish)" = "contents: read;packages: write;" ] &&
+	! printf '%s\n' "$publish_block" | grep -q 'contents: write' &&
+	! printf '%s\n' "$publish_block" | grep -q 'publish-release' &&
+	! printf '%s\n' "$publish_block" | grep -q ':latest' &&
+	! printf '%s\n' "$publish_block" | grep -q 'ghcr-release-push' &&
+	printf '%s\n' "$publish_block" | grep -q 'group: ghcr-test-push' &&
+	printf '%s\n' "$publish_block" | grep -Fq -- '-t "${IMAGE_NAME}:test"'; then
+	ok "workflow isolation: test publish only pushes :test; formal writes confined to release job"
 else
-	bad "workflow isolation: test-image can reach release channel or has contents write"
+	bad "workflow isolation: test publish can reach release channel or has wrong permissions"
 fi
 check_perms="$(job_perms "$RW" check)"
 build_perms="$(job_perms "$RW" build)"
@@ -265,7 +276,6 @@ if [ "$(top_perms "$RW")" = "contents: read" ] && [ "$check_perms" = "contents: 
 else
 	bad "workflow isolation: legacy release-image (quarantined) permissions/channel boundary incomplete"
 fi
-
 # --- resolve-go-version.sh (fake assembled go.mod) ---
 GO_TMP="$TMP/gover"
 mkdir -p "$GO_TMP/scripts" "$GO_TMP/.build/2026.12.2"
@@ -296,7 +306,6 @@ if (cd "$GO_TMP" && GITHUB_OUTPUT="$GO_TMP/out" GITHUB_ENV="$GO_TMP/env" sh "$GO
 else
 	ok "resolve-go-version: invalid tag rejected before reading files"
 fi
-
 # --- project-version.sh (root VERSION authority) ---
 PV_TMP="$TMP/project-version"
 mkdir -p "$PV_TMP/scripts"
@@ -367,7 +376,6 @@ if "$PV_TMP/scripts/project-version.sh" >/dev/null 2>&1; then
 else
 	ok "project-version: missing VERSION fails closed"
 fi
-
 # --- resolve-base-image helper (fake docker) ---
 BASEBIN="$TMP/basebin"
 BASESTATE="$TMP/basestate"
@@ -476,7 +484,6 @@ if run_resolve_base_image --tag 2026.12.2 >/dev/null 2>"$TMP/resolve.err" && gre
 else
 	if grep -q 'does not resolve to the pulled tag image' "$TMP/resolve.err"; then ok "resolve-base-image: digest reference must match pulled tag image"; else bad "resolve-base-image: digest id mismatch reason wrong: $(cat "$TMP/resolve.err")"; fi
 fi
-
 # --- detect-upstream drift reporting and test-image pre-push drift gate ---
 DETECT_GH="$TMP/detect-gh"
 mkdir -p "$DETECT_GH"
@@ -521,7 +528,6 @@ changed=false" && grep -q '^should_push=true$' "$TW_DRIFT/out"; then
 else
 	bad "test workflow: pre-push drift check failed for matching upstream: $(cat "$TW_DRIFT/err")"
 fi
-
 # --- check-assembled-snapshot.sh: completeness beyond HEAD (cache + applied patches) ---
 SNAP="$TMP/snapshot"
 mkdir -p "$SNAP/scripts" "$SNAP/patches" "$SNAP/cache" "$SNAP/.build/2026.12.0/proxy"
@@ -589,7 +595,6 @@ if snapshot_run "$SNAP_SHA"; then
 else
 	ok "snapshot: bare upstream clone rejected"
 fi
-
 # --- check-assembled-snapshot.sh: dependent multi-patch chain in temp copy ---
 MULTI="$TMP/snapshot-multi"
 mkdir -p "$MULTI/scripts" "$MULTI/patches" "$MULTI/cache" "$MULTI/.build/2026.12.0/proxy"
@@ -670,7 +675,6 @@ if multi_run; then
 else
 	ok "snapshot chain: reversed series order rejected"
 fi
-
 # --- check-assembled-snapshot.sh: second patch alone (partial set) is rejected ---
 ONLY2="$TMP/snapshot-only2"
 mkdir -p "$ONLY2/scripts" "$ONLY2/patches" "$ONLY2/cache" "$ONLY2/.build/2026.12.0/proxy"
@@ -713,7 +717,6 @@ if EXPECTED_UPSTREAM_COMMIT="$ONLY2_SHA" sh "$ONLY2/scripts/check-assembled-snap
 else
 	ok "snapshot chain: only second patch rejected"
 fi
-
 # --- check-assembled-snapshot.sh: shallow linked worktree branch ---
 WTSRC="$TMP/wt-src"
 mkdir -p "$WTSRC/proxy"
@@ -790,7 +793,6 @@ elif ! grep -q 'split index' "$TMP/wt.err"; then
 else
 	ok "snapshot worktree: split index rejected"
 fi
-
 if [ "$fail" -ne 0 ]; then
 	echo "CI build-flow tests: FAILED" >&2
 	exit 1

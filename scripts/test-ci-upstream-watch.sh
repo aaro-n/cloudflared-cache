@@ -18,10 +18,10 @@ fail=0
 ok() { printf 'ok - %s\n' "$1"; }
 bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
 
-UW="$ROOT/.github/workflows/upstream-check.yml"
-TW="$ROOT/.github/workflows/test-image.yml"
-CW="$ROOT/.github/workflows/candidate-image.yml"
-PW="$ROOT/.github/workflows/promote-release.yml"
+UW="$ROOT/.github/workflows/pipeline.yml"
+TW="$UW"
+CW="$UW"
+PW="$UW"
 LW="$ROOT/.github/workflows/release-image.yml"
 VERIFY="$ROOT/scripts/verify.sh"
 WATCH="$ROOT/scripts/upstream-watch.sh"
@@ -664,31 +664,44 @@ fi
 uw_events="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$UW" |
 	awk '/^  [A-Za-z_][A-Za-z0-9_-]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' |
 	sort | tr '\n' ',' | sed 's/,$//')"
-if [ "$uw_events" = "schedule,workflow_dispatch" ]; then
-	ok "workflow contract: upstream-check.yml triggers only schedule + workflow_dispatch"
+if [ "$uw_events" = "pull_request,push,schedule,workflow_dispatch" ]; then
+	ok "workflow contract: pipeline triggers push, pull_request, workflow_dispatch and schedule"
 else
-	bad "workflow contract: upstream-check.yml events=$uw_events"
+	bad "workflow contract: pipeline events=$uw_events"
 fi
-if ! grep -Eq '^  (push|pull_request|pull_request_target|release|repository_dispatch):' "$UW"; then
-	ok "workflow contract: upstream-check.yml has no push/PR/release/repository_dispatch trigger"
+if grep -A3 '^  push:' "$UW" | grep -Fq -- '- main' &&
+	! awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$UW" | grep -Eq '^  (pull_request_target|release|repository_dispatch):'; then
+	ok "workflow contract: push is main-only and no forbidden trigger is present"
 else
-	bad "workflow contract: upstream-check.yml has a forbidden trigger"
+	bad "workflow contract: push branch or forbidden trigger invalid"
 fi
 uw_perms="$(awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p && NF {gsub(/^[[:space:]]+/,""); print}' "$UW" | sort | tr '\n' ';')"
-if [ "$uw_perms" = "contents: read;packages: read;" ] && ! grep -Eq ':[[:space:]]*write' "$UW"; then
-	ok "workflow contract: upstream-check.yml permissions are read-only (contents/packages read)"
+if [ "$uw_perms" = "contents: read;" ] &&
+	grep -A5 '^  precheck:' "$UW" | grep -Fq 'packages: read'; then
+	ok "workflow contract: pipeline top-level permissions are read-only"
 else
-	bad "workflow contract: upstream-check.yml permissions not minimal read-only: $uw_perms"
+	bad "workflow contract: pipeline permissions not minimal read-only: $uw_perms"
 fi
-if ! grep -En 'docker (login|pull|build|push)|buildx build|gh release create|git tag|git push|update-latest|retag-formal|publish-release|candidate-image|promote-release|release-image' "$UW" >/dev/null; then
-	ok "workflow contract: upstream-check.yml contains no publish/build/Candidate/Promote/legacy command"
+latest_block="$(awk '
+	$0 == "  publish-latest:" { p=1; next }
+	p && /^  [^[:space:]]/ { exit }
+	p { print }
+' "$UW")"
+if printf '%s\n' "$latest_block" | grep -q '^      packages: write$' &&
+	! printf '%s\n' "$latest_block" | grep -q '^    environment:' &&
+	! printf '%s\n' "$latest_block" | grep -Eq 'retag-formal|publish-release|gh release create|git tag|git push' &&
+	printf '%s\n' "$latest_block" | grep -Fq 'group: ghcr-latest-push'; then
+	ok "workflow contract: scheduled latest publish is unprivileged, serialized and does not write formal release objects"
 else
-	bad "workflow contract: upstream-check.yml contains forbidden write/build reference"
+	bad "workflow contract: latest publish permissions/environment/commands invalid"
 fi
-if ! grep -Eq '^  schedule:' "$TW" && grep -Fq './scripts/upstream-watch.sh' "$UW"; then
-	ok "workflow contract: test-image.yml has no schedule; upstream-check invokes read-only watcher"
+if [ ! -f "$ROOT/.github/workflows/upstream-check.yml" ] &&
+	grep -Fq './scripts/pipeline-precheck.sh' "$UW" &&
+	grep -Fq './scripts/check-project-release.sh' "$ROOT/scripts/pipeline-precheck.sh" &&
+	grep -Fq './scripts/detect-upstream.sh' "$ROOT/scripts/pipeline-precheck.sh"; then
+	ok "workflow contract: unified schedule invokes precheck with formal Release then upstream drift checks"
 else
-	bad "workflow contract: test-image schedule or watcher invocation incorrect"
+	bad "workflow contract: unified schedule precheck or old workflow removal incomplete"
 fi
 if grep -Fq 'run_isolated sh ./scripts/test-ci-upstream-watch.sh' "$VERIFY"; then
 	ok "verify gate: test-ci-upstream-watch.sh wired into scripts/verify.sh"

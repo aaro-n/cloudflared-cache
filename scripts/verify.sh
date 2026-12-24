@@ -68,6 +68,7 @@ run_isolated sh ./scripts/test-ci-build-flow.sh
 run_isolated sh ./scripts/test-ci-release-workflow.sh
 run_isolated sh ./scripts/test-ci-upstream-watch.sh
 run_isolated sh ./scripts/test-ci-ai-gate.sh
+run_isolated sh ./scripts/test-ci-pipeline.sh
 
 echo "== helper Go tests =="
 go test -count=1 scripts/buildmanifest/main.go scripts/buildmanifest/strictjson.go scripts/buildmanifest/main_test.go

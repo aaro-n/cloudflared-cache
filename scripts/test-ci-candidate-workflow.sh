@@ -11,7 +11,7 @@ bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
 if [ "${CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST:-0}" != 1 ]; then
 	env GITHUB_SHA="$(printf '%040s' '' | tr ' ' 9)" GITHUB_RUN_ID=424242 GITHUB_RUN_ATTEMPT=9 GITHUB_REF=refs/heads/polluted GITHUB_REPOSITORY=polluted/repo GITHUB_SERVER_URL=https://example.invalid CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST=1 sh "$0" >/dev/null 2>&1 && ok "candidate harness: inherited runner GITHUB_* environment isolated" || bad "candidate harness: inherited runner GITHUB_* environment leaked into fixture"
 fi
-CW="$ROOT/.github/workflows/candidate-image.yml"
+CW="$ROOT/.github/workflows/pipeline.yml"
 job_block() {
 	awk -v job="$1" '
 		$0 ~ "^  " job ":$" { p=1; next }
@@ -312,12 +312,12 @@ for name in "Download candidate build" "Make binary executable" "Verify download
 	if [ -z "$line" ] || [ "$line" -le "$cand_prev" ]; then cand_order_ok=0; fi
 	if [ -n "$line" ]; then cand_prev="$line"; fi
 done
-if printf '%s\n' "$cand_block" | grep -q '^    needs: verify$' && [ "$cand_order_ok" = 1 ]; then
+if printf '%s\n' "$cand_block" | grep -q '^    needs: \[precheck, verify, ai-gate\]$' && [ "$cand_order_ok" = 1 ]; then
 	ok "candidate order: needs verify, artifact verification before OCI login/publish, publish/digest before record, record verification before Pre-release"
 else
 	bad "candidate order: job/step gate order is not fail-closed"
 fi
-cand_bad_if="$(printf '%s\n' "$cand_block" | grep -E '^[[:space:]]+if:' | grep -v 'steps.publish.outputs.image_digest != ' || true)"
+cand_bad_if="$(printf '%s\n' "$cand_block" | grep -E '^        if:' | grep -v 'steps.publish.outputs.image_digest != ' || true)"
 if [ -z "$cand_bad_if" ]; then
 	ok "candidate order: no step condition can bypass failure short-circuit"
 else
@@ -332,7 +332,7 @@ fi
 
 verify_order_ok=1
 verify_prev=0
-for name in "Validate candidate version" "Detect stable upstream snapshot" "Assemble upstream snapshot" "Assemble, verify, and gate" "Write build input manifest (pending)" "Build linux/amd64 binary" "Upload candidate build"; do
+for name in "Validate candidate version" "Use fixed precheck upstream snapshot" "Assemble upstream snapshot" "Assemble, verify, and gate" "Write build input manifest (pending)" "Build linux/amd64 binary" "Upload candidate build"; do
 	line="$(awk -v want="$name" '
 		/^  verify:$/ { inv=1; next }
 		inv && /^  [^[:space:]]/ { exit }

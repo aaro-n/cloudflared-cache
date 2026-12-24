@@ -34,7 +34,7 @@ extract_job_run() {
 	'
 }
 
-PW="$ROOT/.github/workflows/promote-release.yml"
+PW="$ROOT/.github/workflows/pipeline.yml"
 STEP="$TMP/ancestry-step.sh"
 extract_job_run release "Verify candidate commit is in main history" "$PW" > "$STEP"
 if [ ! -s "$STEP" ]; then

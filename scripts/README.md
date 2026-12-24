@@ -22,15 +22,16 @@
 | `upstream-watch.sh` | 只读定时检查入口：正式 Release 前置 → OCI `:latest` manifest/config → upstream tag+SHA 比较 → AI gate 占位；不构建/不推送/不创建 Candidate/Promote/latest |
 | `ai-compatibility-gate.sh` / `ai-gate-validate.sh` / `ai-gate-lib.sh` / `upstream-change-summary.sh` | 真实 Cloudflare Workers AI 兼容性门禁（`/ai/run` + `model`/`input.messages`/`input.max_tokens` + `cf-aig-gateway-id` header；校验 HTTP/`success`/`result.response` 字符串或对象/choices 回退/模型 JSON/Gate schema；输入包含只读 upstream compare 摘要；异常统一 UNCERTAIN；token 仅环境变量注入）与严格 schema 校验/超时失败映射 |
 | `candidaterecord/upstream_inspect.go` | `candidaterecord inspect-upstream`：复用 go-containerregistry 只读 manifest/index 与 config blob，提取并校验 upstream tag/revision labels，不请求 layer |
-| `test-ci-scripts.sh` / `test-ci-upstream-selection.sh` / `test-ci-build-flow.sh` / `test-ci-release-workflow.sh` / `test-ci-candidate-workflow.sh` / `test-ci-ancestry-git.sh` / `test-ci-upstream-watch.sh` / `test-ci-ai-gate.sh` | 离线 CI helper、上游选择/组装、构建流程、Candidate → Promote workflow 契约、Candidate 发布行为、真实本地 Git ancestry 集成测试、只读 watcher 与 fake Cloudflare AI gate 测试（统一接入 `verify.sh`；Candidate/ancestry 由 `test-ci-release-workflow.sh` 间接执行） |
-| `open-sync-pr.sh` / `publish-release.sh` | 已不存在：自动上游同步 PR 为 `Abandoned`，正式发布改由 `promote-release.yml` 与 `image-identity.sh publish-release` 子命令承担；历史引用保留说明 |
+| `pipeline-precheck.sh` | 统一 precheck：解释 event/mode/输入，校验 main/ref/version，解析一次 upstream snapshot，按正式 Release + latest 元数据决定 skip/build/AI/latest；只读无写入 |
+| `test-ci-scripts.sh` / `test-ci-upstream-selection.sh` / `test-ci-build-flow.sh` / `test-ci-release-workflow.sh` / `test-ci-candidate-workflow.sh` / `test-ci-ancestry-git.sh` / `test-ci-upstream-watch.sh` / `test-ci-ai-gate.sh` / `test-ci-pipeline.sh` | 离线 CI helper、上游选择/组装、构建流程、统一 pipeline 预检与通道边界、Candidate → Promote workflow 契约、Candidate 发布行为、真实本地 Git ancestry 集成测试、watcher 与 fake Cloudflare AI gate 测试（统一接入 `verify.sh`；Candidate/ancestry 由 `test-ci-release-workflow.sh` 间接执行） |
+| `open-sync-pr.sh` / `publish-release.sh` | 已不存在：自动上游同步 PR 为 `Abandoned`，正式发布改由统一 `pipeline.yml` 的 `release` job 与 `image-identity.sh publish-release` 子命令承担；历史引用保留说明 |
 
 ## 与上游的关系
 
 - 本仓库**不保存上游代码**；`cache/`、`scripts/`、`.github/` 是自有代码，受门禁约束。
-- 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按显式 tag 与 `EXPECTED_UPSTREAM_COMMIT` 拉取并校验；test-image 与 candidate workflow 都在同一 run 内通过 `detect-upstream.sh` 固定最新已正式发布 stable 的 tag/commit/基础镜像 digest，并通过共享 `resolve-go-version.sh` 从组装后的 `go.mod` 解析精确 Go 版本传给 `setup-go` 与 `buildmanifest`，随后统一调用 `verify.sh` 作为构建验证门禁。`upstream.lock` 仅作维护基线，不选择构建版本、不提供 Go 回退；manifest 的 `lock_sha256` 仅记录维护基线文件摘要。
+- 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按显式 tag 与 `EXPECTED_UPSTREAM_COMMIT` 拉取并校验；统一 `pipeline.yml` 在同一 run 内先由 `pipeline-precheck.sh` 通过 `detect-upstream.sh` 固定最新已正式发布 stable 的 tag/commit，再在 verify 解析基础镜像 digest，并通过共享 `resolve-go-version.sh` 从组装后的 `go.mod` 解析精确 Go 版本传给 `setup-go` 与 `buildmanifest`，随后统一调用 `verify.sh` 作为构建验证门禁。`upstream.lock` 仅作维护基线，不选择构建版本、不提供 Go 回退；manifest 的 `lock_sha256` 仅记录维护基线文件摘要。
 - 接入方式为 `patches/` + 组装，不使用仓库内 Fork、不使用 `-overlay` 全文件副本。
 - `.build/`、本地调试用的上游检出目录和只读参考源码 `references/` 被门禁排除。
-- 当前 workflow：`test-image.yml`（push main/PR 只验证/manual，无 schedule）、`candidate-image.yml`（manual-only）、`promote-release.yml`（manual-only + `release-promotion` Environment）、只读 `upstream-check.yml`（schedule + main manual，不自动创建 Candidate/Promote/latest；真实 Cloudflare Workers AI gate 异常统一 UNCERTAIN，PASS/FAIL 仅输出状态）、只读 manual-only `ai-gate-check.yml`；legacy `release-image.yml` 远程 disabled_manually，保持隔离待验收后删除。
+- 当前 workflow：统一 `.github/workflows/pipeline.yml`（push main/PR 只验证/manual test 只推 `:test`；手动 latest 或 schedule 在正式项目 Release 存在且上游变化时自动验证并更新 latest 及 4 个标签，无需 Environment；Candidate manual-only；`promote`/`recover` 的 release job 仍需 `release-promotion` Environment 审批，审批后才写正式 OCI/Git tag 与 Release）；legacy `release-image.yml` 远程 disabled_manually，保持隔离待验收后删除。
 
 详见 `docs/file-size-gate.md`、`docs/upstream-maintenance.md` 与 `docs/review/upstream-watch-design.md`。

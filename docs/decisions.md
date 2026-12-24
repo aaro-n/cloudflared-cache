@@ -64,6 +64,7 @@
 | D59 | 发布系统契约冻结（0.1.0 起）：项目版本与上游稳定版分离；上游 `x.y.z` 稳定版固定快照与 Go 动态解析；统一构建/完整门禁；测试/RC/Stable 隔离；候选身份记录（candidate-record-v1）为正式晋升唯一依据；人工审批后仅对同一候选 digest 添加正式 tag，不重新构建候选 | Accepted（2026-12-19；部分条款由 D60、D61 修订） |
 | D60 | 发布流程四项简化：Candidate Record 仅保留候选身份与构建/验证结果；删除独立审批证据 `approval-evidence-v1`（使用 GitHub Environment 与原生审计）；删除 `recovery-evidence-v1`、`promotion-completion-v1`、`completion_id`、双 Git ref、最终 evidence bundle 与独立 `promotion-proof-v1` 资产（使用平台实际状态与幂等操作）；取消 Promote 通用 Go 编译禁令但保持候选 digest 不变 | Accepted（2026-12-21） |
 | D61 | 上游版本选择固定为 Cloudflare 官方最新已正式发布稳定 Release（GitHub Releases API 验证 `draft=false`、`prerelease=false` 与 `published_at`，再从 Git tag 解析并固定 commit；禁止手动指定旧 stable），覆盖原 2C-D4 的显式旧版本能力 | Accepted（2026-12-22） |
+| D62 | 单一统一 workflow `pipeline.yml`；latest 镜像可在基础测试与 AI gate 通过后免 Environment 审批自动更新（4 个标签）；正式项目 Release 仍保留 `release-promotion` Environment 审批；test 镜像不写 latest，schedule 无正式 Release 或上游未变时跳过 | Accepted（2026-12-24） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -839,6 +840,18 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 4. 一次构建只解析一次快照，后续组装、测试、manifest 与镜像元数据使用同一 snapshot；构建脚本必须显式提供 tag 与 `EXPECTED_UPSTREAM_COMMIT`，缺失快照信息时 fail-closed。
 5. `upstream.lock` 保留为本项目维护基线，不决定构建版本、不提供 Go 版本回退；Go 版本从固定快照的 `.build/<tag>/go.mod` 读取。build manifest 的 `lock_sha256` 仅记录维护基线文件摘要，不属于构建上游身份快照。
 6. 不改变 Candidate → Promote 的制品身份、digest 与 `release-promotion` 审批规则；Promote 不重新解析上游版本或重建候选镜像。
+
+### D62 统一 pipeline 与 latest 自动更新边界（Accepted）
+
+状态：**Accepted（2026-12-24，维护者明确授权）。** 本决策部分修订 D59 中关于自动触发不得写入 `latest` 的限制；D59/D60/D61 的正式发布契约、候选身份绑定与不可变 Release 规则继续有效。
+
+1. **单一 workflow。** 使用 `.github/workflows/pipeline.yml` 统一承载 precheck、verify、ai-gate、test 发布、latest 发布、Candidate、prepare 与正式 release；原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 被取代；legacy `release-image.yml` 继续隔离保留，不启用、不复用。
+2. **测试镜像。** `push` 到 `main` 或手动 `mode=test` 经过基础检查、统一 verify 与 AI gate 后只推送 `:test`；不得写 `latest`、正式 tag 或创建正式 Release。`pull_request` 仅执行 verify，不发布。
+3. **latest 自动更新。** `schedule` 先通过 `check-project-release.sh` 要求存在正式项目 Release（不满足则 `no_project_release` 跳过，且不访问 GHCR 或上游）；存在正式 Release 时读取 `latest` OCI 元数据并比较 upstream tag+revision 与 Cloudflare 最新正式 stable：相同则 `skip_unchanged` 跳过；任一不同则进入 verify + AI gate，通过后自动构建并推送 `latest`。该自动路径**不需要 `release-promotion` Environment 审批**。
+4. **latest 手动更新。** 手动 `mode=latest` 在主分支运行，经过 verify + AI gate 后构建并推送 `latest`；没有正式项目 Release 时以 `upstream.lock` 作为维护基线，不要求 Environment 审批。
+5. **latest 标签集合。** 每次 latest 发布写入四个标签：`latest`、`v<CF_VERSION>-<PROJECT_VERSION>`、`v<CF_VERSION>-<PROJECT_VERSION>-<YYYYMMDDTHHMMSSZ>`、`<YYYYMMDDTHHMMSSZ>`；不重写或删除既有正式项目 tag（如 `v0.1.0`），不创建 GitHub Release，不创建 Git project tag。
+6. **Candidate 与正式发布。** Candidate 仍为 manual-only / main-only；`promote`/`recover` 可自动运行只读 `prepare`，但正式 `release` job 必须经过 `release-promotion` Environment 人工审批，审批后才写正式 OCI tag、Git project tag、GitHub Release 并更新 `latest`。自动或非审批路径不得写正式 tag 或创建正式 Release。
+7. 本决策授权的是 latest 镜像的可变分发标签自动更新，不改变正式项目 Release 的不频繁人工发版节奏与不可变历史事实。
 
 ## 3. 已确认的决策（2026-12-05）
 

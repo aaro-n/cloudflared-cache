@@ -14,6 +14,12 @@
 > 4. 取消 Promote 通用 Go 编译禁令；允许必要的 `go build`、`go run`、辅助工具编译和发布前验证，但不得重新构建候选镜像、改变已批准候选 digest 或替换已验证制品。
 >
 > 此前 2026-12-20 的 2C-0 顺序修订（正式 Release 先发布、再更新 `latest`）继续有效，但其中关于 `publication-progress-v1`/`publication-progress-v2`、审批证据、最终 evidence bundle、恢复/完成证据与双 ref 的内容均已被本修订删除或取代，仅作历史追溯。完整要求见 [`phase-2c-design-freeze.md`](phase-2c-design-freeze.md) 与 [`candidate-record-v1-design.md`](candidate-record-v1-design.md)。
+>
+> **D62 修订补充（2026-12-24，维护者明确授权，部分修订 D59 关于自动触发不得写 `latest` 的限制）：**
+> 1. 所有活跃路径统一到单一 `.github/workflows/pipeline.yml`（原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 被取代）；legacy `release-image.yml` 继续隔离保留。
+> 2. `schedule` 检测到正式项目 Release 存在且 `latest` 镜像记录的 upstream tag/revision 与 Cloudflare 最新正式 stable 不同时，或手动 `mode=latest` 时，在经过基础测试与 AI gate 后自动构建并更新 `latest` 及四个标签；该 latest 分发路径不需要 `release-promotion` Environment 审批。
+> 3. 正式项目发布（正式 OCI tag、Git project tag、GitHub Release）仍需 `promote`/`recover` 的 `release-promotion` Environment 人工审批；自动与非审批路径仍不得写正式项目 tag 或创建正式 Release。
+> 4. 历史冻结条款原文保留为追溯记录；与 latest 自动更新冲突时以 D62 与本补充为准。
 
 ## 1. 版本身份分离
 
@@ -55,6 +61,7 @@
 - `.github/workflows/release-image.yml`（legacy）：**远程已禁用（P0-A 维护者确认的外部证据，本地只读审查无法独立核验）；本地文件按 2C-D7 保留，等待新流程远程验收后删除**。本地文件仍保留审查发现的 P1/P2 项（固定 Go `1.27.4`、门禁弱于测试镜像、schedule/dispatch 直接推送 `latest`、旧 tag 命名等），不再属于新正式路径；test-image / candidate-image / promote-release 不得调用它或 `image-identity.sh publish-release`，本地 P0-B 契约测试覆盖该隔离。
 - `.github/workflows/candidate-image.yml` 与 `.github/workflows/promote-release.yml`：本地实现与 `scripts/test-ci-release-workflow.sh` 离线契约测试已收口（Candidate 只发布 candidate tag/Pre-release，Promote 经 `release-promotion` Environment 复用 candidate digest、验证 immutable Release 后更新 `latest`）；真实 GitHub Actions / GHCR / Immutable Release 远程验收仍 Pending（O-3/O-6）。
 - `.github/workflows/upstream-check.yml` 与 `.github/workflows/ai-gate-check.yml`（2026-12-23 补充）：只读 schedule + main manual 检查；先要求本项目存在正式 Release，再只读 OCI manifest/index/config（不下载 layers）比较 upstream tag+SHA；变化时调用真实 Cloudflare Workers AI 兼容性 gate（Secrets/Variables 注入，异常统一 UNCERTAIN；PASS/FAIL 仅只读状态），不自动创建 Candidate、不触发 Promote、不写正式 tag/Release/latest；`ai-gate-check.yml` 为 manual-only 只读验证入口。设计见 `docs/review/upstream-watch-design.md`；真实 Actions/GHCR/Release 与真实 AI 调用远程验收 Pending。
+- **D62 统一 pipeline（2026-12-24）：** `.github/workflows/pipeline.yml` 合并 precheck/verify/ai-gate/publish/publish-latest/candidate/prepare/release；`schedule` 在存在正式项目 Release 且上游变化时自动验证并发布 latest（4 个标签，无 Environment），`push main`/manual test 仅推 `:test`；`promote`/`recover` 的 `release` job 仍使用 `release-promotion` Environment。离线契约由 `scripts/test-ci-pipeline.sh` 等覆盖。
 
 ## 3. 统一构建与验证门禁
 

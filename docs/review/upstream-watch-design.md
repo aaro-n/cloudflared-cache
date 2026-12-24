@@ -1,5 +1,7 @@
 # 只读 upstream-check 定时检查设计（2026-12-23）
 
+> **2026-12-24 D62 更新：** 活跃路径已统一为 `.github/workflows/pipeline.yml`。原 `upstream-check.yml` 与 `ai-gate-check.yml` 被取代；`schedule` 先检查正式项目 Release，无 Release 时 `no_project_release` 跳过且不访问 GHCR；有 Release 且 upstream tag+revision 变化时，经 verify + AI gate 后自动构建并更新 `latest` 及四个标签（无需 `release-promotion` Environment）。下列 2026-12-23 只读 watcher 内容作为历史设计保留；`scripts/upstream-watch.sh` 的离线测试仍保留。正式项目 tag/Release 仍必须经过 `release-promotion` 审批。
+
 - 状态：本地实现与离线测试通过；2026-12-23 已完成首次远程验证（`ai-gate-check` 真实 PASS run `51378328818`，无正式 Release 时 `no_project_release` run `51363200331`，正式 Release 后 `skip_unchanged` run `51384616707`；同次发布链 `v0.1.0` 已完成 Candidate → Promote → Immutable Release → `latest`）；不改变已冻结的 D59/D60/D61 发布契约。
 - 范围：只读检测正式 `latest` 镜像与 Cloudflare 最新已正式发布 stable 的差异；不构建、不推送、不创建 Candidate、不调用 Promote、不写正式 OCI tag / Git project tag / GitHub Release / `latest`。
 - 相关：`docs/review/release-system-freeze.md`、`docs/review/phase-2c-design-freeze.md`、`docs/upstream-maintenance.md`、`docs/feature-status.md`。

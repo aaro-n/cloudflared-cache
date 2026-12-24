@@ -393,24 +393,33 @@ for spec in 'PASS|PASS' 'FAIL|FAIL' 'UNCERTAIN|UNCERTAIN' 'BLOCKER|BLOCKER'; do
 done
 ok "AI gate validator: PASS/FAIL/UNCERTAIN/BLOCKER schema values accepted"
 
-AIW="$ROOT/.github/workflows/ai-gate-check.yml"
-UW="$ROOT/.github/workflows/upstream-check.yml"
+AIW="$ROOT/.github/workflows/pipeline.yml"
+workflow_ai_block() {
+	awk -v job="ai-gate" '
+		$0 ~ "^  " job ":$" { p=1; next }
+		p && /^  [^[:space:]]/ { exit }
+		p { print }
+	' "$1"
+}
+aiw_block="$(workflow_ai_block "$AIW")"
 aiw_events="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$AIW" |
 	awk '/^  [A-Za-z_][A-Za-z0-9_-]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' | sort | tr '\n' ',' | sed 's/,$//')"
 aiw_perms="$(awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p && NF {gsub(/^[[:space:]]+/,""); print}' "$AIW" | sort | tr '\n' ';')"
-if [ "$aiw_events" = "workflow_dispatch" ] && [ "$aiw_perms" = "contents: read;" ] &&
-	! grep -Eq ':[[:space:]]*write' "$AIW" &&
-	! grep -En 'docker (login|pull|build|push)|buildx build|gh release create|git tag|git push|update-latest|retag-formal|publish-release' "$AIW" >/dev/null; then
-	ok "workflow contract: ai-gate-check.yml is manual-only and read-only"
+if [ "$aiw_events" = "pull_request,push,schedule,workflow_dispatch" ] && [ "$aiw_perms" = "contents: read;" ] &&
+	printf '%s\n' "$aiw_block" | grep -q '^    permissions:$' &&
+	printf '%s\n' "$aiw_block" | grep -q 'contents: read' &&
+	! printf '%s\n' "$aiw_block" | grep -Eq ':[[:space:]]*write' &&
+	! printf '%s\n' "$aiw_block" | grep -En 'docker (login|pull|build|push)|buildx build|gh release create|git tag|git push|update-latest|retag-formal|publish-release' >/dev/null; then
+	ok "workflow contract: pipeline ai-gate job is read-only and has no formal writes"
 else
-	bad "workflow contract: ai-gate-check.yml trigger/permissions/commands invalid: events=$aiw_events perms=$aiw_perms"
+	bad "workflow contract: pipeline ai-gate trigger/permissions/commands invalid: events=$aiw_events perms=$aiw_perms"
 fi
 if grep -Fq 'CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}' "$AIW" &&
 	grep -Fq 'CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}' "$AIW" &&
 	grep -Fq 'CF_AI_GATEWAY_ID: ${{ vars.CF_AI_GATEWAY_ID }}' "$AIW" &&
 	grep -Fq 'CF_AI_MODEL: ${{ vars.CF_AI_MODEL }}' "$AIW" &&
-	grep -Fq 'CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}' "$UW" &&
-	! grep -Eq 'echo[[:space:]].*CF_API_TOKEN|printf[[:space:]].*CF_API_TOKEN' "$AIW" "$UW"; then
+	grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' "$AIW" &&
+	! grep -Eq 'echo[[:space:]].*CF_API_TOKEN|printf[[:space:]].*CF_API_TOKEN' "$AIW"; then
 	ok "workflow contract: Cloudflare secrets/vars injected via env and not echoed"
 else
 	bad "workflow contract: Cloudflare secrets/vars wiring invalid"

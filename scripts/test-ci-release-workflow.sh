@@ -5,22 +5,18 @@
 # fake git/gh/candidaterecord. Legacy release-image.yml is quarantined: its
 # remote disable is P0-A external evidence that cannot be verified locally.
 set -eu
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/cfc-release-workflow.XXXXXX")"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
-
 fail=0
 ok() { printf 'ok - %s\n' "$1"; }
 bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
-
-TW="$ROOT/.github/workflows/test-image.yml"
-CW="$ROOT/.github/workflows/candidate-image.yml"
-PW="$ROOT/.github/workflows/promote-release.yml"
+TW="$ROOT/.github/workflows/pipeline.yml"
+CW="$TW"
+PW="$TW"
 LW="$ROOT/.github/workflows/release-image.yml"
-
 top_perms() {
 	awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1"
 }
@@ -72,7 +68,6 @@ dispatch_inputs_of() {
 		awk '/^    inputs:/{p=1;next} p && /^      [A-Za-z0-9_-]+:/{k=$0; sub(/^      /,"",k); sub(/:.*/,"",k); print k}' |
 		sort | tr '\n' ',' | sed 's/,$//'
 }
-
 # --- verify.sh references exist (new test must be wired into the gate) ---
 verify_refs="$(awk '/^run_isolated sh \.\/scripts\/test-ci-/{print $NF}' "$ROOT/scripts/verify.sh")"
 verify_missing=""
@@ -86,18 +81,24 @@ if [ -z "$verify_missing" ] &&
 else
 	bad "verify gate: missing or unreferenced CI test scripts:${verify_missing}"
 fi
-
-# --- Candidate workflow triggers and channel isolation ---
+# --- Candidate build triggers and channel isolation ---
 cand_on="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$CW")"
 cand_events="$(on_events_of "$CW")"
 cand_inputs="$(dispatch_inputs_of "$CW")"
-if [ "$cand_events" = "workflow_dispatch" ] &&
-	[ "$cand_inputs" = "candidate_version" ] &&
-	! printf '%s\n' "$cand_inputs" | grep -Eq 'upstream_(version|tag|commit)' &&
-	! grep -Eq 'upstream_(version|tag|commit)' "$CW"; then
-	ok "candidate workflow: workflow_dispatch only with candidate_version input (no manual upstream version)"
+cand_block="$(job_block candidate "$CW")"
+if printf '%s\n' "$cand_events" | tr ',' '\n' | grep -Fxq 'workflow_dispatch' &&
+	[ "$cand_inputs" = "candidate_version,mode" ] &&
+	printf '%s\n' "$cand_on" | grep -Fq 'candidate' &&
+	printf '%s\n' "$cand_on" | grep -Fq 'promote' &&
+	printf '%s\n' "$cand_on" | grep -Fq 'recover' &&
+	printf '%s\n' "$cand_on" | grep -Fq 'latest' &&
+	! printf '%s\n' "$cand_on" | grep -Eq 'upstream_(version|tag|commit)' &&
+	printf '%s\n' "$cand_block" | grep -Fq "publish_target == 'candidate'" &&
+	printf '%s\n' "$cand_block" | grep -Fq "github.event_name == 'workflow_dispatch'" &&
+	printf '%s\n' "$cand_block" | grep -Fq "github.ref == 'refs/heads/main'"; then
+	ok "candidate workflow: manual mode=candidate on main only; no manual upstream version input"
 else
-	bad "candidate workflow: triggers/inputs allow manual upstream selection or automatic runs"
+	bad "candidate workflow: triggers/inputs/job gate allow non-manual candidate or upstream reselection"
 fi
 cand_fixture_bad=0
 for extra in pull_request_target merge_group repository_dispatch; do
@@ -128,12 +129,16 @@ fi
 if [ "$cand_fixture_bad" = 0 ]; then
 	ok "candidate trigger/input parser: other events and manual upstream inputs fail the exact contract"
 fi
-cand_detect="$(extract_job_step_full verify "Detect stable upstream snapshot" "$CW")"
-if printf '%s\n' "$cand_detect" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' &&
-	printf '%s\n' "$cand_detect" | grep -Fq 'run: ./scripts/detect-upstream.sh'; then
-	ok "candidate workflow: resolves latest published stable through authenticated detect-upstream"
+cand_detect="$(extract_job_step_full verify "Use fixed precheck upstream snapshot" "$CW")"
+precheck_step="$(extract_job_step_full precheck "Precheck pipeline mode and upstream state" "$CW")"
+if printf '%s\n' "$cand_detect" | grep -Fq 'PRECHECK_TAG: ${{ needs.precheck.outputs.upstream_tag }}' &&
+	printf '%s\n' "$cand_detect" | grep -Fq 'PRECHECK_COMMIT: ${{ needs.precheck.outputs.upstream_commit }}' &&
+	! printf '%s\n' "$cand_detect" | grep -Fq 'detect-upstream.sh' &&
+	printf '%s\n' "$precheck_step" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' &&
+	grep -Fq './scripts/detect-upstream.sh' "$ROOT/scripts/pipeline-precheck.sh"; then
+	ok "candidate workflow: single authenticated detect-upstream snapshot resolved in precheck and reused by verify"
 else
-	bad "candidate workflow: upstream selection is not the authenticated detect-upstream path"
+	bad "candidate workflow: upstream selection is not a single authenticated precheck snapshot"
 fi
 if grep -Fq 'draft' "$ROOT/scripts/detect-upstream.sh" &&
 	grep -Fq 'prerelease' "$ROOT/scripts/detect-upstream.sh" &&
@@ -142,7 +147,7 @@ if grep -Fq 'draft' "$ROOT/scripts/detect-upstream.sh" &&
 else
 	bad "upstream selection: GitHub Release publication state check missing"
 fi
-cand_bad="$(grep -En ':latest|update-latest|retag-formal|publish-release|FORMAL_TAG|release-promotion|git tag ' "$CW" || true)"
+cand_bad="$(printf '%s\n' "$cand_block" | grep -En ':latest|update-latest|retag-formal|publish-release|FORMAL_TAG|release-promotion|git tag ' || true)"
 if [ -z "$cand_bad" ]; then
 	ok "candidate workflow: never writes formal OCI/Git tags, latest or approval Environment"
 else
@@ -177,20 +182,22 @@ if [ "$(top_perms "$CW")" = "contents: read" ] &&
 else
 	bad "candidate workflow: permission boundary incomplete"
 fi
-
 # --- Promote workflow triggers, permissions and Environment ---
 prom_on="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$PW")"
-prom_inputs="$(printf '%s\n' "$prom_on" | awk '/^    inputs:/{p=1;next} p && /^      [A-Za-z0-9_-]+:/{sub(/:.*/,""); gsub(/^[[:space:]]+/,""); print}' | tr '\n' ',')"
-if printf '%s\n' "$prom_on" | grep -q '^  workflow_dispatch:$' &&
-	! printf '%s\n' "$prom_on" | grep -Eq '^  (push|pull_request|schedule|workflow_run):' &&
-	[ "$prom_inputs" = "mode,candidate_version," ] &&
-	! grep -q 'upstream_version\|upstream_tag\|upstream_commit' "$PW"; then
-	ok "promote workflow: manual workflow_dispatch only, promote/recover inputs, no upstream selection input"
-else
-	bad "promote workflow: triggers/inputs allow non-manual run or upstream reselection ($prom_inputs)"
-fi
+prom_dispatch="$(printf '%s\n' "$prom_on" | awk '/^  workflow_dispatch:/{p=1;next} p && /^  [^[:space:]]/{exit} p')"
 prepare_block="$(job_block prepare "$PW")"
 release_block="$(job_block release "$PW")"
+if printf '%s\n' "$prom_dispatch" | grep -Fq 'mode:' &&
+	printf '%s\n' "$prom_dispatch" | grep -Fq 'candidate_version:' &&
+	printf '%s\n' "$prom_dispatch" | grep -Fq 'promote' &&
+	printf '%s\n' "$prom_dispatch" | grep -Fq 'recover' &&
+	! printf '%s\n' "$prom_dispatch" | grep -Eq 'upstream_(version|tag|commit)' &&
+	printf '%s\n' "$release_block" | grep -Fq "needs.precheck.outputs.mode == 'promote' || needs.precheck.outputs.mode == 'recover'" &&
+	printf '%s\n' "$prepare_block" | grep -Fq "needs.precheck.outputs.mode == 'promote' || needs.precheck.outputs.mode == 'recover'"; then
+	ok "promote workflow: manual promote/recover inputs only, no upstream selection input"
+else
+	bad "promote workflow: dispatch inputs or job gates allow implicit promote/recover"
+fi
 if [ "$(top_perms "$PW")" = "contents: read" ] &&
 	[ "$(job_perms prepare "$PW")" = "contents: read;packages: read;" ] &&
 	[ "$(job_perms release "$PW")" = "actions: read;contents: write;packages: write;" ] &&
@@ -200,9 +207,8 @@ if [ "$(top_perms "$PW")" = "contents: read" ] &&
 else
 	bad "promote workflow: permissions or release-promotion Environment boundary incomplete"
 fi
-
 # --- Promote reuses the verified candidate digest without rebuilding ---
-prom_rebuild="$(grep -En '(^|[[:space:]])docker[[:space:]]+build([[:space:]]|$)|(^|[[:space:]])buildx[[:space:]]+build([[:space:]]|$)|Dockerfile' "$PW" || true)"
+prom_rebuild="$(printf '%s\n' "$prepare_block" "$release_block" | grep -En '(^|[[:space:]])docker[[:space:]]+build([[:space:]]|$)|(^|[[:space:]])buildx[[:space:]]+build([[:space:]]|$)|Dockerfile' || true)"
 if [ -z "$prom_rebuild" ]; then
 	ok "promote workflow: never rebuilds a candidate image"
 else
@@ -244,7 +250,6 @@ if printf '%s\n' "$prom_latest" | grep -Fq 'update-latest' &&
 else
 	bad "promote release: latest tag digest contract incomplete"
 fi
-
 # --- Promote step order and no writes before verification ---
 order_ok=1
 prev=0
@@ -356,7 +361,6 @@ if grep -q 'TestRecoverReleasePreReleaseDraftAssetsReusesOriginalAuditRunID' "$R
 else
 	bad "candidaterecord tests: recover/retag/latest coverage missing"
 fi
-
 # --- Input validation behavior (extracted release workflow step) ---
 TIN="$TMP/inputtest"
 mkdir -p "$TIN/scripts"
@@ -392,7 +396,6 @@ for pair in "publish 0.1.0-rc.1" "promote 0.1.0" "promote 0.1.0-rc.0" "promote 0
 	fi
 done
 [ "$validate_bad_ok" = 1 ] && ok "input validation: invalid mode/version inputs fail closed"
-
 # --- Git project tag verification behavior (fail-closed on mismatch) ---
 TAGDIR="$TMP/tagtest"
 mkdir -p "$TAGDIR/bin" "$TAGDIR/runner" "$TAGDIR/candidate" "$TAGDIR/state"
@@ -504,7 +507,6 @@ if tag_run absent "" 1; then
 else
 	ok "promote tag gate: failed create attempt re-query fails closed"
 fi
-
 # --- Promote main-ancestry gate behavior (isolated fake git/gh/docker) ---
 ANCDIR="$TMP/ancestrytest"
 mkdir -p "$ANCDIR/bin" "$ANCDIR/runner" "$ANCDIR/state"
@@ -662,7 +664,6 @@ for anc_label in malformed-commit missing-commit missing-object not-ancestor mer
 		fi
 	fi
 done
-
 # --- Exact-digest retag and latest update command behavior ---
 CMD_DIR="$TMP/cmdtest"
 mkdir -p "$CMD_DIR/runner"
@@ -702,23 +703,38 @@ if (cd "$CMD_DIR" && RUNNER_TEMP="$CMD_DIR/runner" FAKE_STATE="$CMD_DIR" \
 else
 	bad "latest step: update latest path failed: $(cat "$CMD_DIR/err")"
 fi
-
-# --- No other workflow can bypass Promote to formal channels ---
-# upstream-check.yml may read the formal :latest reference, but it must stay
-# read-only. All other non-Promote workflows may not mention :latest at all.
+# --- No other job can bypass Promote to formal channels ---
+# publish-latest may write :latest tags after tests + AI gate, but it must
+# never write formal OCI/Git tags, create a Release, or use the approval
+# Environment. verify/test/candidate jobs must not touch latest/formal paths.
 bypass_ok=1
 for wf in "$ROOT"/.github/workflows/*.yml; do
 	base="${wf##*/}"
 	case "$base" in
-		release-image.yml | promote-release.yml) continue ;;
-		esac
-	if [ "$base" = "upstream-check.yml" ]; then
-		if grep -Eq 'update-latest|retag-formal|publish-release|release-promotion|FORMAL_TAG|contents:[[:space:]]*write|packages:[[:space:]]*write' "$wf"; then
-			bad "workflow isolation: $base can write formal release/latest channels"
+		release-image.yml) continue ;;
+		pipeline.yml) ;;
+		*) bad "workflow isolation: unexpected active workflow $base"; bypass_ok=0; continue ;;
+	esac
+	for job in verify ai-gate publish candidate prepare; do
+		block="$(job_block "$job" "$wf")"
+		if printf '%s\n' "$block" | grep -Eq ':latest|update-latest|retag-formal|publish-release|release-promotion|FORMAL_TAG'; then
+			bad "workflow isolation: pipeline job $job can reach formal/latest channels"
 			bypass_ok=0
 		fi
-	elif grep -Eq ':latest|update-latest|retag-formal|publish-release|release-promotion|FORMAL_TAG' "$wf"; then
-		bad "workflow isolation: $base can reach formal release/latest channels"
+	done
+	latest_block="$(job_block publish-latest "$wf")"
+	if printf '%s\n' "$latest_block" | grep -Eq 'retag-formal|publish-release|release-promotion|FORMAL_TAG|gh release create|git tag |git push' ||
+		printf '%s\n' "$latest_block" | grep -q '^    environment:'; then
+		bad "workflow isolation: publish-latest can write formal release objects or uses approval Environment"
+		bypass_ok=0
+	fi
+	if ! printf '%s\n' "$latest_block" | grep -q '^      packages: write$'; then
+		bad "workflow isolation: publish-latest is missing packages write permission"
+		bypass_ok=0
+	fi
+	release_block2="$(job_block release "$wf")"
+	if ! printf '%s\n' "$release_block2" | grep -q '^    environment: release-promotion$'; then
+		bad "workflow isolation: release job is missing release-promotion Environment"
 		bypass_ok=0
 	fi
 	if grep -q 'gh release create' "$wf" && ! grep -q -- '--prerelease' "$wf"; then
@@ -726,8 +742,7 @@ for wf in "$ROOT"/.github/workflows/*.yml; do
 		bypass_ok=0
 	fi
 done
-[ "$bypass_ok" = 1 ] && ok "workflow isolation: only promote-release can write formal release channels (upstream-check read-only :latest allowed)"
-
+[ "$bypass_ok" = 1 ] && ok "workflow isolation: only publish-latest updates latest; formal writes require release job Environment approval"
 # --- Legacy release-image quarantine (remote disable is external P0-A evidence) ---
 if [ -f "$LW" ]; then
 	legacy_refs="$(grep -l 'release-image\|publish-release' "$TW" "$CW" "$PW" 2>/dev/null || true)"
@@ -746,7 +761,6 @@ if [ -f "$LW" ]; then
 else
 	ok "legacy quarantine: release-image.yml has been removed from the local tree"
 fi
-
 # --- Candidate behavior: order, fail-closed gates and conflict protection ---
 # Kept in a separate script so each test file stays within the file-size gate.
 if [ ! -f "$ROOT/scripts/test-ci-candidate-workflow.sh" ]; then
@@ -756,7 +770,6 @@ elif sh "$ROOT/scripts/test-ci-candidate-workflow.sh"; then
 else
 	bad "candidate behavior: order, fail-closed gates and conflict tests failed"
 fi
-
 # --- Promote main-ancestry real-Git integration ---
 if [ ! -f "$ROOT/scripts/test-ci-ancestry-git.sh" ]; then
 	bad "ancestry integration: test script missing"
@@ -765,7 +778,6 @@ elif sh "$ROOT/scripts/test-ci-ancestry-git.sh"; then
 else
 	bad "ancestry integration: real-Git main-ancestry tests failed"
 fi
-
 if [ "$fail" -ne 0 ]; then
 	echo "CI release workflow contract tests: FAILED" >&2
 	exit 1

@@ -598,13 +598,13 @@ fi
 # Static workflow identity-contract checks.
 # Legacy release-image.yml is retained locally only while quarantined (remote
 # disable is P0-A external evidence); new flows never invoke it.
-if grep -q "group: ghcr-release-push" "$ROOT/.github/workflows/release-image.yml" && grep -q "group: ghcr-test-push" "$ROOT/.github/workflows/test-image.yml"; then
+if grep -q "group: ghcr-release-push" "$ROOT/.github/workflows/release-image.yml" && grep -q "group: ghcr-test-push" "$ROOT/.github/workflows/pipeline.yml" && grep -q "group: ghcr-latest-push" "$ROOT/.github/workflows/pipeline.yml"; then
 	ok "workflows: push concurrency groups present"
 else bad "workflows: push concurrency groups missing"; fi
 if grep -q "EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml" && grep -q "REQUIRE_EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml"; then
 	ok "workflows: release assemble expected-commit gate present"
 else bad "workflows: release assemble expected-commit gate missing"; fi
-for wf in test-image.yml candidate-image.yml; do
+for wf in pipeline.yml; do
 	if grep -q "image-identity.sh publish" "$ROOT/.github/workflows/$wf" && grep -q "image-identity.sh verify-bundle" "$ROOT/.github/workflows/$wf" && grep -q 'BUILD_MANIFEST_SHA256="' "$ROOT/.github/workflows/$wf" && grep -q 'BINARY_SHA256="' "$ROOT/.github/workflows/$wf"; then
 		ok "workflows: $wf uses shared identity verification and new label args"
 	else bad "workflows: $wf identity verification contract incomplete"; fi
