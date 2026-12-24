@@ -2,6 +2,26 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-24：残留边界修复验证（非 Linux 安全打开、门控顺序、文档计数）
+
+- 项目基线：分支 `t6-integration`，HEAD `115189d` + 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行远端写操作（推送见后续维护操作）。
+- 非 Linux 安全打开：新增 `cache/safe_open_unix.go` 与 `cache/store_open_unix.go`，对 `aix/darwin/dragonfly/freebsd/netbsd/openbsd/solaris` 使用 `O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`；其余非 Linux 平台 fallback 先 `lstat` 拒绝非普通文件，再打开并由 `openRegularInput`/调用方 `fstat` 复核。参考 nginx `ngx_fd_info`/`ngx_is_file` 与 Varnish `S_ISREG` 的 open-then-fstat 思路。
+- 平台门控顺序：`SetupWithSources` 抽为 `setupWithPlatform(goos, ...)`；平台门控移到配置解析与 `Validate` 之后、`ExplicitUnsupported`/`New`/`Engine.Open` 之前，保证非 Linux 上非法配置仍按 D1 返回 `config_invalid`，合法配置返回 `platform_unsupported` 且不触碰 statfs/store；新增 `TestCC11PlatformGateAfterConfigValidation`。
+- 文档统一：`docs/verification.md`、`docs/review/t7-implementation-plan.md`、`docs/implementation-plan.md` 中历史 T7 计数更正为 58（`t7_generation_test.go` 16 个，2026-12-24 复核；原记录 59 保留说明）。
+- 执行的检查与结果：
+  - `gofmt -l cache`：无输出
+  - `go -C /tmp/cfc-cc-rem test -count=1 ./cache/...`：PASS（`ok`，1.392s）
+  - `go -C /tmp/cfc-cc-rem test -race -count=1 ./cache/...`：PASS（`ok`，3.263s）
+  - `go -C /tmp/cfc-cc-rem vet ./cache/...`：PASS（无输出）
+  - `go -C /tmp/cfc-cc-rem test -count=1 -cover ./cache/...`：PASS，coverage 85.2%
+  - `GOOS=windows GOARCH=amd64 go build ./cache/...`、`GOOS=darwin GOARCH=amd64 go build ./cache/...`、`GOOS=freebsd GOARCH=amd64 go build ./cache/...`：均 PASS
+  - 组装快照 `.build/2026.12.2` 同步当前 `cache/` 后 `go build ./cmd/cloudflared`：PASS；`tunnel --help` 与 `tunnel run --help` 均含 `--cache-config value`
+  - `sh scripts/test-ci-ai-gate.sh` / `test-ci-scripts.sh` / `test-ci-pipeline.sh` / `test-ci-build-flow.sh` / `test-ci-upstream-selection.sh` / `test-ci-upstream-watch.sh` / `test-ci-candidate-workflow.sh` / `test-ci-release-workflow.sh` / `test-ci-release-latest-guard.sh`：全部退出码 0
+  - `sh scripts/check-decisions.sh`：退出码 0；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`；`go run ./scripts/filesize/main.go`：`file-size OK`（31 个既有 warning，0 FAIL）
+  - `go test -count=1 scripts/decisioncheck/...`：PASS（`ok`，0.017s）；`go -C scripts/candidaterecord test -count=1 ./...`：PASS（`ok`，25.277s）；`go -C scripts/candidaterecord vet ./...`：PASS
+  - `git diff --check`：通过
+- 状态与边界：本地实现与文档完成；0.1.0 外部验收项仍为 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描，以及真实 GitHub Actions/GHCR/Release 对本轮修改的复验）。
+
 ## 2026-12-24：批次 5–7 修复验证（CC-05～CC-28 剩余项）
 
 - 项目基线：分支 `t6-integration`，HEAD `2c7eaa9ba4a6beb6b5f4746f4505fa6a314431a9`（批次 0–4 已提交）+ 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。未执行 Git commit/push/reset，未访问 VPS、GitHub Actions、GHCR 或 Release。
@@ -235,7 +255,7 @@
   - `./scripts/check-decisions.sh`：PASS
   - `GOTOOLCHAIN=go1.27.4 go run ./scripts/filesize/main.go`：OK（20 个 warning，无 FAIL）
 - 未执行：真实 GitHub Actions、Registry、镜像构建/推送/Release、GoToSocial 真实环境、Docker/daemon 访问、真实采样；不得据此宣称外部环境已验证。上述发布验证工作状态为 `Pending`，不是产品功能，不得标 Abandoned；E-002/E-003 采样执行不在 0.1.0 范围且非交付阻断。
-- 结果说明：此记录仅证明当前代码的本地测试/脚本检查状态；功能状态、`Pending` 发布验证与 `Abandoned` 清单见 `docs/feature-status.md`。T7 专项复核：`GOTOOLCHAIN=go1.27.4 go test -count=1 -run '^TestT7' -v ./cache/` 于 2026-12-17 全部 PASS（5 个测试文件、59 个顶层测试函数）；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3），T7 最终独立复审结论为 `Accepted`（见本文顶部记录）。
+- 结果说明：此记录仅证明当前代码的本地测试/脚本检查状态；功能状态、`Pending` 发布验证与 `Abandoned` 清单见 `docs/feature-status.md`。T7 专项复核：`GOTOOLCHAIN=go1.27.4 go test -count=1 -run '^TestT7' -v ./cache/` 于 2026-12-17 全部 PASS（5 个测试文件、58 个顶层测试函数；2026-12-24 复核更正，原记录为 59）；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3），T7 最终独立复审结论为 `Accepted`（见本文顶部记录）。
 
 ## 2026-12-12：T6 HIT + MISS singleflight（已实现，待验收）
 

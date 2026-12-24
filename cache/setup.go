@@ -76,18 +76,20 @@ func Setup(ctx context.Context, log zerolog.Logger, getenv func(string) string) 
 // never hidden by a higher-priority value. Source strings in logs are static
 // names only.
 func SetupWithSources(ctx context.Context, log zerolog.Logger, getenv func(string) string, src SetupSources) SetupResult {
+	return setupWithPlatform(runtime.GOOS, ctx, log, getenv, src)
+}
+
+// setupWithPlatform is the testable implementation of SetupWithSources. The
+// platform gate runs after parsing and validation (D1: config errors take
+// priority over unsupported-feature classification) and before constructing
+// or opening the store, so non-Linux never touches statfs or disk state.
+func setupWithPlatform(goos string, ctx context.Context, log zerolog.Logger, getenv func(string) string, src SetupSources) SetupResult {
 	mainPresent := src.MainCacheNode != nil && src.MainCacheNode.Kind != 0
 	standalonePath, standaloneSelected := SelectConfigFile(src.CLICacheConfig, getenv("CLOUDFLARED_CACHE_CONFIG"))
 	sources := setupSourcesList(mainPresent, standaloneSelected, hasCacheEnvSource(getenv))
 
 	if !requestedWithSources(mainPresent, standaloneSelected, getenv) {
 		return SetupResult{}
-	}
-	// D52/D57: non-Linux platforms are disabled at the unified setup entry
-	// before any config file, statfs or store operation. The tunnel continues
-	// in passthrough (D55).
-	if res, disabled := setupPlatformGate(runtime.GOOS, log, sources); disabled {
-		return res
 	}
 
 	cfg := DefaultConfig()
@@ -132,6 +134,14 @@ func SetupWithSources(ctx context.Context, log zerolog.Logger, getenv func(strin
 	// classification, so a real configuration error is never masked.
 	if err := cfg.Validate(); err != nil {
 		return setupConfigError(log, cfg, sources, err, "cache disabled: invalid configuration")
+	}
+
+	// D52/D57: non-Linux platforms are disabled after validation and before
+	// Engine/Open, so statfs and store are never touched while config errors
+	// still keep their D1 priority. The tunnel continues in passthrough (D55).
+	if res, disabled := setupPlatformGate(goos, log, sources); disabled {
+		res.Config = cfg
+		return res
 	}
 
 	// D55/PD-07: after a successful parse, an explicit request for an

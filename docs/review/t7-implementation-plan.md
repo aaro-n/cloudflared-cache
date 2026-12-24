@@ -1,7 +1,7 @@
 # T7 条件再验证实施与验收记录
 
 - 状态：**`Accepted`（2026-12-17 最终独立只读复审；批次 A/B 修复后未发现 P0/P1）。** T7 基础实现与 FIX-1/2/3 已完成并通过实施后只读审查；M0-ACC-1 锁门禁补证已完成；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3）。
-- 2026-12-17 证据复核：实现文件（`cache/revalidate.go` 及 `cache/engine.go`、`store_lease.go`、`store_capacity.go`、`store_stream.go`、`store_reader.go`、`store_evict.go`、`store_recover.go` 配套改动）与 5 个测试文件共 59 个 T7 测试函数存在；`go test -count=1 -run '^TestT7' -v ./cache/` 全部通过；阶段 7 TDD 红灯证据仍缺失（保留为过程偏差 P3），整体最终验收已于 2026-12-17 最终独立复审通过（`Accepted`）。
+- 2026-12-17 证据复核：实现文件（`cache/revalidate.go` 及 `cache/engine.go`、`store_lease.go`、`store_capacity.go`、`store_stream.go`、`store_reader.go`、`store_evict.go`、`store_recover.go` 配套改动）与 5 个测试文件共 58 个 T7 测试函数存在（2026-12-24 复核更正，原记录为 59）；`go test -count=1 -run '^TestT7' -v ./cache/` 全部通过；阶段 7 TDD 红灯证据仍缺失（保留为过程偏差 P3），整体最终验收已于 2026-12-17 最终独立复审通过（`Accepted`）。
 - 文档定位：本文件是 **T7 实施与验收记录**，汇总已 Accepted / Frozen 的设计、实际实现、FIX-1/2/3 最终裁决与未关闭事项；**不取代**既有 `docs/decisions.md`、`docs/architecture.md` 及冻结设计基线。
 - 关联测试映射与证据：`docs/review/t7-test-matrix.md`。
 - 关联决策：D52、D53、D54、D57；PD-02（方案 A，仅无 CE）、PD-04（304 Set-Cookie）、PD-14（客户端条件请求全旁路）、PD-17（非法 Date fail-closed）、PD-19（404/410 方案 A）。

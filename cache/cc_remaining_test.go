@@ -56,6 +56,34 @@ func TestCC11PlatformGate(t *testing.T) {
 	}
 }
 
+func TestCC11PlatformGateAfterConfigValidation(t *testing.T) {
+	newEnv := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+	var buf bytes.Buffer
+	res := setupWithPlatform("darwin", context.Background(), zerolog.New(&buf), newEnv(map[string]string{
+		"TUNNEL_CACHE_ENABLED": "not-a-bool",
+	}), SetupSources{})
+	if res.Disabled != DisabledConfigInvalid || res.Engine != nil {
+		t.Fatalf("invalid config on non-Linux must report config_invalid: %+v", res)
+	}
+	if strings.Contains(buf.String(), "platform_unsupported") {
+		t.Fatalf("invalid config was masked by platform gate: %s", buf.String())
+	}
+
+	buf.Reset()
+	res = setupWithPlatform("darwin", context.Background(), zerolog.New(&buf), newEnv(map[string]string{
+		"TUNNEL_CACHE_ENABLED":       "true",
+		"TUNNEL_CACHE_PATH_PREFIXES": "/assets/",
+	}), SetupSources{})
+	if res.Disabled != DisabledConfigUnsupported || res.Engine != nil || !res.Requested {
+		t.Fatalf("valid config on non-Linux must be platform-disabled: %+v", res)
+	}
+	if !strings.Contains(buf.String(), `"feature":"platform_unsupported"`) {
+		t.Fatalf("missing platform_unsupported warning: %s", buf.String())
+	}
+}
+
 // --- CC-12/CC-15: config and rules file symlink/FIFO handling ---
 func TestCC12ConfigAndRulesFileBoundaries(t *testing.T) {
 	if runtime.GOOS != "linux" {

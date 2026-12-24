@@ -1217,7 +1217,7 @@ GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 ### 23.9 范围收敛后的当前状态（2026-12-17）
 
 - 功能状态与证据以 `docs/feature-status.md` 为准；T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006、ACC-2A（仅方案）、ACC-2B-1/2/3 均已实现/验收（T7、D55/F1 为 2026-12-17 最终独立复审 `Accepted`）。
-- T7 证据核实（2026-12-17）：`cache/revalidate.go` 及存储配套改动已实现；`t7_request_test.go`/`t7_304_test.go`/`t7_error_test.go`/`t7_generation_test.go`/`t7_lock_test.go` 共 59 个测试函数，`go test -run '^TestT7' ./cache/` 全部通过；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3），T7 最终独立复审结论为 `Accepted`。
+- T7 证据核实（2026-12-17）：`cache/revalidate.go` 及存储配套改动已实现；`t7_request_test.go`/`t7_304_test.go`/`t7_error_test.go`/`t7_generation_test.go`/`t7_lock_test.go` 共 58 个测试函数（2026-12-24 复核更正，原记录为 59），`go test -run '^TestT7' ./cache/` 全部通过；阶段 7 TDD 红灯证据缺失保留为过程偏差（P3），T7 最终独立复审结论为 `Accepted`。
 - 已 `Abandoned` 产品功能：T8/T9/T10/T14/T15、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构、D30/D34–D36；E-002/E-003 采样执行不在 0.1.0 范围且非交付阻断（非产品功能）。
 - `Pending` 验收/发布验证（2026-12-24 更新）：T11（完整 v1 阶段质量/性能门禁，非 0.1.0 准入条件）、T13 最小真实环境验证（0.1.0 准入；完整 E2E 属后续）、D58 VPS 真实环境验证、漏洞扫描与 legacy `release-image.yml` 删除。真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证；D62 统一 pipeline 与 `latest` 自动更新于 2026-12-24 完成远程验证；未执行前不得宣称已验证。
 - `Abandoned` 字段的运行时行为：显式配置 `probe`、`admin`、`metrics`（显式 true）、`x_cache_header`、`stale.*`（按要求）、`memory_index_budget`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media`、`anonymous_only=false` 会按 D55 禁用整个 Cache；实现状态与拒绝清单以 `docs/feature-status.md` §4 为准。
