@@ -44,7 +44,7 @@
 - 2026-12-12：D51 基线切换为 cloudflared `2026.12.0` / commit `735442ba...` / Go `1.27.4`；D52 冻结 T4 存储设计；PD-01 B 与 PD-18 已 Accepted；T4 测试矩阵冻结。
 - 2026-12-19：D59 发布系统契约冻结（0.1.0 上游基线 `2026.12.2` / commit `73fc76df...` / Go `1.27.5`，项目版本与上游版本分离，候选记录与同 digest 人工审批晋升）；详 `review/release-system-freeze.md`。
 - 2026-12-20：阶段 2C-0 发布设计修订（待独立复审）：D59 修订正式发布顺序为 `formal_tag_created → formal_tag_digest_verified → release_created → latest_updated`，新增 `publication-progress-v2` 并保留 v1 历史只读语义；采用方向 A 分离 Release 发布前快照与最终 `published`/全 completed progress，区分 GHCR OCI image tag 与 Git project tag，明确 `release_created` 失败分类与 finalization 重试；详 `review/phase-2c-design-freeze.md`。
-- 2026-12-24：D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）实现并通过独立复审/定点修复（`Implemented / VPS Validation Pending`）；D60/D61 发布流程收敛后，统一 `.github/workflows/pipeline.yml` 于 2026-12-24 完成远程验证；v0.1.0 正式发布、GHCR/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次远程验证。2026-12-25 D63 修正统一 pipeline 边界（移除 `publish-latest`/`mode=latest`），D64 进一步确定正式发布入口与定时更新边界：正式镜像以 tag 为标准且必须已有正式 Release，`release: published` 触发 Candidate 并经 Promote 审批；移除手动 `mode=candidate`；`schedule` 解析最新正式 Release，在 `latest` 镜像存在且上游 stable 变化且 verify+AI gate 通过后直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签（不碰正式项目 tag/Release，不经过 Environment）。当前残余 `Pending`：T13 最小真实环境验证、D58 VPS 验证、漏洞扫描、T11 完整 v1 强化/性能门禁、D64 远程复验与 legacy `release-image.yml` 删除。
+- 2026-12-24：D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）实现并通过独立复审/定点修复（`Implemented / VPS Validation Pending`）；D60/D61 发布流程收敛后，统一 `.github/workflows/pipeline.yml` 于 2026-12-24 完成远程验证；v0.1.0 正式发布、GHCR/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次远程验证。2026-12-25 D63 修正统一 pipeline 边界（移除 `publish-latest`/`mode=latest`），D64 进一步确定正式发布入口与定时更新边界：正式镜像以 tag 为标准且必须已有正式 Release，`release: published` 触发 Candidate 并经 Promote 审批；移除手动 `mode=candidate`；`schedule` 解析最新正式 Release，在 `latest` 镜像存在且上游 stable 变化且 verify+AI gate 通过后直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签（不碰正式项目 tag/Release，不经过 Environment）。当前残余 `Pending`：T13 最小真实环境验证、D58 VPS 验证、漏洞扫描、T11 完整 v1 强化/性能门禁、D64 远程复验；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）。
 - v0.2.0 文档初稿已完成：需求、决策、架构、配置、GTS、安全、测试、运维、上游维护。
 - v0.3.0 增补：静态缓存模型与设计参考，明确项目是静态文件/指定目录缓存，不追求 nginx 兼容。
 - v0.4.0 增补：环境变量简单目录模式（`TUNNEL_CACHE_HOSTS`/`PATH_PREFIXES`/`EXTENSIONS`/`TTL`），与 JSON 规则模式互斥。
@@ -133,7 +133,7 @@
 - 已实现/已验收：配置与引擎骨架、T2/T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（2026-12-17 独立复审/最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）；身份链 ACC-2A（仅方案）/ACC-2B-1/2/3 已 Accepted。
 - 本地测试（`go test ./cache/...`、buildmanifest/imageidentity 测试、`scripts/test-ci-scripts.sh`、`check-decisions.sh`、file-size）已于 2026-12-17 验证通过；真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 与只读 upstream-check 于 2026-12-23 完成首次 `v0.1.0` 远程验证；统一 pipeline 于 2026-12-24 完成远程验证；2026-12-25 D63→D64 修正正式发布入口与定时更新边界（`release: published` 触发 Candidate、移除 `mode=candidate`、`schedule` 验证通过后直接发布跟随上游的镜像标签），D64 仅为本地实现与离线测试，尚未远程复验。
 - 已放弃（`Abandoned`，详见 `feature-status.md` §4）：ACC-2B-4 运行时容器身份验证（保留 v1–v16 历史设计，不冻结、不实施、不采集 fixture、不解决 §5.4）；ACC-2C/ACC-2D；T8（Grace/Keep/stale/后台刷新）、T9（PROBE/EDF）、T10（Admin/PURGE/BAN/完整指标/X-Cache）、T14（Cloudflare-CDN-Cache-Control 注入）、T15/D30/D34–D36；SBOM 自动生成、cosign、SLSA、多架构。显式配置这些字段会按 D55 触发 `config_unsupported` 并禁用 Cache（见 `feature-status.md` §4）。
-- 尚待执行的验收/发布验证工作（`Pending`，非产品功能，不标 Abandoned）：T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写；完整 T13 E2E 属后续范围）、D58 VPS 真实环境验证、漏洞扫描、legacy `release-image.yml` 删除。
+- 尚待执行的验收/发布验证工作（`Pending`，非产品功能，不标 Abandoned）：T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写；完整 T13 E2E 属后续范围）、D58 VPS 真实环境验证、漏洞扫描；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除。
 - E-003 / PD-02 / PD-04：PD-02/PD-04 决策保持 `Accepted`，`evidence_status` 历史事实仍为 `needed`（未取得，不得声称已取得）；E-002/E-003 外部采样执行不再属于 0.1.0 工作范围，不作为 0.1.0 交付阻断。
 - 0.1.0（M0 受控试点）准入仍为 `Blocked`：功能验收与首次发布流程验证已完成；仍待 T13 最小真实环境验证与 D58 VPS 验证等 `Pending` 项；不将已 Abandoned 项或未执行的验证当作已完成门禁。
 - 以下 2026-12-17 / 2026-12-15 / 2026-12-12 “当前状态”段为历史快照，保留原文；若与本节或 `feature-status.md` 冲突，以本节与 `feature-status.md` 为准。
@@ -154,7 +154,7 @@
 - 验证（2026-12-12）：在 `2026.12.0` / commit `735442ba...` / Go 1.27.4 上执行 `./scripts/verify.sh 2026.12.0` 通过（覆盖 T4a–T4f + T5 测试）；另执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go test -race -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go vet ./cache/...`。当前工作区 HEAD `cf55a72` 且包含本冻结包文档改动，未提交，不是 CI artifact；合并前须在目标提交上重跑。详见 `docs/verification.md`。
 - 历史文档说明：`architecture-review/`、`phase0-recon.md`、`docs/audits/`、带日期的验证/实施记录保留其原始基线，不回写；当前验收基线以 D51 和 `upstream.lock` 为准。
 - 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口；PD-02/12/17 等在对应后续阶段决定。T9 PROBE Deferred。
-- 上游 CI/每日同步 PR、漏洞扫描和完整发布流程尚未落地；当前统一 workflow 为 `.github/workflows/pipeline.yml`（D64；legacy release-image 远程已禁用，本地文件保留待新流程验收后删除）。
+- 上游 CI/每日同步 PR、漏洞扫描和完整发布流程尚未落地；当前统一 workflow 为 `.github/workflows/pipeline.yml`（D64；legacy `release-image.yml` 已于 2026-12-25 删除，历史 runs 保留）。
 
 ## 文档变更记录
 

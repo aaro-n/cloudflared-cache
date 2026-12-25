@@ -3,7 +3,7 @@
 > 需求见 `requirements.md`；架构见 `architecture.md`。
 > 原则：先写失败测试，再实现；不得为通过测试删除安全规则。
 >
-> 本文的需求映射是**目标测试规格**，列出用例不代表代码已实现或已通过。当前已实现功能与测试证据见 [`feature-status.md`](feature-status.md)：T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链已实现，其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）；T8/T9/T10/T14/T15、D30 等未实现产品功能已 `Abandoned`；T11/T13、D58 VPS 验证、漏洞扫描与 legacy workflow 删除为 `Pending`（不是产品功能，不标 Abandoned）；真实 GitHub Actions/GHCR/Release 已于 2026-12-23/24 完成首次远程验证；E-002/E-003 采样不在 0.1.0 范围且非交付阻断，ACC-2B-4 已 `Abandoned`。
+> 本文的需求映射是**目标测试规格**，列出用例不代表代码已实现或已通过。当前已实现功能与测试证据见 [`feature-status.md`](feature-status.md)：T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链已实现，其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）；T8/T9/T10/T14/T15、D30 等未实现产品功能已 `Abandoned`；T11/T13、D58 VPS 验证与漏洞扫描为 `Pending`（不是产品功能，不标 Abandoned）；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）；真实 GitHub Actions/GHCR/Release 已于 2026-12-23/24 完成首次远程验证；E-002/E-003 采样不在 0.1.0 范围且非交付阻断，ACC-2B-4 已 `Abandoned`。
 >
 > 第 3.13–3.29 节按实现阶段记录测试；早期阶段中“仍无读写/HIT/MISS”等表述只描述该阶段，不代表当前最终能力（后续 T5/T6/T7 已接入）。
 
@@ -663,7 +663,7 @@ go run ./scripts/filesize/main.go
 
 ## 10. CI 与发布门禁（当前实现）
 
-当前仓库使用统一 `.github/workflows/pipeline.yml`（D64；修订 D63 第 2–4 条），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 远程已禁用、文件保留隔离待删除。主要路径：
+当前仓库使用统一 `.github/workflows/pipeline.yml`（D64；修订 D63 第 2–4 条），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）。主要路径：
 
 | 任务 | 触发/位置 | 内容 |
 | --- | --- | --- |

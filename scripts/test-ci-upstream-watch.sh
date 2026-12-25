@@ -712,10 +712,10 @@ else
 	bad "verify gate: test-ci-upstream-watch.sh not wired into scripts/verify.sh"
 fi
 if ! grep -Eq 'release-image|publish-release' "$UW" "$WATCH" "$ROOT/scripts/check-project-release.sh" &&
-	[ -f "$LW" ] && grep -Fq 'workflow_dispatch' "$CW" && grep -Fq 'environment: release-promotion' "$PW"; then
-	ok "workflow contract: legacy release-image remains isolated; Candidate/Promote contracts untouched"
+	[ ! -f "$LW" ] && grep -Fq 'workflow_dispatch' "$CW" && grep -Fq 'environment: release-promotion' "$PW"; then
+	ok "workflow contract: legacy release-image removed; Candidate/Promote contracts untouched"
 else
-	bad "workflow contract: legacy/Candidate/Promote isolation check failed"
+	bad "workflow contract: legacy removal or Candidate/Promote isolation check failed"
 fi
 
 # --- Full side-effect assertions for all watcher runs in this script ---------

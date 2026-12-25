@@ -11,7 +11,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── cache/                    # 缓存引擎源码（组装时复制进上游模块）
 ├── patches/                  # 6 个补丁文件（0001–0006）与 series
 ├── scripts/                  # 上游检测/组装/门禁、buildmanifest、imageidentity、CI helper
-├── .github/                  # 统一 pipeline.yml；legacy release-image.yml 保留隔离
+├── .github/                  # 统一 pipeline.yml；legacy release-image.yml 已于 2026-12-25 删除
 ├── docs/                     # 文档
 ├── references/               # 只读参考源码（浅克隆，git 忽略，不检查）
 ├── upstream.lock             # 维护基线（不决定构建快照）
@@ -105,7 +105,7 @@ max_test_lines=1200
 | 本地 | `go run ./scripts/filesize/main.go`（或 `sh scripts/check-file-size.sh`） | 超告警打印 `WARN`；超硬上限 `exit 1` |
 | CI | 统一 `.github/workflows/pipeline.yml` 的 `verify` job → `scripts/verify.sh` → `go run ./scripts/filesize/main.go` | 超硬上限失败；告警仅提示，不阻断 |
 
-legacy `.github/workflows/release-image.yml` 仍保留在仓库但远程已禁用，不属于当前发布路径，验收后删除（`Pending`）。
+legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留），当前唯一活跃工作流为 `.github/workflows/pipeline.yml`。
 
 - Go 没有 `build.rs`，因此不设「编译期门禁」。
 - CI 不得使用 `go run ./...` 或全仓 `find`；只运行检查器，检查器按 policy 遍历。

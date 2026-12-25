@@ -2,14 +2,17 @@
 # Offline Candidate behavior tests using isolated fixture state and fakes.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
-# GitHub Actions injects runner GITHUB_* context; clear it before fixtures use the same names.
+# GitHub Actions injects runner GITHUB_* context and build identity env; clear them before fixtures use the same names.
 unset GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_OUTPUT GITHUB_ENV GITHUB_ACTOR GITHUB_WORKFLOW GITHUB_EVENT_NAME
+unset IMAGE_NAME PROJECT_SOURCE PROJECT_SHA PROJECT_VERSION EXPECTED_GO_VERSION UPSTREAM_TAG UPSTREAM_COMMIT EXPECTED_UPSTREAM_COMMIT REQUIRE_EXPECTED_UPSTREAM_COMMIT UPSTREAM_LOCAL UPSTREAM_REPO RELEASE_TAG CANDIDATE_VERSION CANDIDATE_TAG CANDIDATE_VERSION_INPUT BUILD_MANIFEST_SHA256 BINARY_SHA256 CLOUDFLARED_IMAGE EXPECTED_MANIFEST_SHA256 EXPECTED_BINARY_SHA256 EXPECTED_BASE_IMAGE VERIFY_SKIP_ASSEMBLE EXPECTED_GITHUB_REF
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/cfc-candidate-workflow.XXXXXX")"; cleanup() { rm -rf "$TMP"; }; trap cleanup EXIT INT TERM
 fail=0
 ok() { printf 'ok - %s\n' "$1"; }
 bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
 if [ "${CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST:-0}" != 1 ]; then
-	env GITHUB_SHA="$(printf '%040s' '' | tr ' ' 9)" GITHUB_RUN_ID=424242 GITHUB_RUN_ATTEMPT=9 GITHUB_REF=refs/heads/polluted GITHUB_REPOSITORY=polluted/repo GITHUB_SERVER_URL=https://example.invalid CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST=1 sh "$0" >/dev/null 2>&1 && ok "candidate harness: inherited runner GITHUB_* environment isolated" || bad "candidate harness: inherited runner GITHUB_* environment leaked into fixture"
+	env GITHUB_SHA="$(printf '%040s' '' | tr ' ' 9)" GITHUB_RUN_ID=424242 GITHUB_RUN_ATTEMPT=9 GITHUB_REF=refs/heads/polluted GITHUB_REPOSITORY=polluted/repo GITHUB_SERVER_URL=https://example.invalid IMAGE_NAME=ghcr.io/polluted/repo PROJECT_SOURCE=https://example.invalid/polluted PROJECT_SHA=polluted PROJECT_VERSION=9.9.9 \
+		UPSTREAM_TAG=9.9.9 UPSTREAM_COMMIT=polluted EXPECTED_UPSTREAM_COMMIT=polluted REQUIRE_EXPECTED_UPSTREAM_COMMIT=1 UPSTREAM_LOCAL=/nonexistent UPSTREAM_REPO=/nonexistent RELEASE_TAG=v9.9.9-cache.9 CANDIDATE_VERSION=9.9.9-rc.9 CANDIDATE_TAG=v9.9.9-rc.9 CANDIDATE_VERSION_INPUT=9.9.9-rc.9 \
+		BUILD_MANIFEST_SHA256=polluted BINARY_SHA256=polluted CLOUDFLARED_IMAGE=polluted EXPECTED_MANIFEST_SHA256=polluted EXPECTED_BINARY_SHA256=polluted EXPECTED_BASE_IMAGE=polluted EXPECTED_GO_VERSION=go9.9.9 VERIFY_SKIP_ASSEMBLE=1 EXPECTED_GITHUB_REF=refs/tags/v9.9.9 CFC_SKIP_CANDIDATE_ENV_POLLUTION_TEST=1 sh "$0" >/dev/null 2>&1 && ok "candidate harness: inherited runner CI environment isolated" || bad "candidate harness: inherited runner CI environment leaked into fixture"
 fi
 CW="$ROOT/.github/workflows/pipeline.yml"
 job_block() {

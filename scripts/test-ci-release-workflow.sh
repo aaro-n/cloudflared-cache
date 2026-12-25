@@ -2,8 +2,8 @@
 # Offline contract tests for the Candidate -> Promote release flow.
 # Verifies workflow triggers, permissions, Environment gating, step ordering,
 # fail-closed behavior and channel isolation using extracted run blocks with
-# fake git/gh/candidaterecord. Legacy release-image.yml is quarantined: its
-# remote disable is P0-A external evidence that cannot be verified locally.
+# fake git/gh/candidaterecord. Legacy release-image.yml was deleted on
+# 2026-12-25; the branch below accepts its absence and checks new workflows.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -749,7 +749,7 @@ for wf in "$ROOT"/.github/workflows/*.yml; do
 	fi
 done
 [ "$bypass_ok" = 1 ] && ok "workflow isolation: schedule/manual never write latest directly; release job Environment approval is required"
-# --- Legacy release-image quarantine (remote disable is external P0-A evidence) ---
+# --- Legacy release-image removal (file must stay removed; new flows never invoke it) ---
 if [ -f "$LW" ]; then
 	legacy_refs="$(grep -l 'release-image\|publish-release' "$TW" "$CW" "$PW" 2>/dev/null || true)"
 	if [ -z "$legacy_refs" ]; then

@@ -32,7 +32,7 @@ extract_run() {
 	' "$2"
 }
 TW="$ROOT/.github/workflows/pipeline.yml"
-RW="$ROOT/.github/workflows/release-image.yml"
+LEGACY_WORKFLOW="$ROOT/.github/workflows/release-image.yml"
 VERIFY="$ROOT/scripts/verify.sh"
 GO_RESOLVER="$ROOT/scripts/resolve-go-version.sh"
 PROJECT_VERSION_SCRIPT="$ROOT/scripts/project-version.sh"
@@ -214,7 +214,7 @@ if ! grep -q 'upstream.lock' "$VERIFY" && grep -Fq 'EXPECTED_UPSTREAM_COMMIT is 
 else
 	bad "verify.sh: upstream snapshot source contract incomplete"
 fi
-if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-upstream-selection.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
+if grep -Fq './scripts/verify.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq 'check-decisions.sh' "$VERIFY" && grep -Fq 'test-ci-scripts.sh' "$VERIFY" && grep -Fq 'test-ci-upstream-selection.sh' "$VERIFY" && grep -Fq 'test-ci-build-flow.sh' "$VERIFY" && grep -Fq 'filesize/main.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/main_test.go' "$VERIFY" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$VERIFY" && grep -Fq 'scripts/imageidentity/main_test.go' "$VERIFY" && grep -Fq 'check-patch-boundary.sh "$TAG"' "$VERIFY" && grep -Fq "go test -count=1 -skip 'TestConcurrentRequestsToSameDst'" "$VERIFY" && grep -Fq 'go test -race -count=1 ./cache/...' "$VERIFY" && grep -Fq 'go vet ./cache/...' "$VERIFY" && grep -Fq 'failed to parse required Go version' "$VERIFY"; then
 	ok "verify.sh: unified gate covers file size, decisions, helper tests, patch boundary, tests, race and vet"
 else
 	bad "verify.sh: unified gate coverage incomplete"
@@ -225,15 +225,15 @@ else
 	bad "verify.sh: helper env isolation or assembled snapshot completeness check missing"
 fi
 awk '/== assembled snapshot ==/{s=NR} /^cd "\.build\/\$TAG"/{c=NR} /== build ==/{b=NR} END{exit !(s&&c&&b&&s<c&&c<b)}' "$VERIFY" || bad "verify.sh: assembled snapshot check must run before build/tests"
-if grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$TW" && grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$RW" && grep -Fq 'Resolve required Go version' "$RW" && grep -Fq './scripts/resolve-go-version.sh "$UPSTREAM_TAG"' "$RW" && grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$RW" && ! has_literal_go_version "$RW" && [ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$RW")" = 3 ] && grep -Fq 'net.ipv4.ping_group_range' "$TW" && grep -Fq 'net.ipv4.ping_group_range' "$RW"; then
-	ok "release workflow: uses same verify gate and dynamic Go version from assembled go.mod"
+if grep -Fq 'VERIFY_SKIP_ASSEMBLE: "1"' "$TW" && grep -Fq 'Resolve required Go version' "$TW" && grep -Fq './scripts/resolve-go-version.sh "$UPSTREAM_TAG"' "$TW" && grep -Fq 'go-version: ${{ steps.go.outputs.version }}' "$TW" && ! has_literal_go_version "$TW" && [ "$(grep -Fc -- '-expect-go-version "$EXPECTED_GO_VERSION"' "$TW")" = 3 ] && grep -Fq 'net.ipv4.ping_group_range' "$TW"; then
+	ok "pipeline workflow: unified gate and dynamic Go version from assembled go.mod"
 else
-	bad "release workflow: unified gate or dynamic Go contract incomplete"
+	bad "pipeline workflow: unified gate or dynamic Go contract incomplete"
 fi
-if grep -Fq 'image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$RW" && ! grep -Fq '{{index .RepoDigests 0}}' "$RW" && ! grep -Fq 'go test -count=1 ./cache/...' "$RW" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$TW" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$RW" && grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$RW" && grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$RW"; then
-	ok "release workflow: validated base image helper and full manifest gates, no cache-only weaker path"
+if grep -Fq 'image-identity.sh resolve-base-image --tag "$UPSTREAM_TAG"' "$TW" && ! grep -Fq '{{index .RepoDigests 0}}' "$TW" && grep -Fq 'scripts/buildmanifest/strictjson.go' "$TW" && grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$TW" && grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$TW"; then
+	ok "pipeline workflow: validated base image helper and full manifest gates"
 else
-	bad "release workflow: base image or manifest gate weaker than test workflow"
+	bad "pipeline workflow: base image or manifest gate incomplete"
 fi
 top_perms() {
 	awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1"
@@ -241,15 +241,15 @@ top_perms() {
 job_perms() {
 	awk -v job="$2" '/^jobs:/{in_jobs=1; next} !in_jobs{next} $0 == "  " job ":" {b=1; next} b && /^    permissions:/{p=1; next} p && /^    [^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1" | sort | tr '\n' ';'
 }
-if grep -Fq 'HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"' "$TW" && grep -Fq "'' | *[!0-9a-f]*)" "$TW" && grep -Fq 'if [ "${#HEX}" -ne 64 ]' "$TW" && grep -Fq 'invalid base image digest' "$TW" && grep -Fq 'HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"' "$RW" && grep -Fq "'' | *[!0-9a-f]*)" "$RW" && grep -Fq 'if [ "${#HEX}" -ne 64 ]' "$RW" && grep -Fq 'invalid base image digest' "$RW"; then
-	ok "workflows: strict single-line 64-hex base image output validation"
+if grep -Fq 'HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"' "$TW" && grep -Fq "'' | *[!0-9a-f]*)" "$TW" && grep -Fq 'if [ "${#HEX}" -ne 64 ]' "$TW" && grep -Fq 'invalid base image digest' "$TW"; then
+	ok "workflow: strict single-line 64-hex base image output validation"
 else
-	bad "workflows: base image output validation accepts malformed digest"
+	bad "workflow: base image output validation accepts malformed digest"
 fi
-if grep -Fq './scripts/project-version.sh' "$TW" && grep -Fq './scripts/project-version.sh' "$RW" && grep -Fq -- '--build-arg PROJECT_VERSION="$PROJECT_VERSION"' "$TW" && grep -Fq -- '--build-arg PROJECT_VERSION="$PROJECT_VERSION"' "$RW" && ! grep -Fq -- '--build-arg VERSION=' "$TW" && ! grep -Fq -- '--build-arg VERSION=' "$RW" && grep -Fq 'manifest project version does not match VERSION' "$TW" && grep -Fq 'manifest project version does not match VERSION' "$RW"; then
-	ok "workflows: project version is resolved, verified against manifest, and passed to build"
+if grep -Fq './scripts/project-version.sh' "$TW" && grep -Fq -- '--build-arg PROJECT_VERSION="$PROJECT_VERSION"' "$TW" && ! grep -Fq -- '--build-arg VERSION=' "$TW" && grep -Fq 'manifest project version does not match VERSION' "$TW"; then
+	ok "workflow: project version is resolved, verified against manifest, and passed to build"
 else
-	bad "workflows: project version wiring incomplete"
+	bad "workflow: project version wiring incomplete"
 fi
 if grep -Fq 'manifestVersion         = "build-input-manifest-v2"' "$ROOT/scripts/buildmanifest/main.go" && grep -Fq 'manifestVersion         = "build-input-manifest-v2"' "$ROOT/scripts/imageidentity/main.go"; then
 	ok "manifest tools: both buildmanifest and imageidentity use build-input-manifest-v2"
@@ -267,12 +267,10 @@ if [ "$(top_perms "$TW")" = "contents: read" ] && [ "$(job_perms "$TW" publish)"
 else
 	bad "workflow isolation: test publish can reach release channel or has wrong permissions"
 fi
-check_perms="$(job_perms "$RW" check)"
-build_perms="$(job_perms "$RW" build)"
-if [ "$(top_perms "$RW")" = "contents: read" ] && [ "$check_perms" = "contents: read;packages: read;" ] && [ "$build_perms" = "contents: write;packages: write;" ] && ! grep -q 'ghcr-test-push' "$RW" && ! grep -q ':test' "$RW" && grep -q 'group: ghcr-release-push' "$RW"; then
-	ok "workflow isolation: legacy release-image (quarantined) scopes writes to build job and uses separate channel"
+if [ ! -f "$LEGACY_WORKFLOW" ]; then
+	ok "workflow isolation: legacy release-image workflow removed"
 else
-	bad "workflow isolation: legacy release-image (quarantined) permissions/channel boundary incomplete"
+	bad "workflow isolation: legacy release-image workflow still present"
 fi
 # --- resolve-go-version.sh (fake assembled go.mod) ---
 GO_TMP="$TMP/gover"

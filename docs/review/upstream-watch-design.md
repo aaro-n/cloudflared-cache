@@ -12,7 +12,7 @@
 - 手动触发只允许 `refs/heads/main`；非 main 在查询任何 API/GHCR 前 fail-closed。
 - 顶层权限仅 `contents: read`、`packages: read`；无 `write` 权限、无 job 级权限放宽。
 - 不因 push、PR、Release 或上游 Release 事件触发；不触碰 `test-image.yml` 的触发语义。
-- `candidate-image.yml` 仍为 manual-only / main-only；`promote-release.yml` 仍为 manual-only 且正式写入受 `release-promotion` Environment 保护；legacy `release-image.yml` 保持隔离，不启用、不复用。
+- `candidate-image.yml` 仍为 manual-only / main-only；`promote-release.yml` 仍为 manual-only 且正式写入受 `release-promotion` Environment 保护；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留），不启用、不复用。
 
 ## 2. 检查状态机
 

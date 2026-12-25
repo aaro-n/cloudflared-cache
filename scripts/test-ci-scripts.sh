@@ -596,17 +596,16 @@ else
 fi
 
 # Static workflow identity-contract checks.
-# Legacy release-image.yml is retained locally only while quarantined (remote
-# disable is P0-A external evidence); new flows never invoke it.
-if grep -q "group: ghcr-release-push" "$ROOT/.github/workflows/release-image.yml" && grep -q "group: ghcr-test-push" "$ROOT/.github/workflows/pipeline.yml" && grep -q "group: ghcr-latest-push" "$ROOT/.github/workflows/pipeline.yml"; then
+# Legacy release-image.yml was deleted; the unified pipeline.yml is the only
+# active workflow and remains under the same identity/pinning contracts.
+if [ ! -f "$ROOT/.github/workflows/release-image.yml" ]; then
+	ok "workflows: legacy release-image.yml removed"
+else
+	bad "workflows: legacy release-image.yml still present"
+fi
+if grep -q "group: ghcr-test-push" "$ROOT/.github/workflows/pipeline.yml" && grep -q "group: ghcr-latest-push" "$ROOT/.github/workflows/pipeline.yml"; then
 	ok "workflows: push concurrency groups present"
 else bad "workflows: push concurrency groups missing"; fi
-if grep -q "EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml" && grep -q "REQUIRE_EXPECTED_UPSTREAM_COMMIT" "$ROOT/.github/workflows/release-image.yml"; then
-	ok "workflows: release assemble expected-commit gate present"
-else bad "workflows: release assemble expected-commit gate missing"; fi
-if grep -A8 'name: Resolve upstream tag and commit' "$ROOT/.github/workflows/release-image.yml" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
-	ok "workflows: release upstream resolution passes GH_TOKEN to detect-upstream"
-else bad "workflows: release upstream resolution missing GH_TOKEN"; fi
 for wf in pipeline.yml; do
 	if grep -q "image-identity.sh publish" "$ROOT/.github/workflows/$wf" && grep -q "image-identity.sh verify-bundle" "$ROOT/scripts/ci/verify-image-bundle.sh" && grep -q 'BUILD_MANIFEST_SHA256="' "$ROOT/.github/workflows/$wf" && grep -q 'BINARY_SHA256="' "$ROOT/.github/workflows/$wf"; then
 		ok "workflows: $wf uses shared identity verification and new label args"
@@ -648,94 +647,8 @@ else bad "Dockerfile: identity labels missing"; fi
 if grep -q 'imagetools inspect --raw' "$ROOT/scripts/image-identity.sh" && ! grep -q '{{json .Manifest}}' "$ROOT/scripts/image-identity.sh" && ! grep -q 'verify-descriptor' "$ROOT/scripts/image-identity.sh"; then
 	ok "image-identity.sh: pushes are verified via raw manifest bytes only"
 else bad "image-identity.sh: descriptor/raw manifest contract not aligned"; fi
-# Execute extracted workflow gate steps with fake git/docker to verify order and fail-closed behavior.
-WF="$ROOT/.github/workflows/release-image.yml"
-GATEBIN="$TMP/gatebin"; CHAIN="$GATEBIN/chain"; mkdir -p "$CHAIN"
-extract_run() {
-	awk -v want="$1" '
-		$0 ~ "^      - name: " { if (on && run) exit; name=$0; sub(/^      - name: /, "", name); on=(name==want); run=0; next }
-		on && $0 == "        run: |" { run=1; next }
-		run && /^          / { sub(/^          /, "", $0); print }
-	' "$2"
-}
-cat > "$GATEBIN/docker" <<'GATE_DOCKER'
-#!/bin/sh
-printf 'docker %s\n' "$*" >> "${GATE_DIR:?}/docker.log"; exit "${FAKE_DOCKER_RC:-1}"
-GATE_DOCKER
-cat > "$GATEBIN/git" <<'GATE_GIT'
-#!/bin/sh
-printf 'git %s\n' "$*" >> "${GATE_DIR:?}/git.log"
-[ "$1" = "ls-remote" ] || exit 1
-printf '%s\n' "${FAKE_GIT_LS_REMOTE:-}"
-GATE_GIT
-cat > "$GATEBIN/gh" <<'GATE_GH'
-#!/bin/sh
-[ "${1:-}" = "api" ] || exit 1
-printf '%b\n' "${FAKE_RELEASES:?}"
-GATE_GH
-chmod +x "$GATEBIN/docker" "$GATEBIN/git" "$GATEBIN/gh"
-extract_run "Validate trigger revision inputs before upstream query" "$WF" > "$GATEBIN/preflight.sh"
-extract_run "Resolve upstream tag and commit" "$WF" > "$GATEBIN/resolve.sh"
-extract_run "Decide whether to build" "$WF" | sed 's/[$][{][{] github.actor [}][}]/test-actor/g' > "$GATEBIN/decide.sh"
-gate_run() {
-	gate="$1"; : > "$GATEBIN/git.log"; : > "$GATEBIN/docker.log"; : > "$GATEBIN/$gate.out"
-	GATE_TAG="$(printf '%s\n' "${GE_REMOTE:-}" | awk '{print $2; exit}' | sed 's#^refs/tags/##')"
-	FAKE_RELEASES="$(printf '%s\tfalse\tfalse\t2026-12-19T00:00:00Z' "$GATE_TAG")" GATE_DIR="$GATEBIN" EVENT_NAME="${GE_NAME:-}" INPUT_REV="${GE_REV:-}" GITHUB_RUN_NUMBER="${GE_RUN:-7}" \
-		REF_NAME="${GE_REF:-}" FAKE_GIT_LS_REMOTE="${GE_REMOTE:-}" GITHUB_OUTPUT="$GATEBIN/$gate.out" \
-		PATH="$GATEBIN:$PATH" sh "$GATEBIN/$gate.sh" >/dev/null 2>"$GATEBIN/$gate.err"
-}
-chain_step() {
-	s="$1"; UPSTREAM_TAG="$(sed -n 's/^tag=//p' "$CHAIN/output" 2>/dev/null || true)"; RELEASE_TAG="$(sed -n 's/^release_tag=//p' "$CHAIN/output" 2>/dev/null || true)"; INPUT_REV="${GE_INPUT_REV:-}"
-	[ "$s" = "preflight" ] || INPUT_REV="$(sed -n 's/^cache_rev=//p' "$CHAIN/output" 2>/dev/null || true)"
-	CHAIN_TAG="$(printf '%s\n' "${GE_REMOTE:-}" | awk '{print $2; exit}' | sed 's#^refs/tags/##')"
-	FAKE_RELEASES="$(printf '%s\tfalse\tfalse\t2026-12-19T00:00:00Z' "$CHAIN_TAG")" GATE_DIR="$CHAIN" EVENT_NAME="${GE_NAME:-}" INPUT_REV="$INPUT_REV" GITHUB_RUN_NUMBER=7 REF_NAME="${GE_REF:-}" \
-		FAKE_GIT_LS_REMOTE="${GE_REMOTE:-}" GITHUB_OUTPUT="$CHAIN/output" GHCR_TOKEN=test-token GITHUB_REPOSITORY=example/repo \
-		UPSTREAM_TAG="$UPSTREAM_TAG" RELEASE_TAG="$RELEASE_TAG" FAKE_DOCKER_RC="${GE_DOCKER_RC:-1}" PATH="$GATEBIN:$PATH" \
-		bash "$GATEBIN/$s.sh" >/dev/null 2>"$CHAIN/$s.err"
-}
-run_workflow_gate() {
-	: > "$CHAIN/output"; : > "$CHAIN/git.log"; : > "$CHAIN/docker.log"; : > "$CHAIN/steps.log"
-	chain_step preflight && echo preflight >> "$CHAIN/steps.log" && GE_INPUT_REV="" || return 1
-	chain_step resolve && echo resolve >> "$CHAIN/steps.log" || return 1
-	echo decide >> "$CHAIN/steps.log"; chain_step decide || return 1
-	printf 'build\nassemble\n' >> "$CHAIN/steps.log"
-}
-LONG="$(printf '%065s' '' | tr ' ' '1')"; COMMIT40="$(printf '%040s' '' | tr ' ' 'a')"; BAD_UP="$LONG.0.0"
-order_ok=1
-awk '/^      - name: Validate trigger revision inputs/{a=NR} /^      - name: Resolve upstream tag and commit/{b=NR} /^      - name: Decide whether to build/{c=NR} /^  build:/{d=NR} END{exit !(a&&b&&c&&d&&a<b&&b<c&&c<d)}' "$WF" || order_ok=0
-awk '/parse-release-tag --tag "\$REF_NAME"/{p=NR} /git ls-remote/{if(!g)g=NR} END{exit !(p&&g&&p<g)}' "$GATEBIN/resolve.sh" || order_ok=0
-awk '/detect-upstream.sh/{d=NR} /parse-release-tag --tag "\$RELEASE_TAG"/{p=NR} END{exit !(d&&p&&d<p)}' "$GATEBIN/resolve.sh" || order_ok=0
-grep -q '^    needs: check' "$WF" || order_ok=0
-if grep -q 'assemble' "$GATEBIN/resolve.sh" "$GATEBIN/preflight.sh" || grep -q 'detect-upstream' "$GATEBIN/preflight.sh"; then order_ok=0; fi
-if [ "$order_ok" = 1 ]; then ok "workflow gate: step/job order enforces pre-query revision, post-query final parse, no assemble before check"; else bad "workflow gate order contract incomplete"; fi
-rev_ok=1
-for ev in schedule workflow_dispatch; do
-	for r in 01 0 -1 abc "$LONG"; do
-		if GE_NAME="$ev" GE_REV="$r" gate_run preflight; then bad "preflight accepted invalid revision for $ev: $r"; rev_ok=0; fi
-		if [ -s "$GATEBIN/git.log" ] || [ -s "$GATEBIN/docker.log" ] || [ -s "$GATEBIN/preflight.out" ]; then bad "preflight invalid revision side effects for $ev: $r"; rev_ok=0; fi
-	done
-done
-for ev in schedule workflow_dispatch; do
-	if ! GE_NAME="$ev" GE_REV="" GE_RUN=7 gate_run preflight || ! grep -q '^cache_rev=7$' "$GATEBIN/preflight.out"; then bad "preflight rejected run number for $ev"; rev_ok=0; fi
-	if [ -s "$GATEBIN/git.log" ] || [ -s "$GATEBIN/docker.log" ]; then bad "preflight valid run side effects for $ev"; rev_ok=0; fi
-done
-if ! GE_NAME=workflow_dispatch GE_REV=42 gate_run preflight || ! grep -q '^cache_rev=42$' "$GATEBIN/preflight.out"; then bad "preflight rejected valid workflow_dispatch revision"; rev_ok=0; fi
-if GE_NAME=push GE_REF="v2026.12.0-cache." gate_run resolve; then bad "push invalid release tag accepted"; rev_ok=0; fi
-if [ -s "$GATEBIN/git.log" ] || [ -s "$GATEBIN/docker.log" ] || [ -s "$GATEBIN/resolve.out" ]; then bad "push invalid release tag side effects"; rev_ok=0; fi
-chain_ok=1
-for ev in schedule workflow_dispatch; do
-	if GE_NAME="$ev" GE_INPUT_REV=42 GE_REMOTE="$COMMIT40 refs/tags/$BAD_UP" GE_DOCKER_RC=0 run_workflow_gate; then bad "non-push invalid final tag accepted: $ev"; chain_ok=0; fi
-	if ! grep -q '^git ls-remote' "$CHAIN/git.log" || grep -qE '^(decide|build|assemble)$' "$CHAIN/steps.log" || [ -s "$CHAIN/docker.log" ] || grep -qE '^(tag|release_tag)=' "$CHAIN/output"; then bad "invalid final tag reached downstream side effects: $ev"; chain_ok=0; fi
-	if ! GE_NAME="$ev" GE_INPUT_REV=42 GE_REMOTE="$COMMIT40 refs/tags/2026.12.0" GE_DOCKER_RC=0 run_workflow_gate; then bad "valid final tag chain failed: $ev"; chain_ok=0; fi
-	if ! grep -q '^tag=2026.12.0$' "$CHAIN/output" || ! grep -q "^commit=$COMMIT40$" "$CHAIN/output" || ! grep -q '^release_tag=v2026.12.0-cache.42$' "$CHAIN/output" || [ "$(grep -cE '^(decide|build|assemble)$' "$CHAIN/steps.log")" != 3 ]; then bad "valid final tag outputs/gate wrong: $ev"; chain_ok=0; fi
-	if [ "$ev" = "schedule" ] && ! grep -q '^docker login' "$CHAIN/docker.log"; then bad "schedule did not reach docker after valid gate"; chain_ok=0; fi
-	if [ "$ev" = "workflow_dispatch" ] && [ -s "$CHAIN/docker.log" ]; then bad "workflow_dispatch unexpectedly called docker"; chain_ok=0; fi
-	if [ "$ev" = "schedule" ]; then
-		if GE_NAME="$ev" GE_INPUT_REV=42 GE_REMOTE="$COMMIT40 refs/tags/2026.12.0" GE_DOCKER_RC=1 run_workflow_gate; then bad "decide docker failure unexpectedly succeeded"; chain_ok=0; fi
-		if ! grep -q '^release_tag=v2026.12.0-cache.42$' "$CHAIN/output" || ! grep -q '^decide$' "$CHAIN/steps.log" || grep -qE '^(build|assemble)$' "$CHAIN/steps.log" || ! grep -q '^docker login' "$CHAIN/docker.log"; then bad "decide failure did not stop before build/assemble"; chain_ok=0; fi
-	fi
-done
-if [ "$rev_ok" = 1 ] && [ "$chain_ok" = 1 ]; then ok "workflow gate: revision preflight, final validation and downstream fail-closed simulation passed"; fi
+# Legacy release-image workflow gate simulation removed with the workflow.
+LONG="$(printf '%065s' '' | tr ' ' '1')"
 parse_tag() { "$ROOT/scripts/image-identity.sh" parse-release-tag --tag "$1"; }
 if out="$(parse_tag v2026.12.0-cache.1)" &&
 	printf '%s\n' "$out" | grep -q '^upstream_tag=2026.12.0$' &&

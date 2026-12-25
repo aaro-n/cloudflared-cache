@@ -3,7 +3,7 @@
 > 配置字段见 `config-reference.md`；完整功能状态、验收证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
 > 部署形态：单个组装后的 cloudflared 二进制/容器，不增加 Nginx/Traefik/Souin。
 >
-> **当前状态（2026-12-25）：** 缓存核心、存储（T4a–T4f）、T5、T5b、T6 HIT + MISS singleflight、T7 条件再验证、F8 损坏检测、D55/F1 降级、CFG-006 配置接线均已实现并验收；D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）已实现，状态为 `Implemented / VPS Validation Pending`。Admin API/PURGE/BAN、Prometheus 完整指标、旧 `X-Cache`、周期性主动 PROBE、stale serving/后台刷新、`Cloudflare-CDN-Cache-Control` 注入、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，当前不提供，显式配置相关字段会按 D55 触发 `config_unsupported` 并禁用整个 Cache。真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，统一 pipeline 已于 2026-12-24 完成远程验证；2026-12-25 D63 取消 latest 自动更新与手动 latest 路径，D64 重新确定：正式镜像由 `release: published` 触发 Candidate 并经 `release-promotion` Environment 审批后写入正式 tag 与 `latest`；`schedule` 仅在正式 Release 与 `latest` 镜像均存在、上游 stable 变化且 verify+AI gate 通过时直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签（不碰正式项目 tag/Release，不经过 Environment）；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描（`Pending`）。本文中标注“历史设计”的 Admin/指标段落仅作追溯，不是当前发行能力。
+> **当前状态（2026-12-25）：** 缓存核心、存储（T4a–T4f）、T5、T5b、T6 HIT + MISS singleflight、T7 条件再验证、F8 损坏检测、D55/F1 降级、CFG-006 配置接线均已实现并验收；D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）已实现，状态为 `Implemented / VPS Validation Pending`。Admin API/PURGE/BAN、Prometheus 完整指标、旧 `X-Cache`、周期性主动 PROBE、stale serving/后台刷新、`Cloudflare-CDN-Cache-Control` 注入、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，当前不提供，显式配置相关字段会按 D55 触发 `config_unsupported` 并禁用整个 Cache。真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，统一 pipeline 已于 2026-12-24 完成远程验证；2026-12-25 D63 取消 latest 自动更新与手动 latest 路径，D64 重新确定：正式镜像由 `release: published` 触发 Candidate 并经 `release-promotion` Environment 审批后写入正式 tag 与 `latest`；`schedule` 仅在正式 Release 与 `latest` 镜像均存在、上游 stable 变化且 verify+AI gate 通过时直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签（不碰正式项目 tag/Release，不经过 Environment）；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描（`Pending`）。本文中标注“历史设计”的 Admin/指标段落仅作追溯，不是当前发行能力。
 
 ## 1. 构建
 
@@ -26,7 +26,7 @@ GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 - `git-project-tag-pre-release.json`
 - `checksums.sha256`
 
-Candidate Pre-release 资产包含 `candidate-record-v2.json`、`build-manifest.json`、`cloudflared-linux-amd64`、`image-identity.json` 与 `SHA256SUMS`。旧 `v<上游tag>-cache.<n>`（如 `v2026.12.0-cache.1`）命名与 legacy `release-image.yml` 直接发布入口仅作历史且远程已禁用（本地文件保留隔离待删除）；多架构与 SBOM 已 `Abandoned`，不在 0.1.0 产物中。可运行产物通过 GHCR 镜像获取，正式 Release 中的四份资产用于身份/发布审计：
+Candidate Pre-release 资产包含 `candidate-record-v2.json`、`build-manifest.json`、`cloudflared-linux-amd64`、`image-identity.json` 与 `SHA256SUMS`。旧 `v<上游tag>-cache.<n>`（如 `v2026.12.0-cache.1`）命名仅作历史；legacy `.github/workflows/release-image.yml` 直接发布入口已于 2026-12-25 删除（保留历史 runs）；多架构与 SBOM 已 `Abandoned`，不在 0.1.0 产物中。可运行产物通过 GHCR 镜像获取，正式 Release 中的四份资产用于身份/发布审计：
 
 ```sh
 sha256sum -c checksums.sha256

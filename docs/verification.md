@@ -2,6 +2,15 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-25：删除 legacy `release-image.yml` 与测试环境隔离修复
+
+- 背景与证据：legacy `.github/workflows/release-image.yml` 仍由 GitHub Actions schedule 触发（run `51764858493`，event `schedule`，commit `b7f534c`）；`check` job 判定 `skip=false`（`:latest` 不存在），`build` job 在 `verify.sh` 的 CI helper 测试阶段失败且未构建/推送。
+- 根因（已本地复现）：legacy build job 的 “Export build inputs” 通过 `GITHUB_ENV` 导出 `IMAGE_NAME=ghcr.io/aaro-n/cloudflared-cache`、`PROJECT_SOURCE`、`RELEASE_TAG`；`scripts/verify.sh` 的 `run_isolated()` 未清理 `IMAGE_NAME`，而 `scripts/test-ci-candidate-workflow.sh` 的 fixture 以 `${IMAGE_NAME:-ghcr.io/example/repo}` 回退，导致 3 个断言失败并使 `test-ci-release-workflow.sh` 连带失败。本地设置同一 `IMAGE_NAME` 复现相同失败，不设置时全部 OK。
+- 处置：删除 `.github/workflows/release-image.yml`（`main` 推送后其 schedule / `push v*` / `workflow_dispatch` 触发消失；历史 workflow runs 保留；既有镜像/tag/Release 不受影响）；不修改 `.github/workflows/pipeline.yml`、`scripts/pipeline-precheck.sh` 或任何 D64/D65 流程与 schedule 逻辑。
+- 测试与隔离修复：`test-ci-scripts.sh`、`test-ci-build-flow.sh`、`test-ci-upstream-watch.sh` 将 legacy 断言改为“文件已删除”（保留 pipeline 与通用 identity 测试）；`test-ci-candidate-workflow.sh` 顶部清理项目构建环境变量并将自污染回归扩展到这些变量；`scripts/verify.sh` 的 `run_isolated()` 增加项目构建环境变量的 `env -u` 清理。
+- 执行的检查与结果：`sh scripts/test-ci-candidate-workflow.sh` 在注入 `IMAGE_NAME`/`RELEASE_TAG` 等污染环境后 OK；`sh scripts/test-ci-release-workflow.sh` 在同类污染环境后 OK；`go run ./scripts/filesize/main.go`：`file-size OK`（35 warning，0 FAIL）；`./scripts/check-decisions.sh`：PASS；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`；`GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=sum.golang.org EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df VERIFY_SKIP_ASSEMBLE=1 sh scripts/verify.sh 2026.12.2`：`verify OK (2026.12.2)`。
+- 边界：仅覆盖本地验证与删除提交；删除生效后的远程 Actions 状态（不再出现 legacy schedule run）在推送后核对；D64/D65 现有发布与定时更新流程保持不变。
+
 ## 2026-12-25：b7f534c push 远程 pipeline 复验（AI gate PASS，`:test` 发布）
 
 - 远程 run `51744823679`（commit `b7f534c`，event `push`，workflow `pipeline.yml`）：整体 `success`。

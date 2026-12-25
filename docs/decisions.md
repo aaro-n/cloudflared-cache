@@ -850,7 +850,7 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 
 状态：**Accepted（2026-12-24，历史；由 D63 取代 latest 自动更新部分）。** 本决策部分修订 D59 中关于自动触发不得写入 `latest` 的限制；D59/D60/D61 的正式发布契约、候选身份绑定与不可变 Release 规则继续有效。
 
-1. **单一 workflow。** 使用 `.github/workflows/pipeline.yml` 统一承载 precheck、verify、ai-gate、test 发布、latest 发布、Candidate、prepare 与正式 release；原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 被取代；legacy `release-image.yml` 继续隔离保留，不启用、不复用。
+1. **单一 workflow。** 使用 `.github/workflows/pipeline.yml` 统一承载 precheck、verify、ai-gate、test 发布、latest 发布、Candidate、prepare 与正式 release；原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 被取代；legacy `release-image.yml` 已于 2026-12-25 删除（历史 runs 保留），不启用、不复用。
 2. **测试镜像。** `push` 到 `main` 或手动 `mode=test` 经过基础检查、统一 verify 与 AI gate 后只推送 `:test`；不得写 `latest`、正式 tag 或创建正式 Release。`pull_request` 仅执行 verify，不发布。
 3. **latest 自动更新。** `schedule` 先通过 `check-project-release.sh` 要求存在正式项目 Release（不满足则 `no_project_release` 跳过，且不访问 GHCR 或上游）；存在正式 Release 时读取 `latest` OCI 元数据并比较 upstream tag+revision 与 Cloudflare 最新正式 stable：相同则 `skip_unchanged` 跳过；任一不同则进入 verify + AI gate，通过后自动构建并推送 `latest`。该自动路径**不需要 `release-promotion` Environment 审批**。
 4. **latest 手动更新。** 手动 `mode=latest` 在主分支运行，经过 verify + AI gate 后构建并推送 `latest`；没有正式项目 Release 时以 `upstream.lock` 作为维护基线，不要求 Environment 审批。
