@@ -2,6 +2,15 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-25：b7f534c push 远程 pipeline 复验（AI gate PASS，`:test` 发布）
+
+- 远程 run `51744823679`（commit `b7f534c`，event `push`，workflow `pipeline.yml`）：整体 `success`。
+  - `precheck`、`verify` 均 `success`。
+  - `ai-gate`：`BASELINE_STATUS=available`（按 D65 读取旧 `:test` 镜像 metadata 作为 AI 基线：baseline upstream `2026.12.2` / `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`，baseline project `0f009c6a23caf01cb43caf6c36e49d71f70d48e4`），project change summary 不再截断；`AI compatibility result=PASS`，reason `no changes`，evaluator `cloudflare-workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast`。
+  - `publish`：`:test` 镜像发布成功，digest `sha256:1b6b4c91a611c6faf0c889160ae7b9efdb1267ef61ab46cd38c010356c3561be`；project commit `b7f534c6672e5994b7b1c29af4e1a312f81436da`；upstream `2026.12.2` / `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`；identity bundle artifact `17831784848`。
+- 先前失败 run `51743549394`（`ed535f1`）的 `ai-gate` 失败（`project change summary is truncated`）已由 `b7f534c` 修复并在此 run 远程验证通过。
+- 边界：仅覆盖 push main 的 test 路径；D64/D65 正式发布（release/promote/recover/schedule）远程复验、T13、D58 与漏洞扫描仍为 `Pending`，不在本记录中标记为通过。
+
 ## 2026-12-25：AI gate 项目 diff 截断修复（本地验证）
 
 - 现象：push main run `51743549394`（commit `ed535f1`）`verify` 成功，`ai-gate` 以 `UNCERTAIN` 失败，reason 为 `project change summary is truncated`；未调用 Workers AI API。
