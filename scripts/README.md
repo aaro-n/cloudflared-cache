@@ -33,6 +33,6 @@
 - 上游代码只在 `.build/<tag>/` 中临时存在，由 `assemble.sh` 按显式 tag 与 `EXPECTED_UPSTREAM_COMMIT` 拉取并校验；统一 `pipeline.yml` 在同一 run 内先由 `pipeline-precheck.sh` 通过 `detect-upstream.sh` 固定最新已正式发布 stable 的 tag/commit，再在 verify 解析基础镜像 digest，并通过共享 `resolve-go-version.sh` 从组装后的 `go.mod` 解析精确 Go 版本传给 `setup-go` 与 `buildmanifest`，随后统一调用 `verify.sh` 作为构建验证门禁。`upstream.lock` 仅作维护基线，不选择构建版本、不提供 Go 回退；manifest 的 `lock_sha256` 仅记录维护基线文件摘要。
 - 接入方式为 `patches/` + 组装，不使用仓库内 Fork、不使用 `-overlay` 全文件副本。
 - `.build/`、本地调试用的上游检出目录和只读参考源码 `references/` 被门禁排除。
-- 当前 workflow：统一 `.github/workflows/pipeline.yml`（push main/PR 只验证/manual test 只推 `:test`；手动 latest 或 schedule 在正式项目 Release 存在且上游变化时自动验证并更新 latest 及 4 个标签，无需 Environment；Candidate manual-only；`promote`/`recover` 的 release job 仍需 `release-promotion` Environment 审批，审批后才写正式 OCI/Git tag 与 Release）；legacy `release-image.yml` 远程 disabled_manually，保持隔离待验收后删除。
+- 当前 workflow：统一 `.github/workflows/pipeline.yml`（D63：push main/手动 test 经 AI gate 与 verify 后只推 `:test`；PR 只验证；`schedule` 要求正式项目 Release 存在且 `latest` 上游变化时进入 Candidate 流程，不直接发布或更新 latest；首次发版由手动 `mode=candidate` 在无正式 Release/`latest` 镜像时以 `upstream.lock` 为基线引导；`promote`/`recover` 的 release job 仍需 `release-promotion` Environment 审批，审批后才写正式 OCI/Git tag、Release 与更新 `latest`；已移除 `publish-latest` 与 `mode=latest`；AI 输出仅 PASS/BLOCKER/UNCERTAIN）；legacy `release-image.yml` 远程 disabled_manually，保持隔离待验收后删除。
 
 详见 `docs/file-size-gate.md`、`docs/upstream-maintenance.md` 与 `docs/review/upstream-watch-design.md`。

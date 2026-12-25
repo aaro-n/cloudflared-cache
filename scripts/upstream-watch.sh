@@ -168,7 +168,7 @@ if [ "$EVALUATOR_DISPLAY" = "not-configured" ]; then
 	AI_EVALUATION_LINE="AI compatibility evaluation: NOT RUN — reserved only"
 fi
 case "$AI_GATE_RESULT" in
-	UNCERTAIN | FAIL | BLOCKER)
+	UNCERTAIN | BLOCKER)
 		write_summary "### upstream-check
 
 - status: changed_blocked_ai

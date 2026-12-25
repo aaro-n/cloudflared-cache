@@ -3,7 +3,7 @@
 > 需求见 `requirements.md`；决策见 `decisions.md`；配置见 `config-reference.md`。
 > 上游接入点最初基于 `phase0-recon.md` 的 2026.3.0 实测；维护基线为 D51 的 `2026.12.0` / commit `735442ba...` / Go `1.27.4`，D59/D61 起 CI/发布固定最新已正式发布 stable（`v0.1.0` 为 `2026.12.2` / Go `1.27.5`），接入点在当前组装验证中保持。
 >
-> **范围收敛（2026-12-17；状态更新 2026-12-24）：** 本文保留完整目标架构作为历史设计参考；其中未实现的 Grace/Keep/stale serving/后台刷新、PROBE/EDF、Admin/PURGE/BAN/完整指标、Cloudflare 响应头、多架构、ACC-2B-4 等产品功能已 `Abandoned`，不再计划实现；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。真实 GitHub Actions、GHCR 构建/推送/Digest 与 Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证（D62 latest 更新于 2026-12-24 验证）；仍 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证、漏洞扫描与 T11 完整 v1 强化/性能（T11 不是 0.1.0 准入条件）。当前实际实现范围、证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
+> **范围收敛（2026-12-17；状态更新 2026-12-25）：** 本文保留完整目标架构作为历史设计参考；其中未实现的 Grace/Keep/stale serving/后台刷新、PROBE/EDF、Admin/PURGE/BAN/完整指标、Cloudflare 响应头、多架构、ACC-2B-4 等产品功能已 `Abandoned`，不再计划实现；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。真实 GitHub Actions、GHCR 构建/推送/Digest 与 Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证（统一 pipeline 于 2026-12-24 验证；D63 于 2026-12-25 修正 latest 仅经审批 Release 流程更新）；仍 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证、漏洞扫描与 T11 完整 v1 强化/性能（T11 不是 0.1.0 准入条件）。当前实际实现范围、证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 设计约束
 

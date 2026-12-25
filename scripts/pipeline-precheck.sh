@@ -49,7 +49,7 @@ case "$EVENT_NAME" in
 		[ "$REF" = "refs/heads/main" ] || fail "manual pipeline is only allowed from refs/heads/main"
 		MODE="${INPUT_MODE:-test}"
 		case "$MODE" in
-			test | latest | candidate | promote | recover) ;;
+			test | candidate | promote | recover) ;;
 			*) fail "unsupported pipeline mode: $MODE" ;;
 		esac
 		;;
@@ -102,6 +102,7 @@ BASELINE_TAG=""
 BASELINE_SHA=""
 LATEST_MANIFEST_DIGEST=""
 LATEST_CONFIG_DIGEST=""
+LATEST_IMAGE_MISSING="false"
 
 case "$MODE" in
 	promote | recover)
@@ -112,7 +113,7 @@ case "$MODE" in
 		WAIT_FOR_BUILD="true"
 		NEED_AI="false"
 		;;
-	test | candidate | latest | auto)
+	test | candidate | auto)
 		WAIT_FOR_BUILD="true"
 		NEED_AI="true"
 		;;
@@ -131,13 +132,22 @@ read_latest_metadata() {
 	[ -n "${GHCR_READ_TOKEN:-}" ] || fail "GHCR read token is missing"
 	GHCR_USERNAME_VALUE="${GHCR_USERNAME:-${GITHUB_ACTOR:-}}"
 	[ -n "$GHCR_USERNAME_VALUE" ] || fail "GHCR username is missing"
+	ERR_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cfc-inspect-latest-$$.err"
 	if ! META="$("$INSPECTOR" inspect-upstream \
 		-reference "$IMAGE_REF" \
 		-platform linux/amd64 \
 		-username "$GHCR_USERNAME_VALUE" \
-		-token-env GHCR_READ_TOKEN)"; then
+		-token-env GHCR_READ_TOKEN 2>"$ERR_FILE")"; then
+		if grep -Fq 'registry reference not found' "$ERR_FILE" 2>/dev/null; then
+			rm -f "$ERR_FILE"
+			# Distinct return code: :latest image does not exist yet.
+			return 2
+		fi
+		cat "$ERR_FILE" >&2 2>/dev/null || true
+		rm -f "$ERR_FILE"
 		fail "failed to read formal latest OCI metadata"
 	fi
+	rm -f "$ERR_FILE"
 	if ! printf '%s' "$META" | jq -e --arg ref "$IMAGE_REF" '
 		(type == "object") and
 		((keys | sort) == ["config_digest", "manifest_digest", "platform", "reference", "upstream_revision", "upstream_tag"]) and
@@ -206,7 +216,7 @@ read_maintenance_baseline() {
 }
 
 case "$MODE" in
-	latest | auto)
+	auto | candidate)
 		GITHUB_REPOSITORY_VALUE="${GITHUB_REPOSITORY:-}"
 		if ! printf '%s\n' "$GITHUB_REPOSITORY_VALUE" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
 			fail "GITHUB_REPOSITORY must be owner/repo"
@@ -219,22 +229,44 @@ case "$MODE" in
 		case "$RELEASE_STATUS" in
 			no_project_release)
 				if [ "$MODE" = "auto" ]; then
-					# Schedule runs only maintain latest after a formal project
-					# Release exists. Never touch GHCR or upstream here.
+					# Schedule never publishes or updates latest; it only skips
+					# before GHCR/upstream when no formal project Release exists.
 					WAIT_FOR_BUILD="false"
 					NEED_AI="false"
 					RESOLVE_UPSTREAM="false"
 					SKIP_REASON="no_project_release"
 				else
+					# First-release bootstrap: a manual candidate is the only path
+					# that can create the initial candidate/Pre-release before any
+					# formal project Release or :latest image exists. Use the
+					# maintenance baseline (upstream.lock) instead of latest OCI
+					# metadata; schedule keeps refusing this bootstrap path.
 					read_latest_metadata_optional
+					if [ -z "$LATEST_MANIFEST_DIGEST" ]; then
+						LATEST_IMAGE_MISSING="true"
+					fi
 					read_maintenance_baseline
 					detect_upstream
 				fi
 				;;
 			project_release_exists)
-				read_latest_metadata
-				detect_upstream
+				LATEST_RC=0
+				read_latest_metadata || LATEST_RC=$?
+				if [ "$LATEST_RC" -eq 2 ]; then
+					# A formal Release exists but its :latest image is not published
+					# yet (first Release, or a release interrupted before latest).
+					# Use the maintenance baseline and never let auto skip on this
+					# state; other registry errors stay fail-closed.
+					LATEST_IMAGE_MISSING="true"
+					read_maintenance_baseline
+					detect_upstream
+				elif [ "$LATEST_RC" -ne 0 ]; then
+					fail "failed to read formal latest OCI metadata"
+				else
+					detect_upstream
+				fi
 				if [ "$MODE" = "auto" ] &&
+					[ "$LATEST_IMAGE_MISSING" = "false" ] &&
 					[ "$BASELINE_TAG" = "$UPSTREAM_TAG" ] &&
 					[ "$BASELINE_SHA" = "$UPSTREAM_COMMIT" ]; then
 					WAIT_FOR_BUILD="false"
@@ -245,15 +277,29 @@ case "$MODE" in
 			*)
 				fail "unexpected project Release status"
 				;;
-		esac
+			esac
 		;;
-	test | candidate | verify)
+	test | verify)
 		read_maintenance_baseline
 		detect_upstream
 		;;
 	*)
 		;;
 esac
+
+# Schedule changes enter the formal Candidate flow with an automatic RC
+# version; they never publish latest directly. GITHUB_RUN_NUMBER is monotonic
+# per repository and becomes the next candidate revision.
+if [ "$MODE" = "auto" ] && [ "$SKIP_REASON" = "" ] && [ "$WAIT_FOR_BUILD" = "true" ]; then
+	case "${GITHUB_RUN_NUMBER:-}" in
+		'' | 0* | *[!0-9]*) fail "GITHUB_RUN_NUMBER is required for automatic candidate version" ;;
+	esac
+	CANDIDATE_VERSION="${PROJECT_VERSION}-rc.${GITHUB_RUN_NUMBER}"
+	if [ "${#CANDIDATE_VERSION}" -gt 127 ]; then
+		fail "automatic candidate version is too long"
+	fi
+	CANDIDATE_TAG="v${CANDIDATE_VERSION}"
+fi
 
 # For the auto no_project_release skip path the upstream snapshot is
 # intentionally not resolved.
@@ -264,8 +310,7 @@ fi
 
 case "$MODE" in
 	test) PUBLISH_TARGET="test" ;;
-	latest | auto) PUBLISH_TARGET="latest" ;;
-	candidate) PUBLISH_TARGET="candidate" ;;
+	auto | candidate) PUBLISH_TARGET="candidate" ;;
 	promote | recover) PUBLISH_TARGET="$MODE" ;;
 	verify) PUBLISH_TARGET="verify" ;;
 esac
@@ -285,3 +330,4 @@ emit project_version "$PROJECT_VERSION"
 emit build_time "$BUILD_TIME"
 emit latest_manifest_digest "$LATEST_MANIFEST_DIGEST"
 emit latest_config_digest "$LATEST_CONFIG_DIGEST"
+emit latest_image_missing "$LATEST_IMAGE_MISSING"

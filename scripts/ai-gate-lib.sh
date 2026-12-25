@@ -38,7 +38,7 @@ run_ai_gate() {
 		return 0
 	fi
 	case "$validated" in
-		PASS | FAIL | BLOCKER | UNCERTAIN) ;;
+		PASS | BLOCKER | UNCERTAIN) ;;
 		*)
 			AI_GATE_REASON="AI gate result is invalid"
 			rm -rf "$gate_tmp"

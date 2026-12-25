@@ -2,8 +2,8 @@
 # Offline tests for latest-channel rollback protection and publication mutexes:
 # - published Release recovery verifies latest read-only (never rolls back)
 # - new/draft releases update latest with a guarded candidate version
-# - publish-latest re-checks the channel before login/push
-# - release and publish-latest share the ghcr-latest-push mutex
+# - direct publish-latest job is removed; schedule never writes latest
+# - release job remains serialized and verifies formal Release/image before latest
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,7 +47,6 @@ extract_job_run() {
 
 # --- Static workflow contracts ---
 release_block="$(job_block release "$PW")"
-latest_block="$(job_block publish-latest "$PW")"
 prom_latest="$(extract_job_run release "Update latest OCI tag" "$PW")"
 if printf '%s\n' "$prom_latest" | grep -Fq 'INITIAL_RELEASE_STATE:-absent' &&
 	printf '%s\n' "$prom_latest" | grep -Fq 'verify-published-latest' &&
@@ -58,19 +57,13 @@ else
 	bad "promote release: latest recovery/write branch contract incomplete"
 fi
 release_conc="$(printf '%s\n' "$release_block" | awk '/^    concurrency:/{p=1;next} p && /^    [^[:space:]]/{exit} p && /group: ghcr-latest-push/{found=1} END{print found+0}')"
-latest_conc="$(printf '%s\n' "$latest_block" | awk '/^    concurrency:/{p=1;next} p && /^    [^[:space:]]/{exit} p && /group: ghcr-latest-push/{found=1} END{print found+0}')"
-if [ "$release_conc" = 1 ] && [ "$latest_conc" = 1 ]; then
-	ok "promote release: release and publish-latest share the ghcr-latest-push mutex"
+if [ "$release_conc" = 1 ] &&
+	! grep -q '^  publish-latest:$' "$PW" &&
+	! grep -Fq "publish_target == 'latest'" "$PW" &&
+	! grep -Fq -- '-t "${IMAGE_NAME}:latest"' "$PW"; then
+	ok "promote release: sole latest writer is serialized and direct publish-latest is removed"
 else
-	bad "promote release: release/publish-latest concurrency mutex missing"
-fi
-if printf '%s\n' "$latest_block" | grep -Fq 'Re-check latest channel state before push' &&
-	printf '%s\n' "$latest_block" | grep -Fq './scripts/ci/check-latest-channel.sh' &&
-	[ "$(printf '%s\n' "$latest_block" | grep -Fc "steps.channel.outputs.ok == 'true'")" = 2 ] &&
-	printf '%s\n' "$latest_block" | grep -Fq "steps.channel.outputs.ok != 'true'"; then
-	ok "publish-latest: login, push and skip note are gated by a fresh latest-channel check"
-else
-	bad "publish-latest: latest-channel guard is incomplete"
+	bad "promote release: direct publish-latest path or release mutex missing"
 fi
 
 # --- Update latest step behavior for draft/new vs published recovery ---

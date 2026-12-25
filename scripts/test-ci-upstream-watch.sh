@@ -474,12 +474,12 @@ FAKE_OCI_TAG=2026.12.2
 FAKE_OCI_SHA=$UP_SHA
 
 # Watcher integration with configured fake Cloudflare Workers AI response.
-for ai_state in PASS FAIL; do
+for ai_state in PASS BLOCKER; do
 	reset_state
 	if [ "$ai_state" = PASS ]; then
 		printf '%s\n' '{"success":true,"errors":[],"messages":[],"result":{"response":"{\"result\":\"PASS\",\"reason\":\"fake api pass\"}"}}' > "$W_CF_RESPONSE_FILE"
 	else
-		printf '%s\n' '{"success":true,"errors":[],"messages":[],"result":{"response":"{\"result\":\"FAIL\",\"reason\":\"fake api fail\"}"}}' > "$W_CF_RESPONSE_FILE"
+		printf '%s\n' '{"success":true,"errors":[],"messages":[],"result":{"response":"{\"result\":\"BLOCKER\",\"reason\":\"fake api blocker\"}"}}' > "$W_CF_RESPONSE_FILE"
 	fi
 	FAKE_OCI_TAG=2026.12.1
 	W_CF_API_TOKEN=secret-watch-cf-token
@@ -492,7 +492,7 @@ for ai_state in PASS FAIL; do
 		want_gate='AI gate: PASS (cloudflare-workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast)'
 	else
 		want_status=changed_blocked_ai
-		want_gate='AI gate: FAIL (cloudflare-workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast)'
+		want_gate='AI gate: BLOCKER (cloudflare-workers-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast)'
 	fi
 	if watch_run >"$TMP/watch-ai-$ai_state.out" 2>"$LOG_DIR/watch.err" &&
 		[ "$(status_of)" = "$want_status" ] &&
@@ -512,7 +512,7 @@ for ai_state in PASS FAIL; do
 	fi
 	assert_watcher_readonly "watcher AI $ai_state"
 done
-ok "watcher state: configured Cloudflare gate PASS/FAIL results mapped (PASS=changed_ai_pass, FAIL=blocked)"
+ok "watcher state: configured Cloudflare gate PASS/BLOCKER results mapped (PASS=changed_ai_pass, BLOCKER=blocked)"
 
 reset_state
 FAKE_OCI_TAG=2026.12.1
@@ -567,10 +567,9 @@ make_gate_json() {
 }
 make_gate_json pass '{"result":"PASS","reason":"test-only fake pass","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}'
 make_gate_json blocker '{"result":"BLOCKER","reason":"test-only blocker","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}'
-make_gate_json fail '{"result":"FAIL","reason":"test-only fail","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}'
 make_gate_json uncertain '{"result":"UNCERTAIN","reason":"test-only uncertain","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}'
 parser_ok=1
-for pair in 'pass|PASS' 'fail|FAIL' 'blocker|BLOCKER' 'uncertain|UNCERTAIN'; do
+for pair in 'pass|PASS' 'blocker|BLOCKER' 'uncertain|UNCERTAIN'; do
 	name="${pair%%|*}"
 	want="${pair#*|}"
 	if [ "$(sh "$VALIDATE" "$TMP/$name.json")" != "$want" ]; then
@@ -578,7 +577,13 @@ for pair in 'pass|PASS' 'fail|FAIL' 'blocker|BLOCKER' 'uncertain|UNCERTAIN'; do
 		parser_ok=0
 	fi
 done
-[ "$parser_ok" = 1 ] && ok "AI gate parser: PASS/FAIL/BLOCKER/UNCERTAIN test-only outputs recognized"
+[ "$parser_ok" = 1 ] && ok "AI gate parser: PASS/BLOCKER/UNCERTAIN test-only outputs recognized"
+make_gate_json fail '{"result":"FAIL","reason":"legacy fail rejected","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}'
+if sh "$VALIDATE" "$TMP/fail.json" >/dev/null 2>&1; then
+	bad "AI gate parser: legacy FAIL accepted"
+else
+	ok "AI gate parser: legacy FAIL rejected"
+fi
 
 invalid_ok=1
 i=0
@@ -682,24 +687,19 @@ if [ "$uw_perms" = "contents: read;" ] &&
 else
 	bad "workflow contract: pipeline permissions not minimal read-only: $uw_perms"
 fi
-latest_block="$(awk '
-	$0 == "  publish-latest:" { p=1; next }
-	p && /^  [^[:space:]]/ { exit }
-	p { print }
-' "$UW")"
-if printf '%s\n' "$latest_block" | grep -q '^      packages: write$' &&
-	! printf '%s\n' "$latest_block" | grep -q '^    environment:' &&
-	! printf '%s\n' "$latest_block" | grep -Eq 'retag-formal|publish-release|gh release create|git tag|git push' &&
-	printf '%s\n' "$latest_block" | grep -Fq 'group: ghcr-latest-push'; then
-	ok "workflow contract: scheduled latest publish is unprivileged, serialized and does not write formal release objects"
+if ! grep -q '^  publish-latest:$' "$UW" &&
+	! grep -Fq "publish_target == 'latest'" "$UW" &&
+	grep -Fq "publish_target == 'candidate'" "$UW" &&
+	grep -Fq "github.event_name == 'schedule'" "$UW"; then
+	ok "workflow contract: schedule enters Candidate flow and never publishes latest directly"
 else
-	bad "workflow contract: latest publish permissions/environment/commands invalid"
+	bad "workflow contract: schedule latest publication boundary invalid"
 fi
 if [ ! -f "$ROOT/.github/workflows/upstream-check.yml" ] &&
 	grep -Fq './scripts/pipeline-precheck.sh' "$UW" &&
 	grep -Fq './scripts/check-project-release.sh' "$ROOT/scripts/pipeline-precheck.sh" &&
 	grep -Fq './scripts/detect-upstream.sh' "$ROOT/scripts/pipeline-precheck.sh"; then
-	ok "workflow contract: unified schedule invokes precheck with formal Release then upstream drift checks"
+	ok "workflow contract: unified schedule invokes precheck with formal Release then upstream drift checks and Candidate target"
 else
 	bad "workflow contract: unified schedule precheck or old workflow removal incomplete"
 fi

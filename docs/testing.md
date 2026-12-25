@@ -663,15 +663,14 @@ go run ./scripts/filesize/main.go
 
 ## 10. CI 与发布门禁（当前实现）
 
-当前仓库使用统一 `.github/workflows/pipeline.yml`（D62），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 远程已禁用、文件保留隔离待删除。主要路径：
+当前仓库使用统一 `.github/workflows/pipeline.yml`（D63；取代 D62 的 latest 自动更新边界），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 远程已禁用、文件保留隔离待删除。主要路径：
 
 | 任务 | 触发/位置 | 内容 |
 | --- | --- | --- |
-| `precheck` | 所有 pipeline 触发 | 解析事件/mode、按正式 Release/latest 状态决定 skip/build/AI，固定一次 upstream snapshot |
-| `verify` | 需要构建时 | `scripts/verify.sh`：文件规模、决策校验、CI helper 测试、组装/commit 校验、Go 版本解析、补丁边界、构建、全包测试、cache race/vet 与二进制构建 |
-| `ai-gate` | verify 后（需要 AI 时） | 真实 Cloudflare Workers AI 兼容性门禁（异常统一 `UNCERTAIN`，非 PASS 阻断发布） |
-| `publish` | push main / manual test | 推送 `:test`；PR 只 verify 不发布 |
-| `publish-latest` | manual latest / schedule | 正式项目 Release 存在且 latest 上游变化时推送 `latest` 及四个标签；无正式 Release 跳过 |
-| `candidate` / `prepare` / `release` | manual Candidate / promote / recover | Candidate Pre-release、验证与 `release-promotion` Environment 人工审批后的正式 OCI/Git tag、GitHub Release 与 `latest` |
+| `precheck` | 所有 pipeline 触发 | 解析事件/mode、按正式 Release/latest 状态决定 skip/build/AI，固定一次 upstream snapshot；`schedule` 无正式 Release 或 `latest` 上游 tag+SHA 未变时跳过；`auto` 生成自动 RC 版本 |
+| `ai-gate` | precheck 后（需要 AI 时，先于 verify） | 真实 Cloudflare Workers AI 兼容性门禁（输出仅 `PASS`/`BLOCKER`/`UNCERTAIN`，仅 `PASS` 继续，异常统一 `UNCERTAIN`） |
+| `verify` | ai-gate 通过后（需要构建时） | `scripts/verify.sh`：文件规模、决策校验、CI helper 测试、组装/commit 校验、Go 版本解析、补丁边界、构建、全包测试、cache race/vet 与二进制构建 |
+| `publish` | push main / manual test | 推送 `:test`；PR 只 verify 不发布；不读旧 `:test` metadata |
+| `candidate` / `prepare` / `release` | schedule auto / manual Candidate / promote / recover | Candidate Pre-release、验证与 `release-promotion` Environment 人工审批后的正式 OCI/Git tag、GitHub Release 与 `latest`；已移除 `publish-latest` 与 `mode=latest` |
 
 离线契约/行为测试由 `scripts/test-ci-*.sh` 覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程已于 2026-12-23 完成首次远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。

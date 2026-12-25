@@ -1,9 +1,13 @@
 name: pipeline
 
-# Unified pipeline: precheck -> verify (base tests/build) -> ai-gate -> publish.
-# Test image (push main / manual test), latest image (manual latest / schedule
-# upstream changes), Candidate (manual) and formal promotion/recovery all share
-# this single workflow run and job graph.
+# Unified pipeline: precheck -> ai-gate -> verify (tests/build) -> publish.
+# Test image: push main or manual test only (never schedule or CF release
+# trigger); does not read/compare old :test metadata; never writes latest.
+# Formal image: requires an existing project Release; manual candidate or
+# schedule auto-detection enters AI -> verify -> Candidate Pre-release, then
+# the existing Promote flow with release-promotion Environment approval,
+# formal Release/image verification, and finally latest update. Schedule never
+# publishes or updates latest directly.
 on:
   push:
     branches:
@@ -12,12 +16,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "test | latest | candidate | promote | recover"
+        description: "test | candidate | promote | recover"
         required: true
         type: choice
         options:
           - test
-          - latest
           - candidate
           - promote
           - recover
@@ -61,6 +64,7 @@ jobs:
       build_time: ${{ steps.precheck.outputs.build_time }}
       latest_manifest_digest: ${{ steps.precheck.outputs.latest_manifest_digest }}
       latest_config_digest: ${{ steps.precheck.outputs.latest_config_digest }}
+      latest_image_missing: ${{ steps.precheck.outputs.latest_image_missing }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -103,12 +107,17 @@ jobs:
             echo "- skip reason: ${{ steps.precheck.outputs.skip_reason }}"
             echo "- upstream: ${{ steps.precheck.outputs.upstream_tag }} @ ${{ steps.precheck.outputs.upstream_commit }}"
             echo "- baseline: ${{ steps.precheck.outputs.baseline_tag }} @ ${{ steps.precheck.outputs.baseline_sha }}"
+            echo "- latest image missing: ${{ steps.precheck.outputs.latest_image_missing }}"
             echo "- candidate: ${{ steps.precheck.outputs.candidate_version }}"
             echo "- build time: ${{ steps.precheck.outputs.build_time }}"
           } >> "$GITHUB_STEP_SUMMARY"
   verify:
-    needs: precheck
-    if: needs.precheck.outputs.need_build == 'true'
+    needs: [precheck, ai-gate]
+    if: |
+      always() &&
+      needs.precheck.result == 'success' &&
+      needs.precheck.outputs.need_build == 'true' &&
+      (needs.precheck.outputs.need_ai != 'true' || needs.ai-gate.result == 'success')
     runs-on: ubuntu-latest
     # Validation is grouped per ref; it never pushes.
     concurrency:
@@ -150,10 +159,11 @@ jobs:
           fi
 
       - name: Validate candidate version
-        if: needs.precheck.outputs.mode == 'candidate'
+        if: needs.precheck.outputs.mode == 'candidate' || needs.precheck.outputs.mode == 'auto'
         id: candidate
         env:
           CANDIDATE_VERSION_INPUT: ${{ inputs.candidate_version }}
+          PRECHECK_CANDIDATE_VERSION: ${{ needs.precheck.outputs.candidate_version }}
         run: |
           set -eu
           if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
@@ -177,7 +187,7 @@ jobs:
             exit 1
           fi
           PROJECT_VERSION="$(./scripts/project-version.sh)"
-          CANDIDATE_VERSION="$CANDIDATE_VERSION_INPUT"
+          CANDIDATE_VERSION="${PRECHECK_CANDIDATE_VERSION:-$CANDIDATE_VERSION_INPUT}"
           case "$CANDIDATE_VERSION" in
             "$PROJECT_VERSION"-rc.*)
               RC="${CANDIDATE_VERSION#"$PROJECT_VERSION"-rc.}"
@@ -441,7 +451,7 @@ jobs:
           if-no-files-found: error
 
   ai-gate:
-    needs: [precheck, verify]
+    needs: precheck
     if: needs.precheck.outputs.need_build == 'true' && needs.precheck.outputs.need_ai == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -456,15 +466,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LATEST_TAG: ${{ needs.precheck.outputs.baseline_tag }}
-          UPSTREAM_TAG: ${{ needs.verify.outputs.upstream_tag }}
+          UPSTREAM_TAG: ${{ needs.precheck.outputs.upstream_tag }}
         run: ./scripts/upstream-change-summary.sh "$LATEST_TAG" "$UPSTREAM_TAG" > "$RUNNER_TEMP/upstream-change-summary.json"
 
       - name: Run Cloudflare Workers AI compatibility gate
         env:
           LATEST_TAG: ${{ needs.precheck.outputs.baseline_tag }}
           LATEST_SHA: ${{ needs.precheck.outputs.baseline_sha }}
-          UPSTREAM_TAG: ${{ needs.verify.outputs.upstream_tag }}
-          UPSTREAM_SHA: ${{ needs.verify.outputs.upstream_commit }}
+          UPSTREAM_TAG: ${{ needs.precheck.outputs.upstream_tag }}
+          UPSTREAM_SHA: ${{ needs.precheck.outputs.upstream_commit }}
           CHANGE_SUMMARY_FILE: ${{ runner.temp }}/upstream-change-summary.json
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
@@ -630,190 +640,13 @@ jobs:
       - name: Note skipped push
         if: steps.drift.outputs.should_push != 'true' || steps.tip.outputs.ok != 'true'
         run: echo "Push skipped (upstream drift or branch tip advanced; see drift/tip step logs). The next run will rebuild." >> "$GITHUB_STEP_SUMMARY"
-  publish-latest:
-    needs: [precheck, verify, ai-gate]
-    if: |
-      needs.precheck.outputs.publish_target == 'latest' &&
-      needs.precheck.outputs.need_build == 'true' &&
-      (github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-latest
-    concurrency:
-      # Shared with the release job: mutual exclusion only; pending runs can be
-      # replaced, so the pre-push step re-reads the latest channel state.
-      group: ghcr-latest-push
-      cancel-in-progress: false
-    env:
-      PRECHECK_UPSTREAM_TAG: ${{ needs.precheck.outputs.upstream_tag }}
-      PRECHECK_PROJECT_VERSION: ${{ needs.precheck.outputs.project_version }}
-      PRECHECK_BUILD_TIME: ${{ needs.precheck.outputs.build_time }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        with:
-          go-version: ${{ needs.verify.outputs.go_version }}
-          cache: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-
-      - name: Download binary and manifest
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: pipeline-build
-          path: .
-
-      - name: Make binary executable
-        run: chmod +x cloudflared-linux-amd64
-
-      - name: Verify downloaded build identity
-        env:
-          EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
-          EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
-          EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
-          PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
-        run: ./scripts/ci/verify-build-identity.sh
-
-      - name: Compute latest image tags
-        run: |
-          set -eu
-          case "$PRECHECK_UPSTREAM_TAG" in
-            '' | *[!0-9.]*) echo "error: invalid upstream tag: $PRECHECK_UPSTREAM_TAG" >&2; exit 1 ;;
-          esac
-          case "$PRECHECK_PROJECT_VERSION" in
-            '' | *[!0-9.]*) echo "error: invalid project version: $PRECHECK_PROJECT_VERSION" >&2; exit 1 ;;
-          esac
-          case "$PRECHECK_BUILD_TIME" in
-            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
-            *) echo "error: invalid build time: $PRECHECK_BUILD_TIME" >&2; exit 1 ;;
-          esac
-          TAG_CF_PROJECT="v${PRECHECK_UPSTREAM_TAG}-${PRECHECK_PROJECT_VERSION}"
-          TAG_CF_PROJECT_TIME="v${PRECHECK_UPSTREAM_TAG}-${PRECHECK_PROJECT_VERSION}-${PRECHECK_BUILD_TIME}"
-          TAG_TIME="${PRECHECK_BUILD_TIME}"
-          for tag in "$TAG_CF_PROJECT" "$TAG_CF_PROJECT_TIME" "$TAG_TIME"; do
-            case "$tag" in
-              [!A-Za-z0-9_]* | *[!A-Za-z0-9._-]*) echo "error: invalid image tag: $tag" >&2; exit 1 ;;
-            esac
-            if [ "${#tag}" -gt 128 ]; then
-              echo "error: image tag too long: $tag" >&2
-              exit 1
-            fi
-          done
-          {
-            echo "TAG_CF_PROJECT=$TAG_CF_PROJECT"
-            echo "TAG_CF_PROJECT_TIME=$TAG_CF_PROJECT_TIME"
-            echo "TAG_TIME=$TAG_TIME"
-          } >> "$GITHUB_ENV"
-
-      - name: Build local latest image
-        run: |
-          set -eu
-          docker buildx build --platform linux/amd64 --load \
-            --build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE" \
-            --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
-            --build-arg UPSTREAM_SHA="$UPSTREAM_SHA" \
-            --build-arg PROJECT_SHA="$PROJECT_SHA" \
-            --build-arg PROJECT_VERSION="$PROJECT_VERSION" \
-            --build-arg PROJECT_SOURCE="$PROJECT_SOURCE" \
-            --build-arg BUILD_MANIFEST_SHA256="$BUILD_MANIFEST_SHA256" \
-            --build-arg BINARY_SHA256="$BINARY_SHA256" \
-            -t "${IMAGE_NAME}:latest" \
-            -t "${IMAGE_NAME}:${TAG_CF_PROJECT}" \
-            -t "${IMAGE_NAME}:${TAG_CF_PROJECT_TIME}" \
-            -t "${IMAGE_NAME}:${TAG_TIME}" .
-
-      - name: Re-check upstream for drift before push
-        id: drift
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/ci/check-upstream-drift.sh
-
-      - name: Re-check project branch tip before push
-        id: tip
-        run: ./scripts/ci/check-project-tip.sh
-
-      - name: Re-check latest channel state before push
-        id: channel
-        env:
-          EXPECTED_LATEST_MANIFEST_DIGEST: ${{ needs.precheck.outputs.latest_manifest_digest }}
-        run: ./scripts/ci/check-latest-channel.sh
-
-      - name: Log in to GHCR
-        if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true' && steps.channel.outputs.ok == 'true'
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-
-      - name: Publish latest image and record identity
-        id: publish
-        if: steps.drift.outputs.should_push == 'true' && steps.tip.outputs.ok == 'true' && steps.channel.outputs.ok == 'true'
-        run: |
-          set -eu
-          OUT="$(./scripts/image-identity.sh publish \
-            --local-image "${IMAGE_NAME}:latest" \
-            --manifest build-manifest.json \
-            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
-            --source "$PROJECT_SOURCE" \
-            --binary cloudflared-linux-amd64 \
-            --tag "${IMAGE_NAME}:${TAG_CF_PROJECT}" \
-            --tag "${IMAGE_NAME}:${TAG_CF_PROJECT_TIME}" \
-            --tag "${IMAGE_NAME}:${TAG_TIME}" \
-            --tag "${IMAGE_NAME}:latest" \
-            --out-record image-identity.json)"
-          DIGEST="${OUT#image_digest=}"
-          case "$DIGEST" in
-            sha256:*) ;;
-            *) echo "unexpected publish output: $OUT" >&2; exit 1 ;;
-          esac
-          echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
-
-      - name: Verify latest image identity bundle
-        if: steps.publish.outputs.image_digest != ''
-        run: ./scripts/ci/verify-image-bundle.sh
-
-      - name: Upload latest image identity bundle
-        if: steps.publish.outputs.image_digest != ''
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: latest-image-identity
-          path: |
-            cloudflared-linux-amd64
-            build-manifest.json
-            image-identity.json
-            SHA256SUMS
-          if-no-files-found: error
-
-      - name: Record published latest image digest
-        if: steps.publish.outputs.image_digest != ''
-        run: |
-          {
-            echo "### latest image published"
-            echo ""
-            echo "- upstream tag: \`$UPSTREAM_TAG\`"
-            echo "- upstream commit: \`$UPSTREAM_SHA\`"
-            echo "- project commit: \`$PROJECT_SHA\`"
-            echo "- digest: \`${{ steps.publish.outputs.image_digest }}\`"
-            echo "- tags: \`latest\`, \`${TAG_CF_PROJECT}\`, \`${TAG_CF_PROJECT_TIME}\`, \`${TAG_TIME}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Note skipped push
-        if: steps.drift.outputs.should_push != 'true' || steps.tip.outputs.ok != 'true' || steps.channel.outputs.ok != 'true'
-        run: echo "Push skipped (upstream drift, branch tip advanced, or latest channel changed; see drift/tip/channel step logs). The next run will rebuild." >> "$GITHUB_STEP_SUMMARY"
   candidate:
     needs: [precheck, verify, ai-gate]
     if: |
       needs.precheck.outputs.publish_target == 'candidate' &&
       needs.precheck.outputs.need_build == 'true' &&
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main'
+      (github.event_name == 'schedule' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     # Only the candidate publish job gets contents/packages write.
     permissions:
       contents: write
@@ -1232,10 +1065,10 @@ jobs:
     if: needs.precheck.outputs.mode == 'promote' || needs.precheck.outputs.mode == 'recover'
     runs-on: ubuntu-latest
     environment: release-promotion
-    # Serialize formal release writes with publish-latest. GitHub Actions keeps
-    # only one pending job per group and may replace an older pending run, so
-    # this is mutual exclusion only (not a FIFO queue); both sides re-read
-    # shared state before writing.
+    # Serialize formal release writes to the latest channel (D63 removed the
+    # direct publish-latest path). GitHub Actions keeps only one pending job per
+    # group and may replace an older pending run, so this is mutual exclusion
+    # only (not a FIFO queue); state is re-read before writing.
     concurrency:
       group: ghcr-latest-push
       cancel-in-progress: false

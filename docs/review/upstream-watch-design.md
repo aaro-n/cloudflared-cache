@@ -1,6 +1,6 @@
 # 只读 upstream-check 定时检查设计（2026-12-23）
 
-> **2026-12-24 D62 更新：** 活跃路径已统一为 `.github/workflows/pipeline.yml`。原 `upstream-check.yml` 与 `ai-gate-check.yml` 被取代；`schedule` 先检查正式项目 Release，无 Release 时 `no_project_release` 跳过且不访问 GHCR；有 Release 且 upstream tag+revision 变化时，经 verify + AI gate 后自动构建并更新 `latest` 及四个标签（无需 `release-promotion` Environment）。下列 2026-12-23 只读 watcher 内容作为历史设计保留；`scripts/upstream-watch.sh` 的离线测试仍保留。正式项目 tag/Release 仍必须经过 `release-promotion` 审批。
+> **2026-12-25 D63 更新：** 活跃路径已统一为 `.github/workflows/pipeline.yml`。原 `upstream-check.yml` 与 `ai-gate-check.yml` 被取代；`schedule` 先检查正式项目 Release，无 Release 时 `no_project_release` 跳过且不访问 GHCR；有 Release 且 upstream tag+revision 变化时，以自动 RC 版本进入 AI gate → verify → Candidate 流程（不直接发布或更新 `latest`；`latest` 仅由 `promote`/`recover` 的 `release` job 经 `release-promotion` Environment 审批后更新）。下列 2026-12-23 只读 watcher 内容作为历史设计保留；`scripts/upstream-watch.sh` 的离线测试仍保留。正式项目 tag/Release 仍必须经过 `release-promotion` 审批。
 
 - 状态：本地实现与离线测试通过；2026-12-23 已完成首次远程验证（`ai-gate-check` 真实 PASS run `51378328818`，无正式 Release 时 `no_project_release` run `51363200331`，正式 Release 后 `skip_unchanged` run `51384616707`；同次发布链 `v0.1.0` 已完成 Candidate → Promote → Immutable Release → `latest`）；不改变已冻结的 D59/D60/D61 发布契约。
 - 范围：只读检测正式 `latest` 镜像与 Cloudflare 最新已正式发布 stable 的差异；不构建、不推送、不创建 Candidate、不调用 Promote、不写正式 OCI tag / Git project tag / GitHub Release / `latest`。
@@ -41,17 +41,17 @@
 5. changed 时先调用只读 `scripts/upstream-change-summary.sh` 通过 GitHub compare API 获取 `latest_tag...upstream_tag` 的有界变更摘要（commit 标题、文件路径、补丁目标文件 diff），再调用 `scripts/ai-compatibility-gate.sh`（Cloudflare Workers AI）与 `scripts/ai-gate-validate.sh`：
    - 通过 GitHub Secrets 注入 `CF_API_TOKEN`、`CF_ACCOUNT_ID`，GitHub Variables 注入 `CF_AI_GATEWAY_ID`、`CF_AI_MODEL`；token 只经环境变量传入临时 header 文件（`umask 077`），不进入命令行参数、日志、输出或错误。
    - `POST https://api.cloudflare.com/client/v4/accounts/<CF_ACCOUNT_ID>/ai/run`，body 含 `model`、`input.messages`、`input.max_tokens`（`max_tokens=512`）；Gateway 通过 `cf-aig-gateway-id` 请求头发送。
-   - 校验 HTTP 状态码必须为 200、Cloudflare `success == true`、`result` 为对象；从 `result.response`（字符串或对象）或 `result.choices[0].message.content` 回退提取模型输出，严格解析 JSON `{result,reason}`，结果仅允许 `PASS`、`FAIL`、`UNCERTAIN`（`BLOCKER` 仅作为历史兼容别名）。
+   - 校验 HTTP 状态码必须为 200、Cloudflare `success == true`、`result` 为对象；从 `result.response`（字符串或对象）或 `result.choices[0].message.content` 回退提取模型输出，严格解析 JSON `{result,reason}`，结果仅允许 `PASS`、`BLOCKER`、`UNCERTAIN`（历史 `FAIL` 被拒绝并按 `UNCERTAIN` fail-closed）。
    - 模型输入包含上游身份、项目补丁目标文件、项目补丁摘录与变更摘要（含补丁目标文件上游 diff）；摘要缺失/非法在调用 API 前即 fail-closed 为 `UNCERTAIN`。
    - 最终输出严格 Gate schema：`{result, reason, inputs_digest, evaluator}`；`inputs_digest` 覆盖比较输入与变更摘要，`evaluator` 为 `cloudflare-workers-ai/<CF_AI_MODEL>`（缺配置时为 `not-configured`）。
    - 配置缺失/非法、curl 超时或非零、HTTP 非 200、Cloudflare `success=false`、响应为空/非法 JSON、缺少模型输出、模型输出非法 JSON、Gate schema 非法、未知字段、非法 result 全部映射为 `UNCERTAIN`。
-   - 只有合法 `PASS` 才允许进入后续人工 Candidate 步骤；`FAIL`/`UNCERTAIN` 均阻断。Watcher 本身仍不自动创建 Candidate 或触发 Promote：`PASS` 仅输出 `changed_ai_pass` 供人工启动 Candidate 使用。
+   - 只有合法 `PASS` 才允许继续后续构建/Candidate 步骤；`BLOCKER`/`UNCERTAIN` 均阻断。Watcher 本身仍不自动创建 Candidate 或触发 Promote：`PASS` 仅输出 `changed_ai_pass` 供人工启动 Candidate 使用。
 6. 新增 `.github/workflows/ai-gate-check.yml`：仅 `workflow_dispatch`、只读 `contents: read`，输入基准 `latest_tag`/`latest_sha` 并调用 `detect-upstream.sh` 解析最新 stable 后执行 AI gate；不拥有 Candidate/Promote/Release/Tag/GHCR 写权限，结果非 PASS 时以失败退出供人工记录。
 7. GitHub Actions Summary 明确记录状态、旧/新 tag 与 revision、latest manifest/config digest 与 AI gate 状态，不记录 token。
 
 ## 4. 测试与远程边界
 
 - `scripts/candidaterecord/upstream_inspect_test.go`：fake OCI Registry 请求路径断言，覆盖 OCI/Docker manifest、OCI index/Docker manifest list、平台唯一性、缺失/错误 config、401/403/404/5xx/超时、非法 labels 与“不请求 layer blob”。
-- `scripts/test-ci-upstream-watch.sh`：正式 Release 兼容性/分页/API 失败、watcher 状态机、tag+SHA 比较、AI parser（测试替身 PASS/FAIL/BLOCKER/UNCERTAIN）、缺失配置 UNCERTAIN、全流程副作用隔离、workflow 只读契约；已接入 `scripts/verify.sh`。
-- `scripts/test-ci-ai-gate.sh`：fake Cloudflare API 成功 PASS/FAIL/UNCERTAIN、HTTP 非 200、`success=false`、超时、空响应、非法 API JSON、非法模型输出/Gate schema、配置缺失/非法、对象/choices 响应形态、变更摘要注入与非法摘要拒绝、token 不泄漏、request 格式（model/input.messages/input.max_tokens + `cf-aig-gateway-id` header）与 workflow 只读契约；已接入 `scripts/verify.sh`。
+- `scripts/test-ci-upstream-watch.sh`：正式 Release 兼容性/分页/API 失败、watcher 状态机、tag+SHA 比较、AI parser（测试替身 PASS/BLOCKER/UNCERTAIN，legacy FAIL 拒绝）、缺失配置 UNCERTAIN、全流程副作用隔离、workflow 只读契约；已接入 `scripts/verify.sh`。
+- `scripts/test-ci-ai-gate.sh`：fake Cloudflare API 成功 PASS/BLOCKER/UNCERTAIN（legacy FAIL 拒绝）、HTTP 非 200、`success=false`、超时、空响应、非法 API JSON、非法模型输出/Gate schema、配置缺失/非法、对象/choices 响应形态、变更摘要注入与非法摘要拒绝、token 不泄漏、request 格式（model/input.messages/input.max_tokens + `cf-aig-gateway-id` header）与 workflow 只读契约；已接入 `scripts/verify.sh`。
 - 本地离线测试通过不等于真实 GitHub Actions / GHCR / Immutable Release 验收通过；2026-12-23 的首次 `v0.1.0` 远程发布验证已在本文件状态与 `docs/feature-status.md` §4.2 记录（含首次 Promote 因 attestation 延迟在 immutable verify 失败、按幂等 `mode=recover` 重验通过）。

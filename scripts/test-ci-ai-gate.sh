@@ -200,10 +200,10 @@ fi
 
 # --- Choices-only fallback response shape -----------------------------------
 reset_gate
-set_model_response_choices_only '{"result":"FAIL","reason":"choices fallback"}'
+set_model_response_choices_only '{"result":"BLOCKER","reason":"choices fallback"}'
 result="$(run_and_validate "choices fallback")"
-if [ "$result" = "FAIL" ] &&
-	jq -e '.result == "FAIL" and .reason == "choices fallback"' "$OUT" >/dev/null 2>&1; then
+if [ "$result" = "BLOCKER" ] &&
+	jq -e '.result == "BLOCKER" and .reason == "choices fallback"' "$OUT" >/dev/null 2>&1; then
 	ok "AI gate: choices message content fallback accepted"
 else
 	bad "AI gate: choices message content fallback failed: $result"
@@ -419,14 +419,22 @@ validator_rejects "control characters in evaluator" "$TMP/validator-cntrl-evalua
 jq -n --arg evaluator "$(head -c 201 /dev/zero | tr '\0' 'a')" '{result:"PASS",reason:"x",inputs_digest:"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",evaluator:$evaluator}' > "$TMP/validator-long-evaluator.json"
 validator_rejects "oversized evaluator" "$TMP/validator-long-evaluator.json"
 
-# --- FAIL / UNCERTAIN model states ------------------------------------------
+# --- BLOCKER / UNCERTAIN model states ---------------------------------------
 reset_gate
-set_model_response '{"result":"FAIL","reason":"known incompatibility"}'
-result="$(run_and_validate "FAIL case")"
-if [ "$result" = "FAIL" ]; then
-	ok "AI gate: model FAIL accepted and preserved"
+set_model_response '{"result":"BLOCKER","reason":"known incompatibility"}'
+result="$(run_and_validate "BLOCKER case")"
+if [ "$result" = "BLOCKER" ]; then
+	ok "AI gate: model BLOCKER accepted and preserved"
 else
-	bad "AI gate: FAIL not recognized: $result"
+	bad "AI gate: BLOCKER not recognized: $result"
+fi
+reset_gate
+set_model_response '{"result":"FAIL","reason":"legacy fail is not allowed"}'
+result="$(run_and_validate "legacy FAIL case")"
+if [ "$result" = "UNCERTAIN" ]; then
+	ok "AI gate: legacy model FAIL rejected as UNCERTAIN"
+else
+	bad "AI gate: legacy FAIL was not rejected: $result"
 fi
 reset_gate
 set_model_response '{"result":"UNCERTAIN","reason":"insufficient evidence"}'
@@ -553,14 +561,19 @@ else
 fi
 
 # --- Validator and workflow static contracts ---------------------------------
-for spec in 'PASS|PASS' 'FAIL|FAIL' 'UNCERTAIN|UNCERTAIN' 'BLOCKER|BLOCKER'; do
+for spec in 'PASS|PASS' 'UNCERTAIN|UNCERTAIN' 'BLOCKER|BLOCKER'; do
 	want="${spec%%|*}"
 	printf '{"result":"%s","reason":"x","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}\n' "$want" > "$TMP/validator.json"
 	if [ "$(sh "$VALIDATE" "$TMP/validator.json")" != "$want" ]; then
 		bad "AI gate validator: $want rejected"
 	fi
 done
-ok "AI gate validator: PASS/FAIL/UNCERTAIN/BLOCKER schema values accepted"
+printf '{"result":"FAIL","reason":"x","inputs_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","evaluator":"test-only"}\n' > "$TMP/validator-fail.json"
+if sh "$VALIDATE" "$TMP/validator-fail.json" >/dev/null 2>&1; then
+	bad "AI gate validator: legacy FAIL accepted"
+else
+	ok "AI gate validator: PASS/BLOCKER/UNCERTAIN accepted and FAIL rejected"
+fi
 
 AIW="$ROOT/.github/workflows/pipeline.yml"
 workflow_ai_block() {

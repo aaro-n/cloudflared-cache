@@ -6,13 +6,13 @@
 
 - 部署形态：本项目仓库不保存上游代码，发布时按 tag + commit 拉取官方 cloudflared，复制 `cache/`、应用 `patches/` 组装后编译成单二进制；缓存模块路径 `github.com/cloudflare/cloudflared/cache`。不引入 Nginx/Traefik/Souin。
 - 当前阶段（2026-12-24）：项目范围已收敛。T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 与身份链 ACC-2A（方案）/ACC-2B-1/2/3 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。
-- 当前状态：`Engine.RoundTrip` 已接入存储、MISS/HIT、singleflight 与条件再验证；真实 GitHub Actions / GHCR / Release 流程已于 2026-12-23（`v0.1.0`）与 2026-12-24（D62 `latest` 自动更新）完成远程验证；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 真实环境验证与漏洞扫描；外部采样执行不再属于 0.1.0 范围（非交付阻断）。**ACC-2B-4 运行实例身份验证已 `Abandoned`**（0.1.0 不需要验证部署后的 Docker 容器/文件系统；历史设计保留）。
-- 自动化状态：当前统一 workflow 为 `.github/workflows/pipeline.yml`（`push main`/手动 `test` 经 verify 与 AI gate 后只推 `:test`；PR 只 verify；手动 `latest` 或 `schedule` 发现正式项目 Release 存在且上游 stable 与 `latest` 不同时自动构建并更新 `latest` 及四个标签，latest 路径无需 Environment 审批；手动 Candidate；`promote`/`recover` 的 `release` job 仍受 `release-promotion` Environment 人工审批保护，审批后才写正式 OCI tag、Git project tag、GitHub Release 并更新 `latest`）；原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 已由统一 pipeline 取代；legacy `release-image.yml` 远程已禁用（本地保留待验收后删除）；每日自动上游同步 PR 已 `Abandoned`；AI 兼容性 gate 已接入真实 Cloudflare Workers AI（Secrets/Variables 注入，异常统一 UNCERTAIN），非 PASS 阻断后续发布；漏洞扫描仍为 `Pending`；真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证（runs 51378308090 / 51378328818 / 51379496933 / 51381240541 / 51383614485 / 51384616707），D62 统一 pipeline 的 latest 自动更新于 2026-12-24 完成远程验证（push main run 51489207379；manual latest run 51490067471）。
+- 当前状态：`Engine.RoundTrip` 已接入存储、MISS/HIT、singleflight 与条件再验证；真实 GitHub Actions / GHCR / Release 流程已于 2026-12-23（`v0.1.0`）完成远程验证（2026-12-24 的 D62 统一 pipeline 验证覆盖 push main 与 manual latest；latest 自动更新边界已由 D63 修正为仅经审批 Release 流程更新）；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 真实环境验证与漏洞扫描；外部采样执行不再属于 0.1.0 范围（非交付阻断）。**ACC-2B-4 运行实例身份验证已 `Abandoned`**（0.1.0 不需要验证部署后的 Docker 容器/文件系统；历史设计保留）。
+- 自动化状态：当前统一 workflow 为 `.github/workflows/pipeline.yml`（D63：`push main`/手动 `test` 经 precheck → AI gate → verify 后只推 `:test`，不读旧 `:test` metadata、不写 latest；PR 只 verify；`schedule` 先要求正式项目 Release 存在，无则跳过且不访问 GHCR/上游，有 Release 且 `latest` 上游 tag+SHA 变化时进入 AI gate → verify → Candidate 流程，**不直接发布或更新 latest**；首次发版由手动 `mode=candidate` 在无正式 Release/`latest` 镜像时以 `upstream.lock` 为基线引导，`schedule` 不参与首次引导；手动 `candidate`/`promote`/`recover`；`promote`/`recover` 的 `release` job 受 `release-promotion` Environment 人工审批保护，审批后才写正式 OCI tag、Git project tag、GitHub Release 并更新 `latest`）；已移除 `publish-latest` 与 `mode=latest`；原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 已由统一 pipeline 取代；legacy `release-image.yml` 远程已禁用（本地保留待验收后删除）；每日自动上游同步 PR 已 `Abandoned`；AI 兼容性 gate 已接入真实 Cloudflare Workers AI（Secrets/Variables 注入，输出仅 PASS/BLOCKER/UNCERTAIN，异常统一 UNCERTAIN，仅 PASS 继续）；漏洞扫描仍为 `Pending`；真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证（runs 51378308090 / 51378328818 / 51379496933 / 51381240541 / 51383614485 / 51384616707）。
 - 0.1.0 准入：`Blocked`（功能验收已完成；发布交付验证已于 2026-12-23 完成；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）与 D58 VPS 真实环境验证；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件）；完整范围、状态定义与证据见 [`docs/feature-status.md`](docs/feature-status.md)。
 - 维护基线（D51）：`cloudflared 2026.12.0`（commit `735442ba3f83806cb7e9c350d94b1b3904de1638`，Go `1.27.4`）；D59/D61 起 CI/发布固定最新已正式发布 stable（`v0.1.0` 构建快照为 `2026.12.2` / Go `1.27.5`），`upstream.lock` 仅作维护基线。
 - 容器镜像地址（GHCR）：`ghcr.io/aaro-n/cloudflared-cache`
   - 测试镜像（已发布）：`ghcr.io/aaro-n/cloudflared-cache:test`
-  - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（`v0.1.0` 已于 2026-12-23 发布）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（D62 于 2026-12-24 更新）
+  - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（`v0.1.0` 已于 2026-12-23 发布）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（仅经正式 Release 流程审批后更新）
   - GHCR 包页面：`https://github.com/users/aaro-n/packages/container/package/cloudflared-cache`
 
 ## 文档导航
@@ -27,7 +27,7 @@
 | [`docs/requirements.md`](docs/requirements.md) | 合并规范、讨论增量、GTS 实测后的需求基线与验收条件 |
 | [`docs/static-cache.md`](docs/static-cache.md) | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 |
 | [`docs/rule-model.md`](docs/rule-model.md) | Cloudflare Cache Rules、CloudFront cache policies/behaviors 对比与规则模型 |
-| [`docs/decisions.md`](docs/decisions.md) | D1-D62 架构决策，含状态和理由 |
+| [`docs/decisions.md`](docs/decisions.md) | D1-D63 架构决策，含状态和理由 |
 | [`docs/architecture.md`](docs/architecture.md) | 组件、状态机、接口、存储、并发、热更新 |
 | [`docs/config-reference.md`](docs/config-reference.md) | 完整 YAML/环境变量/默认值/校验/示例 |
 | [`docs/gotosocial.md`](docs/gotosocial.md) | GTS 响应头实测、隐私语义、预设、待确认问题 |
@@ -94,7 +94,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 ├── cache/                    # 缓存引擎源码（组装时复制进上游模块）
 ├── patches/                  # 6 个补丁文件（0001–0006）与 series
 ├── scripts/                  # 上游检测/组装/门禁、buildmanifest、imageidentity
-├── .github/                  # 统一 pipeline.yml（precheck/verify/ai-gate/publish/publish-latest/candidate/prepare/release）；legacy release-image 保持隔离
+├── .github/                  # 统一 pipeline.yml（precheck/ai-gate/verify/publish/candidate/prepare/release）；legacy release-image 保持隔离
 ├── docs/                     # 需求、决策、架构、配置、测试、运维、功能状态与上游维护
 ├── upstream.lock             # 维护基线（不决定构建快照）
 ├── .build/                   # 组装产物与上游代码（git 忽略）
@@ -103,7 +103,7 @@ cloudflared-cache/            # 本项目仓库（不含上游代码）
 
 `cache/` 是本仓库的自有包；组装时复制到上游模块内，成为 `github.com/cloudflare/cloudflared/cache`，因此 `go build ./...`、`go test ./...` 按普通包工作，不需要 `replace`/`go.work`/overlay。当前仓库有 6 个补丁文件（0001–0006）与 `patches/series`，每次组装都必须重新验证补丁。
 
-上游代码不进入本仓库：目标流程是按 `detect-upstream.sh` 从 GitHub Releases 校验并固定的最新已正式发布 stable tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41/D61）。`upstream.lock` 仅作维护基线，不决定构建版本。统一 `.github/workflows/pipeline.yml` 已取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check：`push main`/手动 `test`/PR 经 verify 与 AI gate（PR 不发布，test 只推 `:test`）；手动 `latest` 或 `schedule` 在正式项目 Release 存在且 `latest` 上游 tag+SHA 变化时自动验证并更新 `latest` 及四个标签（无需 Environment 审批；无正式 Release 或上游未变则跳过）；Candidate 仍为 manual-only；`promote`/`recover` 的 `prepare` 自动运行但 `release` job 仍经 `release-promotion` Environment 审批后写正式 OCI/Git tag、Release 并更新 `latest`；legacy `release-image.yml` 远程 disabled_manually，保持隔离待验收后删除；自动上游同步 PR 已 `Abandoned`；真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 与 Git project tag `v0.1.0` 已于 2026-12-23 完成首次远程验证；D62 统一 pipeline 与 `latest` 自动更新于 2026-12-24 完成远程验证；T13 最小真实环境、D58 VPS 验证与漏洞扫描仍按对应状态跟踪。
+上游代码不进入本仓库：目标流程是按 `detect-upstream.sh` 从 GitHub Releases 校验并固定的最新已正式发布 stable tag + commit 拉取到 `.build/`，复制 `cache/`、应用补丁后编译并发布到 GitHub Releases（D40/D41/D61）。`upstream.lock` 仅作维护基线，不决定构建版本。统一 `.github/workflows/pipeline.yml` 已取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check（D63）：`push main`/手动 `test` 经 precheck → AI gate → verify 后只推 `:test`（不读旧 `:test` metadata，不写 latest）；PR 只 verify；`schedule` 先要求正式项目 Release 存在（无则跳过且不访问 GHCR/上游），有 Release 且 `latest` 上游 tag+SHA 变化时进入 AI gate → verify → Candidate 流程，**不直接发布或更新 latest**；首次发版由手动 `mode=candidate` 在无正式 Release/`latest` 镜像时以 `upstream.lock` 为基线引导，`schedule` 不参与首次引导；`promote`/`recover` 的 `prepare` 自动运行但 `release` job 仍经 `release-promotion` Environment 审批后写正式 OCI/Git tag、Release 并更新 `latest`；已移除 `publish-latest` 与 `mode=latest`；legacy `release-image.yml` 远程 disabled_manually，保持隔离待验收后删除；自动上游同步 PR 已 `Abandoned`；真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 与 Git project tag `v0.1.0` 已于 2026-12-23 完成首次远程验证；T13 最小真实环境、D58 VPS 验证与漏洞扫描仍按对应状态跟踪。
 
 ## 构建与测试
 

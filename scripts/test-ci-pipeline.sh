@@ -1,11 +1,12 @@
 #!/bin/sh
 # Offline tests for the unified pipeline precheck and workflow boundaries:
 # - push main -> test only; pull_request -> verify only
+# - test image never uses schedule or reads :test metadata
 # - schedule auto skips before GHCR/upstream when no formal project Release
-# - schedule auto publishes latest only when formal Release exists and upstream changed
-# - manual latest always builds latest without Environment approval
+# - schedule auto enters Candidate flow only when formal Release exists and upstream changed
+# - schedule never publishes or updates latest
+# - AI gate runs between precheck and compile/test
 # - candidate/promote/recover validation and formal approval boundary
-# - latest publishes exactly four tags and never writes formal release objects
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,7 +42,6 @@ else
 	bad "pipeline triggers invalid: $events"
 fi
 publish_block="$(job_block publish "$PIPE")"
-latest_block="$(job_block publish-latest "$PIPE")"
 candidate_block="$(job_block candidate "$PIPE")"
 release_block="$(job_block release "$PIPE")"
 prepare_block="$(job_block prepare "$PIPE")"
@@ -53,31 +53,19 @@ if printf '%s\n' "$publish_block" | grep -Fq 'publish_target == '\''test'\''' &&
 else
 	bad "publish test boundary invalid"
 fi
-if printf '%s\n' "$latest_block" | grep -Fq "publish_target == 'latest'" &&
-	printf '%s\n' "$latest_block" | grep -Fq "github.event_name == 'schedule'" &&
-	printf '%s\n' "$latest_block" | grep -Fq "github.ref == 'refs/heads/main'" &&
-	! printf '%s\n' "$latest_block" | grep -q '^    environment:'; then
-	ok "publish-latest: schedule or manual main only, no release-promotion Environment"
+if ! grep -q '^  publish-latest:$' "$PIPE" &&
+	! grep -Fq "publish_target == 'latest'" "$PIPE" &&
+	! grep -Fq -- '-t "${IMAGE_NAME}:latest"' "$PIPE"; then
+	ok "publish-latest: direct latest job removed; schedule/manual never publish latest directly"
 else
-	bad "publish-latest trigger or Environment boundary invalid"
-fi
-if printf '%s\n' "$latest_block" | grep -Fq 'TAG_CF_PROJECT="v${PRECHECK_UPSTREAM_TAG}-${PRECHECK_PROJECT_VERSION}"' &&
-	printf '%s\n' "$latest_block" | grep -Fq 'TAG_CF_PROJECT_TIME="v${PRECHECK_UPSTREAM_TAG}-${PRECHECK_PROJECT_VERSION}-${PRECHECK_BUILD_TIME}"' &&
-	printf '%s\n' "$latest_block" | grep -Fq 'TAG_TIME="${PRECHECK_BUILD_TIME}"' &&
-	printf '%s\n' "$latest_block" | grep -Fq -- '-t "${IMAGE_NAME}:latest"' &&
-	printf '%s\n' "$latest_block" | grep -Fq -- '-t "${IMAGE_NAME}:${TAG_CF_PROJECT}"' &&
-	printf '%s\n' "$latest_block" | grep -Fq -- '-t "${IMAGE_NAME}:${TAG_CF_PROJECT_TIME}"' &&
-	printf '%s\n' "$latest_block" | grep -Fq -- '-t "${IMAGE_NAME}:${TAG_TIME}"' &&
-	printf '%s\n' "$latest_block" | grep -Fq -- '--tag "${IMAGE_NAME}:latest"'; then
-	ok "publish-latest: publishes latest plus 4-tag identity set"
-else
-	bad "publish-latest: tag formation incomplete"
+	bad "publish-latest: direct latest publication path still present"
 fi
 if printf '%s\n' "$candidate_block" | grep -Fq "publish_target == 'candidate'" &&
+	printf '%s\n' "$candidate_block" | grep -Fq "github.event_name == 'schedule'" &&
 	printf '%s\n' "$candidate_block" | grep -Fq "github.event_name == 'workflow_dispatch'" &&
 	printf '%s\n' "$candidate_block" | grep -Fq "github.ref == 'refs/heads/main'" &&
 	! printf '%s\n' "$candidate_block" | grep -q '^    environment:'; then
-	ok "candidate: manual main dispatch only, no approval Environment"
+	ok "candidate: schedule auto or manual main dispatch, no approval Environment"
 else
 	bad "candidate boundary invalid"
 fi
@@ -91,8 +79,11 @@ if printf '%s\n' "$release_block" | grep -q '^    environment: release-promotion
 else
 	bad "formal release Environment/needs boundary invalid"
 fi
-if grep -Fq "needs.precheck.outputs.need_build == 'true' && needs.precheck.outputs.need_ai == 'true'" "$PIPE"; then
-	ok "ai-gate: runs only after build and gates publish/candidate/latest"
+if grep -A3 '^  ai-gate:$' "$PIPE" | grep -Fq 'needs: precheck' &&
+	grep -A8 '^  verify:$' "$PIPE" | grep -Fq 'needs: [precheck, ai-gate]' &&
+	grep -Fq "needs.precheck.outputs.need_build == 'true' && needs.precheck.outputs.need_ai == 'true'" "$PIPE" &&
+	grep -Fq "needs.ai-gate.result == 'success'" "$PIPE"; then
+	ok "ai-gate: runs after precheck and before verify/publish/candidate"
 else
 	bad "ai-gate gating boundary invalid"
 fi
@@ -120,6 +111,14 @@ FAKE_RELEASE
 cat > "$TMP/bin/candidaterecord" <<'FAKE_INSPECT'
 #!/bin/sh
 printf 'inspect %s\n' "$*" >> "$FAKE_STATE/inspect.log"
+if [ "${FAKE_LATEST_MISSING:-0}" = "1" ]; then
+	echo "registry reference not found: manifest unknown" >&2
+	exit 1
+fi
+if [ "${FAKE_LATEST_AUTH_ERROR:-0}" = "1" ]; then
+	echo "registry auth error (HTTP 401): unauthorized" >&2
+	exit 1
+fi
 cat <<JSON
 {"manifest_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","config_digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222","platform":"linux/amd64","reference":"${FAKE_LATEST_REF:-ghcr.io/example/repo:latest}","upstream_tag":"${FAKE_LATEST_TAG:-2026.12.2}","upstream_revision":"${FAKE_LATEST_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"}
 JSON
@@ -137,6 +136,7 @@ precheck_run() {
 			CANDIDATECORD_BIN="$TMP/bin/candidaterecord" \
 			GHCR_READ_TOKEN="test-token" \
 			GHCR_USERNAME="test-user" \
+			GITHUB_RUN_NUMBER="${GITHUB_RUN_NUMBER:-7}" \
 			GITHUB_REPOSITORY="example/repo" \
 			GITHUB_OUTPUT="$TMP/out" \
 			GITHUB_ENV="$TMP/env" \
@@ -187,6 +187,29 @@ else
 	bad "precheck schedule no-release path invalid: $out detect=$(cat "$STATE/detect.log" 2>/dev/null)"
 fi
 
+# schedule formal Release + latest image missing: never skip (first Release / image not published)
+out="$(EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_UPSTREAM_TAG=2026.12.2 \
+	FAKE_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df FAKE_LATEST_MISSING=1 \
+	precheck_run "schedule latest missing" || true)"
+if [ "$(field "$out" mode)" = "auto" ] && [ "$(field "$out" publish_target)" = "candidate" ] &&
+	[ "$(field "$out" skip_reason)" = "" ] &&
+	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "true" ] &&
+	[ "$(field "$out" latest_image_missing)" = "true" ] &&
+	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out" candidate_version)" = "0.1.0-rc.7" ]; then
+	ok "precheck schedule: formal Release + missing latest image -> candidate, never skip"
+else
+	bad "precheck schedule missing-latest path invalid: $out"
+fi
+# registry errors other than missing image stay fail-closed
+err_rc="$(set +e; EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_LATEST_AUTH_ERROR=1 \
+	precheck_run "schedule latest auth error" >"$TMP/x" 2>"$TMP/xe"; echo $?; set -e)"
+if [ "$err_rc" != "0" ]; then
+	ok "precheck rejects non-missing latest image metadata error"
+else
+	bad "precheck accepted non-missing latest image metadata error"
+fi
+
 # schedule formal Release + unchanged: skip
 out="$(EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_UPSTREAM_TAG=2026.12.2 \
 	FAKE_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df precheck_run "schedule unchanged" || true)"
@@ -199,33 +222,32 @@ else
 	bad "precheck schedule unchanged path invalid: $out"
 fi
 
-# schedule formal Release + changed: build + AI + latest
+# schedule formal Release + changed: AI + verify + Candidate, never latest
 out="$(EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_UPSTREAM_TAG=2026.12.3 \
 	FAKE_UPSTREAM_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa precheck_run "schedule changed" || true)"
-if [ "$(field "$out" mode)" = "auto" ] && [ "$(field "$out" publish_target)" = "latest" ] &&
+if [ "$(field "$out" mode)" = "auto" ] && [ "$(field "$out" publish_target)" = "candidate" ] &&
 	[ "$(field "$out" skip_reason)" = "" ] &&
 	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "true" ] &&
 	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
 	[ "$(field "$out" upstream_tag)" = "2026.12.3" ] &&
-	[ "$(field "$out" upstream_commit)" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ]; then
-	ok "precheck schedule: formal Release + changed upstream -> verify/AI/latest"
+	[ "$(field "$out" upstream_commit)" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] &&
+	[ "$(field "$out" candidate_version)" = "0.1.0-rc.7" ] &&
+	[ "$(field "$out" candidate_tag)" = "v0.1.0-rc.7" ]; then
+	ok "precheck schedule: formal Release + changed upstream -> AI/verify/Candidate"
 else
 	bad "precheck schedule changed path invalid: $out"
 fi
 
-# manual latest: always builds latest, no formal Release needed, uses upstream.lock baseline
-out="$(EVENT_NAME=workflow_dispatch INPUT_MODE=latest GITHUB_REF=refs/heads/main \
-	FAKE_PROJECT_RELEASE=no_project_release precheck_run "manual latest" || true)"
-if [ "$(field "$out" mode)" = "latest" ] && [ "$(field "$out" publish_target)" = "latest" ] &&
-	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "true" ] &&
-	[ "$(field "$out" skip_reason)" = "" ] &&
-	[ "$(field "$out" baseline_tag)" = "2026.12.2" ]; then
-	ok "precheck manual latest: builds latest without formal Release and without Environment"
+# manual latest mode is removed; schedule never publishes latest directly
+out="$(set +e; EVENT_NAME=workflow_dispatch INPUT_MODE=latest GITHUB_REF=refs/heads/main \
+	precheck_run "manual latest" >"$TMP/x" 2>"$TMP/xe"; echo $?; set -e)"
+if [ "$out" != "0" ]; then
+	ok "precheck rejects removed manual latest mode"
 else
-	bad "precheck manual latest path invalid: $out"
+	bad "precheck accepted removed manual latest mode"
 fi
 
-# manual candidate: validated tag, no build change semantics
+# manual candidate: validated tag, requires AI gate
 out="$(EVENT_NAME=workflow_dispatch INPUT_MODE=candidate INPUT_CANDIDATE_VERSION=0.1.0-rc.2 \
 	GITHUB_REF=refs/heads/main precheck_run "manual candidate" || true)"
 if [ "$(field "$out" mode)" = "candidate" ] && [ "$(field "$out" publish_target)" = "candidate" ] &&
@@ -233,6 +255,39 @@ if [ "$(field "$out" mode)" = "candidate" ] && [ "$(field "$out" publish_target)
 	ok "precheck manual candidate: derives candidate tag and requires AI gate"
 else
 	bad "precheck manual candidate path invalid: $out"
+fi
+# first-release bootstrap: manual candidate without formal Release/latest image works
+out="$(EVENT_NAME=workflow_dispatch INPUT_MODE=candidate INPUT_CANDIDATE_VERSION=0.1.0-rc.2 \
+	GITHUB_REF=refs/heads/main FAKE_PROJECT_RELEASE=no_project_release FAKE_LATEST_MISSING=1 \
+	precheck_run "candidate bootstrap" || true)"
+if [ "$(field "$out" mode)" = "candidate" ] && [ "$(field "$out" publish_target)" = "candidate" ] &&
+	[ "$(field "$out" candidate_tag)" = "v0.1.0-rc.2" ] && [ "$(field "$out" need_ai)" = "true" ] &&
+	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out" upstream_tag)" = "2026.12.3" ]; then
+	ok "precheck manual candidate: first-release bootstrap without formal Release/latest"
+else
+	bad "precheck manual candidate bootstrap path invalid: $out"
+fi
+# formal Release exists but its image/latest is missing: manual candidate still works
+out3="$(EVENT_NAME=workflow_dispatch INPUT_MODE=candidate INPUT_CANDIDATE_VERSION=0.1.0-rc.3 \
+	GITHUB_REF=refs/heads/main FAKE_PROJECT_RELEASE=project_release_exists FAKE_LATEST_MISSING=1 \
+	precheck_run "candidate missing latest" || true)"
+if [ "$(field "$out3" mode)" = "candidate" ] && [ "$(field "$out3" publish_target)" = "candidate" ] &&
+	[ "$(field "$out3" candidate_tag)" = "v0.1.0-rc.3" ] && [ "$(field "$out3" need_ai)" = "true" ] &&
+	[ "$(field "$out3" latest_image_missing)" = "true" ] &&
+	[ "$(field "$out3" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out3" upstream_tag)" = "2026.12.3" ]; then
+	ok "precheck manual candidate: formal Release with missing latest image uses maintenance baseline"
+else
+	bad "precheck manual candidate missing-latest path invalid: $out3"
+fi
+# schedule still skips (never bootstraps) without a formal Release
+out2="$(EVENT_NAME=schedule FAKE_PROJECT_RELEASE=no_project_release FAKE_LATEST_MISSING=1 \
+	precheck_run "schedule bootstrap guard" || true)"
+if [ "$(field "$out2" skip_reason)" = "no_project_release" ] && [ "$(field "$out2" need_build)" = "false" ]; then
+	ok "precheck schedule: never bootstraps without formal project Release"
+else
+	bad "precheck schedule bootstrap guard invalid: $out2"
 fi
 
 # promote/recover: no build, no upstream resolution, no GHCR read

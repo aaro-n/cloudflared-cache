@@ -168,7 +168,7 @@ if grep -Fq 'EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}' "$CW
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go write' "$CW" &&
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$CW" &&
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$CW"; then ok "candidate workflow: fixed upstream snapshot, dynamic Go, unified verify gate and buildmanifest lifecycle"; else bad "candidate workflow: unified verify/build-input contract incomplete"; fi
-if [ "$(grep -Fc -- 'name: pipeline-build' "$CW")" = 4 ] &&
+if [ "$(grep -Fc -- 'name: pipeline-build' "$CW")" = 3 ] &&
 	grep -Fq 'manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}' "$CW" &&
 	grep -Fq 'binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}' "$CW" &&
 	grep -Fq 'base_image: ${{ steps.identity.outputs.base_image }}' "$CW" &&

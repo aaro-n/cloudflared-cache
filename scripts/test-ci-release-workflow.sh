@@ -91,12 +91,13 @@ if printf '%s\n' "$cand_events" | tr ',' '\n' | grep -Fxq 'workflow_dispatch' &&
 	printf '%s\n' "$cand_on" | grep -Fq 'candidate' &&
 	printf '%s\n' "$cand_on" | grep -Fq 'promote' &&
 	printf '%s\n' "$cand_on" | grep -Fq 'recover' &&
-	printf '%s\n' "$cand_on" | grep -Fq 'latest' &&
+	! printf '%s\n' "$cand_on" | grep -Fq 'latest' &&
 	! printf '%s\n' "$cand_on" | grep -Eq 'upstream_(version|tag|commit)' &&
 	printf '%s\n' "$cand_block" | grep -Fq "publish_target == 'candidate'" &&
+	printf '%s\n' "$cand_block" | grep -Fq "github.event_name == 'schedule'" &&
 	printf '%s\n' "$cand_block" | grep -Fq "github.event_name == 'workflow_dispatch'" &&
 	printf '%s\n' "$cand_block" | grep -Fq "github.ref == 'refs/heads/main'"; then
-	ok "candidate workflow: manual mode=candidate on main only; no manual upstream version input"
+	ok "candidate workflow: manual main or schedule auto candidate; no direct latest mode"
 else
 	bad "candidate workflow: triggers/inputs/job gate allow non-manual candidate or upstream reselection"
 fi
@@ -725,14 +726,8 @@ for wf in "$ROOT"/.github/workflows/*.yml; do
 			bypass_ok=0
 		fi
 	done
-	latest_block="$(job_block publish-latest "$wf")"
-	if printf '%s\n' "$latest_block" | grep -Eq 'retag-formal|publish-release|release-promotion|FORMAL_TAG|gh release create|git tag |git push' ||
-		printf '%s\n' "$latest_block" | grep -q '^    environment:'; then
-		bad "workflow isolation: publish-latest can write formal release objects or uses approval Environment"
-		bypass_ok=0
-	fi
-	if ! printf '%s\n' "$latest_block" | grep -q '^      packages: write$'; then
-		bad "workflow isolation: publish-latest is missing packages write permission"
+	if grep -q '^  publish-latest:$' "$wf" || grep -Fq "publish_target == 'latest'" "$wf"; then
+		bad "workflow isolation: direct latest publication path must not exist"
 		bypass_ok=0
 	fi
 	release_block2="$(job_block release "$wf")"
@@ -745,7 +740,7 @@ for wf in "$ROOT"/.github/workflows/*.yml; do
 		bypass_ok=0
 	fi
 done
-[ "$bypass_ok" = 1 ] && ok "workflow isolation: only publish-latest updates latest; formal writes require release job Environment approval"
+[ "$bypass_ok" = 1 ] && ok "workflow isolation: schedule/manual never write latest directly; release job Environment approval is required"
 # --- Legacy release-image quarantine (remote disable is external P0-A evidence) ---
 if [ -f "$LW" ]; then
 	legacy_refs="$(grep -l 'release-image\|publish-release' "$TW" "$CW" "$PW" 2>/dev/null || true)"
