@@ -522,3 +522,87 @@ func TestUpstreamOCIMetadataNoLayerRequests(t *testing.T) {
 		t.Fatalf("expected manifest and config requests, got %v", requests)
 	}
 }
+
+func TestUpstreamOCIMetadataProjectLabelsAndLenientInspect(t *testing.T) {
+	const upstreamRevision = "0123456789abcdef0123456789abcdef01234567"
+	const projectRevision = "fedcba9876543210fedcba9876543210fedcba98"
+	labelsWithProject := func(projectVersion string) map[string]string {
+		labels := testLabels("2026.12.2", upstreamRevision, false, false)
+		labels[projectVersionLabel] = projectVersion
+		labels[projectRevisionLabel] = projectRevision
+		return labels
+	}
+	inspect := func(t *testing.T, labels map[string]string, lenient bool) (UpstreamImageMetadata, error) {
+		t.Helper()
+		f := newFakeOCIServer(t)
+		repo := f.host + "/ns/repo"
+		fixture := buildTestImageManifest(ociManifestMediaType, "application/vnd.oci.image.config.v1+json", testImageConfig(labels), []byte("layer"))
+		publishTestImage(t, f, repo, "latest", fixture)
+		client := newRemoteRegistryWithOptions(remote.WithUserAgent("test"))
+		if lenient {
+			return client.InspectImageMetadata(repo+":latest", ociPlatformLinuxAMD64)
+		}
+		return client.InspectUpstream(repo+":latest", ociPlatformLinuxAMD64)
+	}
+
+	meta, err := inspect(t, labelsWithProject("0.1.0"), false)
+	if err != nil {
+		t.Fatalf("complete labels rejected: %v", err)
+	}
+	if !meta.Complete || meta.ProjectVersion != "0.1.0" || meta.ProjectRevision != projectRevision {
+		t.Fatalf("project identity not extracted: %+v", meta)
+	}
+
+	meta, err = inspect(t, testLabels("2026.12.2", upstreamRevision, false, false), true)
+	if err != nil {
+		t.Fatalf("lenient inspect rejected missing project labels: %v", err)
+	}
+	if meta.Complete || meta.ProjectVersion != "" || meta.ProjectRevision != "" {
+		t.Fatalf("missing project labels should be incomplete: %+v", meta)
+	}
+
+	meta, err = inspect(t, map[string]string{}, true)
+	if err != nil {
+		t.Fatalf("lenient inspect rejected missing labels: %v", err)
+	}
+	if meta.Complete || meta.UpstreamTag != "" || meta.ProjectRevision != "" {
+		t.Fatalf("missing labels should be incomplete: %+v", meta)
+	}
+
+	if _, err := inspect(t, map[string]string{}, false); err == nil {
+		t.Fatal("strict inspect accepted missing upstream labels")
+	}
+
+	malformed := testLabels("2026.12.2", upstreamRevision, false, false)
+	malformed[projectVersionLabel] = "0.1.0-rc.1"
+	if _, err := inspect(t, malformed, true); err == nil {
+		t.Fatal("lenient inspect accepted malformed project version")
+	}
+	malformed = testLabels("2026.12.2", upstreamRevision, false, false)
+	malformed[projectRevisionLabel] = "not-a-commit"
+	if _, err := inspect(t, malformed, true); err == nil {
+		t.Fatal("lenient inspect accepted malformed project revision")
+	}
+
+	f := newFakeOCIServer(t)
+	repo := f.host + "/ns/repo"
+	fixture := buildTestImageManifest(ociManifestMediaType, "application/vnd.oci.image.config.v1+json", testImageConfig(map[string]string{}), []byte("layer"))
+	publishTestImage(t, f, repo, "latest", fixture)
+	t.Setenv("CFC_TEST_GHCR_TOKEN", "test-token")
+	out, errOut, err := invoke(t, "inspect-upstream",
+		"-reference", repo+":latest",
+		"-allow-incomplete",
+		"-username", "test-user",
+		"-token-env", "CFC_TEST_GHCR_TOKEN",
+	)
+	if err != nil {
+		t.Fatalf("lenient CLI failed: %v (%s)", err, errOut)
+	}
+	var cliMeta UpstreamImageMetadata
+	if err := json.Unmarshal([]byte(out), &cliMeta); err != nil {
+		t.Fatalf("parse lenient CLI JSON: %v", err)
+	}
+	if cliMeta.Complete {
+		t.Fatalf("lenient CLI reported complete for empty labels: %+v", cliMeta)
+	}
+}

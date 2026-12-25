@@ -154,6 +154,10 @@ UPSTREAM_TAG=""
 UPSTREAM_COMMIT=""
 BASELINE_TAG=""
 BASELINE_SHA=""
+BASELINE_STATUS="none"
+BASELINE_PROJECT_VERSION=""
+BASELINE_PROJECT_COMMIT=""
+BASELINE_IMAGE_REF=""
 LATEST_MANIFEST_DIGEST=""
 LATEST_CONFIG_DIGEST=""
 LATEST_IMAGE_MISSING="false"
@@ -180,45 +184,98 @@ else
 	RESOLVE_UPSTREAM="false"
 fi
 
-read_latest_metadata() {
-	IMAGE_REF="ghcr.io/${GITHUB_REPOSITORY_LOWER}:latest"
+inspect_image_metadata() {
+	INSPECT_REF="$1"
 	INSPECTOR="${CANDIDATECORD_BIN:-${RUNNER_TEMP:-/tmp}/candidaterecord}"
 	[ -x "$INSPECTOR" ] || fail "candidate record helper binary is missing or not executable"
 	[ -n "${GHCR_READ_TOKEN:-}" ] || fail "GHCR read token is missing"
 	GHCR_USERNAME_VALUE="${GHCR_USERNAME:-${GITHUB_ACTOR:-}}"
 	[ -n "$GHCR_USERNAME_VALUE" ] || fail "GHCR username is missing"
-	ERR_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cfc-inspect-latest-$$.err"
+	ERR_FILE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cfc-inspect-image-$$.err"
 	if ! META="$("$INSPECTOR" inspect-upstream \
-		-reference "$IMAGE_REF" \
+		-reference "$INSPECT_REF" \
 		-platform linux/amd64 \
+		-allow-incomplete \
 		-username "$GHCR_USERNAME_VALUE" \
 		-token-env GHCR_READ_TOKEN 2>"$ERR_FILE")"; then
 		if grep -Fq 'registry reference not found' "$ERR_FILE" 2>/dev/null; then
 			rm -f "$ERR_FILE"
-			# Distinct return code: :latest image does not exist yet.
 			return 2
 		fi
 		cat "$ERR_FILE" >&2 2>/dev/null || true
 		rm -f "$ERR_FILE"
-		fail "failed to read formal latest OCI metadata"
+		fail "failed to read image OCI metadata: $INSPECT_REF"
 	fi
 	rm -f "$ERR_FILE"
-	if ! printf '%s' "$META" | jq -e --arg ref "$IMAGE_REF" '
+	if ! printf '%s' "$META" | jq -e --arg ref "$INSPECT_REF" '
 		(type == "object") and
-		((keys | sort) == ["config_digest", "manifest_digest", "platform", "reference", "upstream_revision", "upstream_tag"]) and
+		((keys | sort) == ["complete", "config_digest", "manifest_digest", "platform", "project_revision", "project_version", "reference", "upstream_revision", "upstream_tag"]) and
 		(.reference == $ref) and
 		(.platform == "linux/amd64") and
 		(.manifest_digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
 		(.config_digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) and
-		(.upstream_tag | type == "string" and test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$")) and
-		(.upstream_revision | type == "string" and test("^[0-9a-f]{40}([0-9a-f]{24})?$"))
+		(.upstream_tag | type == "string" and ((. == "") or test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"))) and
+		(.upstream_revision | type == "string" and ((. == "") or test("^[0-9a-f]{40}([0-9a-f]{24})?$"))) and
+		(.project_version | type == "string" and ((. == "") or test("^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"))) and
+		(.project_revision | type == "string" and ((. == "") or test("^[0-9a-f]{40}([0-9a-f]{24})?$"))) and
+		(.complete | type == "boolean")
 	' >/dev/null 2>&1; then
-		fail "formal latest OCI metadata is invalid"
+		fail "image OCI metadata is invalid: $INSPECT_REF"
+	fi
+	return 0
+}
+
+set_complete_baseline() {
+	BASELINE_TAG="$(printf '%s' "$META" | jq -r '.upstream_tag')"
+	BASELINE_SHA="$(printf '%s' "$META" | jq -r '.upstream_revision')"
+	BASELINE_PROJECT_VERSION="$(printf '%s' "$META" | jq -r '.project_version')"
+	BASELINE_PROJECT_COMMIT="$(printf '%s' "$META" | jq -r '.project_revision')"
+	BASELINE_IMAGE_REF="$INSPECT_REF"
+	BASELINE_STATUS="available"
+}
+
+read_latest_metadata() {
+	IMAGE_REF="ghcr.io/${GITHUB_REPOSITORY_LOWER}:latest"
+	LATEST_RC=0
+	inspect_image_metadata "$IMAGE_REF" || LATEST_RC=$?
+	if [ "$LATEST_RC" -ne 0 ]; then
+		return "$LATEST_RC"
+	fi
+	if [ "$(printf '%s' "$META" | jq -r '.complete')" != "true" ] ||
+		[ "$(printf '%s' "$META" | jq -r '.upstream_tag')" = "" ] ||
+		[ "$(printf '%s' "$META" | jq -r '.upstream_revision')" = "" ] ||
+		[ "$(printf '%s' "$META" | jq -r '.project_version')" = "" ] ||
+		[ "$(printf '%s' "$META" | jq -r '.project_revision')" = "" ]; then
+		fail "formal latest OCI metadata is incomplete"
 	fi
 	LATEST_MANIFEST_DIGEST="$(printf '%s' "$META" | jq -r '.manifest_digest')"
 	LATEST_CONFIG_DIGEST="$(printf '%s' "$META" | jq -r '.config_digest')"
-	BASELINE_TAG="$(printf '%s' "$META" | jq -r '.upstream_tag')"
-	BASELINE_SHA="$(printf '%s' "$META" | jq -r '.upstream_revision')"
+	set_complete_baseline
+}
+
+read_baseline_image() {
+	BASELINE_REF="$1"
+	BASELINE_STATUS="none"
+	BASELINE_TAG=""
+	BASELINE_SHA=""
+	BASELINE_PROJECT_VERSION=""
+	BASELINE_PROJECT_COMMIT=""
+	BASELINE_IMAGE_REF=""
+	BASELINE_RC=0
+	inspect_image_metadata "$BASELINE_REF" || BASELINE_RC=$?
+	if [ "$BASELINE_RC" -eq 2 ]; then
+		return 0
+	fi
+	if [ "$BASELINE_RC" -ne 0 ]; then
+		return "$BASELINE_RC"
+	fi
+	if [ "$(printf '%s' "$META" | jq -r '.complete')" = "true" ]; then
+		set_complete_baseline
+	else
+		BASELINE_STATUS="incomplete"
+		echo "warning: previous image metadata is incomplete; AI gate will evaluate the current version only: $BASELINE_REF" >&2
+	fi
+	return 0
 }
 
 check_formal_image() {
@@ -259,13 +316,6 @@ detect_upstream() {
 	fi
 }
 
-read_maintenance_baseline() {
-	BASELINE_TAG="$(awk -F': *' '$1 == "upstream_tag" { print $2; exit }' upstream.lock 2>/dev/null || true)"
-	BASELINE_SHA="$(awk -F': *' '$1 == "upstream_commit" { print $2; exit }' upstream.lock 2>/dev/null || true)"
-	if ! valid_tag "$BASELINE_TAG" || ! valid_sha "$BASELINE_SHA"; then
-		fail "maintenance baseline in upstream.lock is invalid"
-	fi
-}
 
 GITHUB_REPOSITORY_VALUE="${GITHUB_REPOSITORY:-}"
 load_repository() {
@@ -284,7 +334,6 @@ case "$MODE" in
 			SKIP_REASON="$RELEASE_SKIP_REASON"
 		else
 			load_repository
-			read_maintenance_baseline
 			# A Release published by the Promote job already has its formal OCI
 			# tag; its release event must not start a fresh Candidate build.
 			check_formal_image
@@ -295,6 +344,7 @@ case "$MODE" in
 				SKIP_REASON="formal_image_exists"
 			else
 				detect_upstream
+				read_baseline_image "ghcr.io/${GITHUB_REPOSITORY_LOWER}:latest"
 			fi
 		fi
 		;;
@@ -349,8 +399,12 @@ case "$MODE" in
 				;;
 		esac
 		;;
-	test | verify)
-		read_maintenance_baseline
+	test)
+		load_repository
+		detect_upstream
+		read_baseline_image "ghcr.io/${GITHUB_REPOSITORY_LOWER}:test"
+		;;
+	verify)
 		detect_upstream
 		;;
 	*)
@@ -380,6 +434,10 @@ emit upstream_tag "$UPSTREAM_TAG"
 emit upstream_commit "$UPSTREAM_COMMIT"
 emit baseline_tag "$BASELINE_TAG"
 emit baseline_sha "$BASELINE_SHA"
+emit baseline_status "$BASELINE_STATUS"
+emit baseline_project_version "$BASELINE_PROJECT_VERSION"
+emit baseline_project_commit "$BASELINE_PROJECT_COMMIT"
+emit baseline_image_ref "$BASELINE_IMAGE_REF"
 emit candidate_version "$CANDIDATE_VERSION"
 emit candidate_tag "$CANDIDATE_TAG"
 emit project_version "$PROJECT_VERSION"

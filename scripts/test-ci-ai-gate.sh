@@ -86,6 +86,13 @@ reset_gate() {
 	LATEST_SHA=735442ba3f83806cb7e9c350d94b1b3904de1638
 	UPSTREAM_TAG=2026.12.2
 	UPSTREAM_SHA=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df
+	BASELINE_STATUS_ARG=""
+	BASELINE_PROJECT_VERSION_ARG=""
+	BASELINE_PROJECT_COMMIT_ARG=""
+	CURRENT_PROJECT_VERSION_ARG=""
+	CURRENT_PROJECT_COMMIT_ARG=""
+	PROJECT_DIFF_FILE_ARG=""
+	CONTEXT_FILE_ARG=""
 }
 set_model_response() {
 	model_output="$1"
@@ -101,32 +108,26 @@ set_model_response_choices_only() {
 		'{success:true,errors:[],messages:[],result:{choices:[{index:0,message:{role:"assistant",content:$content}}]}}' > "$RESP"
 }
 gate_run() {
-	if [ -n "${SUMMARY_FILE:-}" ]; then
-		env -i \
-			PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
-			FAKE_CF_LOG="$LOG" FAKE_CF_RESPONSE_FILE="$RESP" FAKE_CF_CAPTURE_DIR="$CAP" \
-			FAKE_CF_HTTP_CODE="${HTTP_CODE:-200}" FAKE_CF_CURL_RC="${CURL_RC:-0}" \
-			CF_API_TOKEN="${TOKEN_VAL-}" CF_ACCOUNT_ID="${ACCOUNT_VAL-}" \
-			CF_AI_GATEWAY_ID="${GATEWAY_VAL-}" CF_AI_MODEL="${MODEL_VAL-}" \
-			sh ./scripts/ai-compatibility-gate.sh \
-			--latest-tag "${LATEST_TAG:-2026.12.0}" \
-			--latest-sha "${LATEST_SHA:-735442ba3f83806cb7e9c350d94b1b3904de1638}" \
-			--upstream-tag "${UPSTREAM_TAG:-2026.12.2}" \
-			--upstream-sha "${UPSTREAM_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}" \
-			--change-summary-file "$SUMMARY_FILE"
-	else
-		env -i \
-			PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
-			FAKE_CF_LOG="$LOG" FAKE_CF_RESPONSE_FILE="$RESP" FAKE_CF_CAPTURE_DIR="$CAP" \
-			FAKE_CF_HTTP_CODE="${HTTP_CODE:-200}" FAKE_CF_CURL_RC="${CURL_RC:-0}" \
-			CF_API_TOKEN="${TOKEN_VAL-}" CF_ACCOUNT_ID="${ACCOUNT_VAL-}" \
-			CF_AI_GATEWAY_ID="${GATEWAY_VAL-}" CF_AI_MODEL="${MODEL_VAL-}" \
-			sh ./scripts/ai-compatibility-gate.sh \
-			--latest-tag "${LATEST_TAG:-2026.12.0}" \
-			--latest-sha "${LATEST_SHA:-735442ba3f83806cb7e9c350d94b1b3904de1638}" \
-			--upstream-tag "${UPSTREAM_TAG:-2026.12.2}" \
-			--upstream-sha "${UPSTREAM_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"
-	fi
+	set -- \
+		--latest-tag "${LATEST_TAG-2026.12.0}" \
+		--latest-sha "${LATEST_SHA-735442ba3f83806cb7e9c350d94b1b3904de1638}" \
+		--upstream-tag "${UPSTREAM_TAG-2026.12.2}" \
+		--upstream-sha "${UPSTREAM_SHA-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"
+	[ -z "${SUMMARY_FILE:-}" ] || set -- "$@" --change-summary-file "$SUMMARY_FILE"
+	[ -z "${BASELINE_STATUS_ARG:-}" ] || set -- "$@" --baseline-status "$BASELINE_STATUS_ARG"
+	[ -z "${BASELINE_PROJECT_VERSION_ARG:-}" ] || set -- "$@" --baseline-project-version "$BASELINE_PROJECT_VERSION_ARG"
+	[ -z "${BASELINE_PROJECT_COMMIT_ARG:-}" ] || set -- "$@" --baseline-project-commit "$BASELINE_PROJECT_COMMIT_ARG"
+	[ -z "${CURRENT_PROJECT_VERSION_ARG:-}" ] || set -- "$@" --current-project-version "$CURRENT_PROJECT_VERSION_ARG"
+	[ -z "${CURRENT_PROJECT_COMMIT_ARG:-}" ] || set -- "$@" --current-project-commit "$CURRENT_PROJECT_COMMIT_ARG"
+	[ -z "${PROJECT_DIFF_FILE_ARG:-}" ] || set -- "$@" --project-diff-file "$PROJECT_DIFF_FILE_ARG"
+	[ -z "${CONTEXT_FILE_ARG:-}" ] || set -- "$@" --current-upstream-context-file "$CONTEXT_FILE_ARG"
+	env -i \
+		PATH="$BIN:/usr/bin:/bin" HOME="${HOME:-/tmp}" TMPDIR="$TMP" \
+		FAKE_CF_LOG="$LOG" FAKE_CF_RESPONSE_FILE="$RESP" FAKE_CF_CAPTURE_DIR="$CAP" \
+		FAKE_CF_HTTP_CODE="${HTTP_CODE:-200}" FAKE_CF_CURL_RC="${CURL_RC:-0}" \
+		CF_API_TOKEN="${TOKEN_VAL-}" CF_ACCOUNT_ID="${ACCOUNT_VAL-}" \
+		CF_AI_GATEWAY_ID="${GATEWAY_VAL-}" CF_AI_MODEL="${MODEL_VAL-}" \
+		sh ./scripts/ai-compatibility-gate.sh "$@"
 }
 run_and_validate() {
 	label="$1"
@@ -345,6 +346,86 @@ if [ "$big_size" -le 65536 ] &&
 	ok "upstream summary: oversized compare output is byte-bounded with truncation marker"
 else
 	bad "upstream summary: byte budget/truncation marker missing (size=$big_size): $(cat "$ERR")"
+fi
+
+# --- Baseline status, project diff and current upstream context ---
+reset_gate
+printf '%s\n' '{"status":"no_baseline","baseline_status":"none","upstream_tag":"2026.12.2","total_commits":0,"commits":[],"files":[],"file_count":0,"patched_files":[]}' > "$TMP/no-baseline-summary.json"
+printf '%s\n' '{"status":"no_baseline","baseline_status":"none","from_commit":"","to_commit":"2222222222222222222222222222222222222222","total_commits":0,"commits":[],"files":[],"file_count":0,"patches":[]}' > "$TMP/project-nobaseline.json"
+printf 'status=complete\n### file: proxy/proxy.go\n1: package proxy\n' > "$TMP/context.txt"
+SUMMARY_FILE="$TMP/no-baseline-summary.json"
+BASELINE_STATUS_ARG=none
+LATEST_TAG=""
+LATEST_SHA=""
+PROJECT_DIFF_FILE_ARG="$TMP/project-nobaseline.json"
+CURRENT_PROJECT_VERSION_ARG=0.1.0
+CURRENT_PROJECT_COMMIT_ARG=2222222222222222222222222222222222222222
+set_model_response '{"result":"PASS","reason":"current version compatible"}'
+if [ "$(run_and_validate "no-baseline context required")" = "UNCERTAIN" ] && [ ! -s "$LOG" ]; then
+	ok "AI gate: no-baseline mode requires current upstream context"
+else
+	bad "AI gate: no-baseline mode accepted missing context"
+fi
+CONTEXT_FILE_ARG="$TMP/context.txt"
+set_model_response '{"result":"PASS","reason":"current version compatible"}'
+result="$(run_and_validate "no-baseline with context")"
+if [ "$result" = "PASS" ] &&
+	jq -e '
+		(.input.messages[1].content | contains("Baseline status: none")) and
+		(.input.messages[1].content | contains("Current project commit: 2222222222222222222222222222222222222222")) and
+		(.input.messages[1].content | contains("Project change summary (JSON):")) and
+		(.input.messages[1].content | contains("Current target upstream context:")) and
+		(.input.messages[1].content | contains("### file: proxy/proxy.go")) and
+		(.input.messages[0].content | contains("Baseline status is not available"))
+	' "$CAP/request.json" >/dev/null 2>&1; then
+	ok "AI gate: no-baseline mode evaluates current version with project/context evidence inside untrusted block"
+else
+	bad "AI gate: no-baseline prompt invalid: $result"
+fi
+: > "$LOG"
+printf 'status=truncated\npartial\n' > "$TMP/context-truncated.txt"
+CONTEXT_FILE_ARG="$TMP/context-truncated.txt"
+set_model_response '{"result":"PASS","reason":"must not be used"}'
+if [ "$(run_and_validate "truncated context")" = "UNCERTAIN" ] && [ ! -s "$LOG" ]; then
+	ok "AI gate: truncated current upstream context rejected before API call"
+else
+	bad "AI gate: truncated current upstream context reached API call"
+fi
+: > "$LOG"
+CONTEXT_FILE_ARG="$TMP/context.txt"
+printf '%s\n' '{"status":"ahead","from_commit":"1","to_commit":"2","total_commits":1,"commits":[],"files":[],"file_count":0,"patches":[],"truncated":true,"truncation_reason":"too big"}' > "$TMP/project-truncated.json"
+PROJECT_DIFF_FILE_ARG="$TMP/project-truncated.json"
+set_model_response '{"result":"PASS","reason":"must not be used"}'
+if [ "$(run_and_validate "truncated project diff")" = "UNCERTAIN" ] && [ ! -s "$LOG" ]; then
+	ok "AI gate: truncated project change summary rejected before API call"
+else
+	bad "AI gate: truncated project change summary reached API call"
+fi
+reset_gate
+printf '%s\n' '{"status":"ahead","commits":[{"sha":"a","message":"m"}],"files":["cache/engine.go"],"file_count":1,"patched_files":[]}' > "$TMP/summary-valid.json"
+printf '%s\n' '{"status":"ahead","from_commit":"1111111111111111111111111111111111111111","to_commit":"2222222222222222222222222222222222222222","total_commits":1,"commits":[{"sha":"aaaaaaaaaaaa","message":"cache change"}],"files":["cache/engine.go"],"file_count":1,"patches":[{"filename":"cache/engine.go","patch":"@@ -1 +1 @@"}]}' > "$TMP/project-valid.json"
+printf 'status=complete\n### file: proxy/proxy.go\n1: package proxy\n' > "$TMP/context.txt"
+SUMMARY_FILE="$TMP/summary-valid.json"
+PROJECT_DIFF_FILE_ARG="$TMP/project-valid.json"
+CONTEXT_FILE_ARG="$TMP/context.txt"
+BASELINE_STATUS_ARG=available
+BASELINE_PROJECT_VERSION_ARG=0.1.0
+BASELINE_PROJECT_COMMIT_ARG=1111111111111111111111111111111111111111
+CURRENT_PROJECT_VERSION_ARG=0.1.0
+CURRENT_PROJECT_COMMIT_ARG=2222222222222222222222222222222222222222
+set_model_response '{"result":"PASS","reason":"compatible"}'
+result="$(run_and_validate "available baseline with project diff")"
+if [ "$result" = "PASS" ] &&
+	jq -e '
+		(.input.messages[1].content | contains("Baseline status: available")) and
+		(.input.messages[1].content | contains("Baseline project commit: 1111111111111111111111111111111111111111")) and
+		(.input.messages[1].content | contains("Current project version: 0.1.0")) and
+		(.input.messages[1].content | contains("cache change")) and
+		(.input.messages[0].content | contains("project change summary"))
+	' "$CAP/request.json" >/dev/null 2>&1; then
+	ok "AI gate: available baseline includes upstream+project diffs and current context"
+else
+	bad "AI gate: available baseline prompt invalid: $result"
 fi
 
 # --- Project patch input budget ---

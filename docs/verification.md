@@ -2,6 +2,21 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-25：D65 旧镜像自动基线与 AI 兼容性证据（本地验证）
+
+- 目标与实现（D65，补充 D64）：
+  - `candidaterecord inspect-upstream` 新增 project version/revision labels 读取与 `-allow-incomplete`（缺失 labels 输出 `complete=false`，格式非法仍 fail-closed）。
+  - `pipeline-precheck.sh`：test 读旧 `:test`、release/schedule 读旧 `:latest` metadata，输出 `baseline_status`（`available`/`none`/`incomplete`）、CF baseline 与项目 baseline；旧镜像不存在→`none`（仍构建），不完整→`incomplete`+WARN（仍构建），读取/格式错误 fail-closed；schedule 无 `:latest` 保持 `no_latest_image` 跳过，不完整 metadata fail-closed；不再从 `upstream.lock` 读运行时 baseline。
+  - `project-change-summary.sh`：只读比较旧/当前项目 commit，输出有界 commits/files/patches JSON。
+  - `ai-compat-evidence.sh`：有基线时生成 CF 变更摘要 + 项目 diff + 当前目标补丁插入点上下文；无基线/不完整时生成 `no_baseline` JSON + 当前目标上下文；上下文超限标记 `status=truncated`。
+  - `ai-compatibility-gate.sh`：支持 `--baseline-status`、基线/当前项目版本与 commit、项目 diff 文件、当前上游上下文；无基线必须提供当前上下文，截断/过限/缺证据返回 `UNCERTAIN`；所有旧镜像/源码/diff 仍在 nonce 不可信边界内。
+  - `pipeline.yml` ai-gate job 接入证据生成与新旧参数传递。
+- 执行的检查与结果：
+  - `sh scripts/test-ci-pipeline.sh`、`test-ci-ai-evidence.sh`、`test-ci-ai-gate.sh`、`test-ci-build-flow.sh`、`test-ci-release-workflow.sh`、`test-ci-release-latest-guard.sh`、`test-ci-upstream-watch.sh`、`test-ci-candidate-workflow.sh`、`test-ci-scripts.sh`、`test-ci-upstream-selection.sh`、`test-ci-resolve-release.sh`：全部 OK。
+  - `GOFLAGS=-mod=mod GOPROXY=off go test ./...`（`scripts/candidaterecord`）：PASS。
+  - `scripts/verify.sh 2026.12.2`（fresh `.build/2026.12.2`）：`verify OK (2026.12.2)`；`check-decisions.sh`：PASS；`filesize`：OK；`check-patch-boundary.sh`：OK；`js-yaml` 解析：OK。
+- 状态与边界：本地实现、离线测试与文档完成；D65 流程未在真实 GitHub Actions/GHCR 上远程复验；0.1.0 外部验收项仍为 `Pending`。
+
 ## 2026-12-25：D64 正式发布入口与定时更新边界（本地验证）
 
 - 项目基线：分支 `t6-integration`，HEAD `8ded9a6` + 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。

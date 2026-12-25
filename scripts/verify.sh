@@ -71,6 +71,7 @@ run_isolated sh ./scripts/test-ci-release-workflow.sh
 run_isolated sh ./scripts/test-ci-release-latest-guard.sh
 run_isolated sh ./scripts/test-ci-upstream-watch.sh
 run_isolated sh ./scripts/test-ci-ai-gate.sh
+run_isolated sh ./scripts/test-ci-ai-evidence.sh
 run_isolated sh ./scripts/test-ci-pipeline.sh
 run_isolated sh ./scripts/test-ci-resolve-release.sh
 

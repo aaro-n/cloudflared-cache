@@ -27,7 +27,7 @@
 | [`docs/requirements.md`](docs/requirements.md) | 合并规范、讨论增量、GTS 实测后的需求基线与验收条件 |
 | [`docs/static-cache.md`](docs/static-cache.md) | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 |
 | [`docs/rule-model.md`](docs/rule-model.md) | Cloudflare Cache Rules、CloudFront cache policies/behaviors 对比与规则模型 |
-| [`docs/decisions.md`](docs/decisions.md) | D1-D64 架构决策，含状态和理由 |
+| [`docs/decisions.md`](docs/decisions.md) | D1-D65 架构决策，含状态和理由 |
 | [`docs/architecture.md`](docs/architecture.md) | 组件、状态机、接口、存储、并发、热更新 |
 | [`docs/config-reference.md`](docs/config-reference.md) | 完整 YAML/环境变量/默认值/校验/示例 |
 | [`docs/gotosocial.md`](docs/gotosocial.md) | GTS 响应头实测、隐私语义、预设、待确认问题 |

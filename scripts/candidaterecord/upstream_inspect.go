@@ -18,6 +18,8 @@ import (
 const (
 	upstreamTagLabel      = "io.cloudflared-cache.upstream.tag"
 	upstreamRevisionLabel = "io.cloudflared-cache.upstream.revision"
+	projectVersionLabel   = "io.cloudflared-cache.project.version"
+	projectRevisionLabel  = "io.cloudflared-cache.project.revision"
 	ociPlatformLinuxAMD64 = "linux/amd64"
 
 	ociManifestMediaType    = "application/vnd.oci.image.manifest.v1+json"
@@ -35,6 +37,9 @@ type UpstreamImageMetadata struct {
 	ConfigDigest     string `json:"config_digest"`
 	UpstreamTag      string `json:"upstream_tag"`
 	UpstreamRevision string `json:"upstream_revision"`
+	ProjectVersion   string `json:"project_version"`
+	ProjectRevision  string `json:"project_revision"`
+	Complete         bool   `json:"complete"`
 }
 
 type ociDescriptor struct {
@@ -104,29 +109,82 @@ func parseImageManifest(raw []byte) (ociImageManifest, error) {
 	return manifest, nil
 }
 
-func extractUpstreamLabels(configRaw []byte) (string, string, error) {
+func parseConfigLabels(configRaw []byte) (map[string]string, error) {
 	var cfg ociImageConfig
 	if err := json.Unmarshal(configRaw, &cfg); err != nil {
-		return "", "", fmt.Errorf("parse image config JSON: %w", err)
+		return nil, fmt.Errorf("parse image config JSON: %w", err)
 	}
 	if cfg.Config == nil || cfg.Config.Labels == nil {
-		return "", "", errors.New("image config labels are missing")
+		return nil, nil
 	}
-	tag, ok := cfg.Config.Labels[upstreamTagLabel]
-	if !ok || !validStableTag(tag) {
-		return "", "", errors.New("image config upstream tag label is missing or invalid")
-	}
-	revision, ok := cfg.Config.Labels[upstreamRevisionLabel]
-	if !ok || !isCommit(revision) {
-		return "", "", errors.New("image config upstream revision label is missing or invalid")
-	}
-	return tag, revision, nil
+	return cfg.Config.Labels, nil
 }
 
-// InspectUpstream reads only the top-level manifest/index, the selected child
-// image manifest when the reference is an index, and the config blob. It never
-// fetches layer blobs and never writes to the registry.
+func optionalLabel(labels map[string]string, key string, valid func(string) bool, errorText string) (string, error) {
+	value, ok := labels[key]
+	if !ok || value == "" {
+		return "", nil
+	}
+	if !valid(value) {
+		return "", errors.New(errorText)
+	}
+	return value, nil
+}
+
+func extractUpstreamLabels(configRaw []byte, requireUpstream bool) (upstreamTag, upstreamRevision, projectVersion, projectRevision string, complete bool, err error) {
+	labels, err := parseConfigLabels(configRaw)
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	if labels == nil {
+		if requireUpstream {
+			return "", "", "", "", false, errors.New("image config labels are missing")
+		}
+		return "", "", "", "", false, nil
+	}
+	upstreamTag, err = optionalLabel(labels, upstreamTagLabel, validStableTag, "image config upstream tag label is missing or invalid")
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	upstreamRevision, err = optionalLabel(labels, upstreamRevisionLabel, isCommit, "image config upstream revision label is missing or invalid")
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	projectVersion, err = optionalLabel(labels, projectVersionLabel, validStableTag, "image config project version label is missing or invalid")
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	projectRevision, err = optionalLabel(labels, projectRevisionLabel, isCommit, "image config project revision label is missing or invalid")
+	if err != nil {
+		return "", "", "", "", false, err
+	}
+	if requireUpstream {
+		if upstreamTag == "" {
+			return "", "", "", "", false, errors.New("image config upstream tag label is missing or invalid")
+		}
+		if upstreamRevision == "" {
+			return "", "", "", "", false, errors.New("image config upstream revision label is missing or invalid")
+		}
+	}
+	complete = upstreamTag != "" && upstreamRevision != "" && projectVersion != "" && projectRevision != ""
+	return upstreamTag, upstreamRevision, projectVersion, projectRevision, complete, nil
+}
+
+// InspectUpstream requires valid upstream labels and also returns optional
+// project identity labels plus whether all four identity labels are complete.
 func (r *remoteRegistry) InspectUpstream(reference, platform string) (UpstreamImageMetadata, error) {
+	return r.inspectImage(reference, platform, true)
+}
+
+// InspectImageMetadata reads image metadata leniently: missing identity labels
+// are reported as incomplete instead of an error, while malformed label values
+// and registry/manifest/config errors still fail closed. It never fetches layer
+// blobs and never writes to the registry.
+func (r *remoteRegistry) InspectImageMetadata(reference, platform string) (UpstreamImageMetadata, error) {
+	return r.inspectImage(reference, platform, false)
+}
+
+func (r *remoteRegistry) inspectImage(reference, platform string, requireUpstream bool) (UpstreamImageMetadata, error) {
 	if platform != ociPlatformLinuxAMD64 {
 		return UpstreamImageMetadata{}, fmt.Errorf("unsupported platform %q (only %s is supported)", platform, ociPlatformLinuxAMD64)
 	}
@@ -189,7 +247,7 @@ func (r *remoteRegistry) InspectUpstream(reference, platform string) (UpstreamIm
 	if got := "sha256:" + sha256Hex(configRaw); got != imageManifest.Config.Digest {
 		return UpstreamImageMetadata{}, fmt.Errorf("config blob digest mismatch: got %s want %s", got, imageManifest.Config.Digest)
 	}
-	tag, revision, err := extractUpstreamLabels(configRaw)
+	tag, revision, projectVersion, projectRevision, complete, err := extractUpstreamLabels(configRaw, requireUpstream)
 	if err != nil {
 		return UpstreamImageMetadata{}, err
 	}
@@ -200,6 +258,9 @@ func (r *remoteRegistry) InspectUpstream(reference, platform string) (UpstreamIm
 		ConfigDigest:     imageManifest.Config.Digest,
 		UpstreamTag:      tag,
 		UpstreamRevision: revision,
+		ProjectVersion:   projectVersion,
+		ProjectRevision:  projectRevision,
+		Complete:         complete,
 	}, nil
 }
 
@@ -216,11 +277,13 @@ func redactedError(err error, secret string) error {
 
 func cmdInspectUpstream(args []string, stdout, stderr io.Writer) error {
 	var reference, platform, username, tokenEnv string
+	var allowIncomplete bool
 	fs := newFlagSet("inspect-upstream", stderr)
 	fs.StringVar(&reference, "reference", "", "image reference to inspect (for example ghcr.io/owner/repo:latest)")
 	fs.StringVar(&platform, "platform", ociPlatformLinuxAMD64, "required image platform (linux/amd64 only)")
 	fs.StringVar(&username, "username", "", "registry username")
 	fs.StringVar(&tokenEnv, "token-env", "", "name of the environment variable holding the registry token")
+	fs.BoolVar(&allowIncomplete, "allow-incomplete", false, "report missing identity labels as complete=false instead of an error")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -244,7 +307,13 @@ func cmdInspectUpstream(args []string, stdout, stderr io.Writer) error {
 		remote.WithUserAgent("cloudflared-cache-upstream-inspect/1.0"),
 		remote.WithContext(ctx),
 	)
-	meta, err := client.InspectUpstream(reference, platform)
+	var meta UpstreamImageMetadata
+	var err error
+	if allowIncomplete {
+		meta, err = client.InspectImageMetadata(reference, platform)
+	} else {
+		meta, err = client.InspectUpstream(reference, platform)
+	}
 	if err != nil {
 		return redactedError(err, token)
 	}

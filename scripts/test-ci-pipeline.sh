@@ -145,6 +145,15 @@ for ARG in "$@"; do
 	PREV="$ARG"
 done
 printf 'inspect %s\n' "$REF" >> "$FAKE_STATE/inspect.log"
+emit_meta() {
+	ref="$1"; complete="$2"; utag="$3"; usha="$4"; pver="$5"; psha="$6"
+	cat <<JSON
+{"manifest_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","config_digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222","platform":"linux/amd64","reference":"${ref}","upstream_tag":"${utag}","upstream_revision":"${usha}","project_version":"${pver}","project_revision":"${psha}","complete":${complete}}
+JSON
+}
+DEFAULT_UTAG="${FAKE_LATEST_TAG:-2026.12.2}"
+DEFAULT_USHA="${FAKE_LATEST_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"
+DEFAULT_PSHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 case "$REF" in
 	*:latest)
 		if [ "${FAKE_LATEST_MISSING:-0}" = "1" ]; then
@@ -155,9 +164,26 @@ case "$REF" in
 			echo "registry auth error (HTTP 401): unauthorized" >&2
 			exit 1
 		fi
-		cat <<JSON
-{"manifest_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","config_digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222","platform":"linux/amd64","reference":"${FAKE_LATEST_REF:-ghcr.io/example/repo:latest}","upstream_tag":"${FAKE_LATEST_TAG:-2026.12.2}","upstream_revision":"${FAKE_LATEST_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"}
-JSON
+		if [ "${FAKE_LATEST_INCOMPLETE:-0}" = "1" ]; then
+			emit_meta "$REF" false "$DEFAULT_UTAG" "$DEFAULT_USHA" "" ""
+			exit 0
+		fi
+		emit_meta "$REF" true "$DEFAULT_UTAG" "$DEFAULT_USHA" "0.1.0" "$DEFAULT_PSHA"
+		;;
+	*:test)
+		if [ "${FAKE_TEST_MISSING:-0}" = "1" ]; then
+			echo "registry reference not found: manifest unknown" >&2
+			exit 1
+		fi
+		if [ "${FAKE_TEST_ERROR:-0}" = "1" ]; then
+			echo "registry auth error (HTTP 401): unauthorized" >&2
+			exit 1
+		fi
+		if [ "${FAKE_TEST_INCOMPLETE:-0}" = "1" ]; then
+			emit_meta "$REF" false "$DEFAULT_UTAG" "$DEFAULT_USHA" "" ""
+			exit 0
+		fi
+		emit_meta "$REF" true "$DEFAULT_UTAG" "$DEFAULT_USHA" "0.1.0" "$DEFAULT_PSHA"
 		;;
 	*)
 		if [ "${FAKE_FORMAL_ERROR:-0}" = "1" ]; then
@@ -168,9 +194,7 @@ JSON
 			echo "registry reference not found: manifest unknown" >&2
 			exit 1
 		fi
-		cat <<JSON
-{"manifest_digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","config_digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222","platform":"linux/amd64","reference":"${REF}","upstream_tag":"${FAKE_LATEST_TAG:-2026.12.2}","upstream_revision":"${FAKE_LATEST_SHA:-73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df}"}
-JSON
+		emit_meta "$REF" true "$DEFAULT_UTAG" "$DEFAULT_USHA" "0.1.0" "$DEFAULT_PSHA"
 		;;
 esac
 FAKE_INSPECT
@@ -202,10 +226,39 @@ precheck_run() {
 out="$(EVENT_NAME=push GITHUB_REF=refs/heads/main precheck_run "push main" || true)"
 if [ "$(field "$out" mode)" = "test" ] && [ "$(field "$out" publish_target)" = "test" ] &&
 	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "true" ] &&
+	[ "$(field "$out" baseline_status)" = "available" ] &&
+	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out" baseline_sha)" = "73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df" ] &&
+	[ "$(field "$out" baseline_project_version)" = "0.1.0" ] &&
+	[ "$(field "$out" baseline_project_commit)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ] &&
+	grep -Fq ':test' "$STATE/inspect.log" &&
 	[ -s "$STATE/detect.log" ] && [ ! -s "$STATE/release.log" ]; then
-	ok "precheck push main: builds test image with AI gate, no latest target"
+	ok "precheck push main: builds test image with AI gate and old :test baseline, no latest target"
 else
 	bad "precheck push main output invalid: $out"
+fi
+out="$(EVENT_NAME=push GITHUB_REF=refs/heads/main FAKE_TEST_MISSING=1 precheck_run "push main first test image" || true)"
+if [ "$(field "$out" mode)" = "test" ] && [ "$(field "$out" need_build)" = "true" ] &&
+	[ "$(field "$out" baseline_status)" = "none" ] &&
+	[ "$(field "$out" baseline_tag)" = "" ] && [ "$(field "$out" baseline_project_commit)" = "" ] &&
+	[ -s "$STATE/detect.log" ]; then
+	ok "precheck push main: first test image without :test continues with no baseline"
+else
+	bad "precheck push main missing :test path invalid: $out"
+fi
+out="$(EVENT_NAME=push GITHUB_REF=refs/heads/main FAKE_TEST_INCOMPLETE=1 precheck_run "push main incomplete test metadata" || true)"
+if [ "$(field "$out" need_build)" = "true" ] &&
+	[ "$(field "$out" baseline_status)" = "incomplete" ] &&
+	[ "$(field "$out" baseline_tag)" = "" ] && [ "$(field "$out" baseline_project_commit)" = "" ]; then
+	ok "precheck push main: incomplete old :test metadata degrades to current-only AI baseline"
+else
+	bad "precheck push main incomplete baseline path invalid: $out"
+fi
+out="$(set +e; EVENT_NAME=push GITHUB_REF=refs/heads/main FAKE_TEST_ERROR=1 precheck_run "push main test metadata error" >"$TMP/x" 2>"$TMP/xe"; echo $?; set -e)"
+if [ "$out" != "0" ]; then
+	ok "precheck rejects old :test metadata read failure"
+else
+	bad "precheck accepted old :test metadata read failure"
 fi
 out="$(EVENT_NAME=pull_request GITHUB_REF=refs/pull/7/merge precheck_run "pull request" || true)"
 if [ "$(field "$out" mode)" = "verify" ] && [ "$(field "$out" publish_target)" = "verify" ] &&
@@ -236,14 +289,44 @@ if [ "$(field "$out" mode)" = "release" ] && [ "$(field "$out" publish_target)" 
 	[ "$(field "$out" candidate_tag)" = "v0.1.0-rc.7" ] &&
 	[ "$(field "$out" project_ref)" = "refs/tags/v0.1.0" ] &&
 	[ "$(field "$out" project_commit)" = "$WORK_COMMIT" ] &&
+	[ "$(field "$out" baseline_status)" = "available" ] &&
 	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out" baseline_sha)" = "73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df" ] &&
+	[ "$(field "$out" baseline_project_version)" = "0.1.0" ] &&
+	[ "$(field "$out" baseline_project_commit)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ] &&
 	[ "$(field "$out" upstream_tag)" = "2026.12.3" ] &&
 	[ "$(field "$out" formal_image_exists)" = "false" ] &&
 	[ ! -s "$STATE/release.log" ] &&
-	grep -Fq ':v0.1.0' "$STATE/inspect.log" && ! grep -Fq ':latest' "$STATE/inspect.log"; then
-	ok "precheck release published: validates tag/version and enters Candidate flow"
+	grep -Fq ':v0.1.0' "$STATE/inspect.log" && grep -Fq ':latest' "$STATE/inspect.log"; then
+	ok "precheck release published: validates tag/version, reads old :latest baseline and enters Candidate flow"
 else
 	bad "precheck release published path invalid: $out"
+fi
+out="$(EVENT_NAME=release GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 RELEASE_DRAFT=false RELEASE_PRERELEASE=false \
+	FAKE_LATEST_MISSING=1 precheck_run "release first image" || true)"
+if [ "$(field "$out" mode)" = "release" ] && [ "$(field "$out" need_build)" = "true" ] &&
+	[ "$(field "$out" baseline_status)" = "none" ] &&
+	[ "$(field "$out" baseline_tag)" = "" ] && [ "$(field "$out" baseline_project_commit)" = "" ] &&
+	[ "$(field "$out" upstream_tag)" = "2026.12.3" ]; then
+	ok "precheck release published: first formal image without :latest continues with no baseline"
+else
+	bad "precheck release published missing :latest path invalid: $out"
+fi
+out="$(EVENT_NAME=release GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 RELEASE_DRAFT=false RELEASE_PRERELEASE=false \
+	FAKE_LATEST_INCOMPLETE=1 precheck_run "release incomplete latest" || true)"
+if [ "$(field "$out" need_build)" = "true" ] &&
+	[ "$(field "$out" baseline_status)" = "incomplete" ] &&
+	[ "$(field "$out" baseline_tag)" = "" ]; then
+	ok "precheck release published: incomplete old :latest metadata degrades to current-only AI baseline"
+else
+	bad "precheck release published incomplete baseline path invalid: $out"
+fi
+out="$(set +e; EVENT_NAME=release GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 RELEASE_DRAFT=false RELEASE_PRERELEASE=false \
+	FAKE_LATEST_AUTH_ERROR=1 precheck_run "release latest metadata error" >"$TMP/x" 2>"$TMP/xe"; echo $?; set -e)"
+if [ "$out" != "0" ]; then
+	ok "precheck rejects old :latest baseline read failure on release"
+else
+	bad "precheck accepted old :latest baseline read failure on release"
 fi
 # Promote publishes the formal Release after its formal OCI tag already exists;
 # that release event must not start a second Candidate build.
@@ -321,13 +404,23 @@ if [ "$err_rc" != "0" ]; then
 else
 	bad "precheck accepted non-missing latest image metadata error"
 fi
+err_rc="$(set +e; EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_LATEST_INCOMPLETE=1 \
+	precheck_run "schedule latest incomplete" >"$TMP/x" 2>"$TMP/xe"; echo $?; set -e)"
+if [ "$err_rc" != "0" ]; then
+	ok "precheck rejects incomplete latest image metadata on schedule"
+else
+	bad "precheck accepted incomplete latest image metadata on schedule"
+fi
 
 # schedule formal Release + unchanged: skip
 out="$(EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_UPSTREAM_TAG=2026.12.2 \
 	FAKE_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df precheck_run "schedule unchanged" || true)"
 if [ "$(field "$out" mode)" = "auto" ] && [ "$(field "$out" skip_reason)" = "skip_unchanged" ] &&
 	[ "$(field "$out" need_build)" = "false" ] && [ "$(field "$out" need_ai)" = "false" ] &&
+	[ "$(field "$out" baseline_status)" = "available" ] &&
 	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out" baseline_project_version)" = "0.1.0" ] &&
+	[ "$(field "$out" baseline_project_commit)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ] &&
 	[ "$(field "$out" upstream_tag)" = "2026.12.2" ] &&
 	[ "$(field "$out" project_ref)" = "refs/tags/v0.1.0" ]; then
 	ok "precheck schedule: formal Release + unchanged upstream -> skip_unchanged"
@@ -341,7 +434,10 @@ out="$(EVENT_NAME=schedule FAKE_PROJECT_RELEASE=project_release_exists FAKE_UPST
 if [ "$(field "$out" mode)" = "auto" ] && [ "$(field "$out" publish_target)" = "upstream" ] &&
 	[ "$(field "$out" skip_reason)" = "" ] &&
 	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "true" ] &&
+	[ "$(field "$out" baseline_status)" = "available" ] &&
 	[ "$(field "$out" baseline_tag)" = "2026.12.2" ] &&
+	[ "$(field "$out" baseline_project_version)" = "0.1.0" ] &&
+	[ "$(field "$out" baseline_project_commit)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ] &&
 	[ "$(field "$out" upstream_tag)" = "2026.12.3" ] &&
 	[ "$(field "$out" upstream_commit)" = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ] &&
 	[ "$(field "$out" project_ref)" = "refs/tags/v0.1.0" ] &&

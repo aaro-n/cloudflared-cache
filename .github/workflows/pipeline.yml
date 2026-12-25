@@ -60,6 +60,10 @@ jobs:
       upstream_commit: ${{ steps.precheck.outputs.upstream_commit }}
       baseline_tag: ${{ steps.precheck.outputs.baseline_tag }}
       baseline_sha: ${{ steps.precheck.outputs.baseline_sha }}
+      baseline_status: ${{ steps.precheck.outputs.baseline_status }}
+      baseline_project_version: ${{ steps.precheck.outputs.baseline_project_version }}
+      baseline_project_commit: ${{ steps.precheck.outputs.baseline_project_commit }}
+      baseline_image_ref: ${{ steps.precheck.outputs.baseline_image_ref }}
       candidate_version: ${{ steps.precheck.outputs.candidate_version }}
       candidate_tag: ${{ steps.precheck.outputs.candidate_tag }}
       project_version: ${{ steps.precheck.outputs.project_version }}
@@ -115,6 +119,9 @@ jobs:
             echo "- skip reason: ${{ steps.precheck.outputs.skip_reason }}"
             echo "- upstream: ${{ steps.precheck.outputs.upstream_tag }} @ ${{ steps.precheck.outputs.upstream_commit }}"
             echo "- baseline: ${{ steps.precheck.outputs.baseline_tag }} @ ${{ steps.precheck.outputs.baseline_sha }}"
+            echo "- baseline status: ${{ steps.precheck.outputs.baseline_status }}"
+            echo "- baseline project: ${{ steps.precheck.outputs.baseline_project_version }} @ ${{ steps.precheck.outputs.baseline_project_commit }}"
+            echo "- baseline image: ${{ steps.precheck.outputs.baseline_image_ref }}"
             echo "- latest image missing: ${{ steps.precheck.outputs.latest_image_missing }}"
             echo "- formal image exists: ${{ steps.precheck.outputs.formal_image_exists }}"
             echo "- candidate: ${{ steps.precheck.outputs.candidate_version }}"
@@ -473,33 +480,69 @@ jobs:
           ref: ${{ needs.precheck.outputs.project_ref }}
           persist-credentials: false
 
-      - name: Fetch read-only upstream change summary
+      - name: Fetch read-only AI compatibility evidence
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          LATEST_TAG: ${{ needs.precheck.outputs.baseline_tag }}
+          BASELINE_STATUS: ${{ needs.precheck.outputs.baseline_status }}
+          BASELINE_TAG: ${{ needs.precheck.outputs.baseline_tag }}
+          BASELINE_SHA: ${{ needs.precheck.outputs.baseline_sha }}
+          BASELINE_PROJECT_VERSION: ${{ needs.precheck.outputs.baseline_project_version }}
+          BASELINE_PROJECT_COMMIT: ${{ needs.precheck.outputs.baseline_project_commit }}
           UPSTREAM_TAG: ${{ needs.precheck.outputs.upstream_tag }}
-        run: ./scripts/upstream-change-summary.sh "$LATEST_TAG" "$UPSTREAM_TAG" > "$RUNNER_TEMP/upstream-change-summary.json"
+          UPSTREAM_SHA: ${{ needs.precheck.outputs.upstream_commit }}
+          CURRENT_PROJECT_VERSION: ${{ needs.precheck.outputs.project_version }}
+          PROJECT_COMMIT_EXPECTED: ${{ needs.precheck.outputs.project_commit }}
+        run: |
+          set -eu
+          CURRENT_PROJECT_COMMIT="${PROJECT_COMMIT_EXPECTED:-${GITHUB_SHA:-}}"
+          mkdir -p "$RUNNER_TEMP/ai-evidence"
+          ./scripts/ai-compat-evidence.sh \
+            --baseline-status "$BASELINE_STATUS" \
+            --baseline-upstream-tag "$BASELINE_TAG" \
+            --baseline-upstream-commit "$BASELINE_SHA" \
+            --baseline-project-version "$BASELINE_PROJECT_VERSION" \
+            --baseline-project-commit "$BASELINE_PROJECT_COMMIT" \
+            --upstream-tag "$UPSTREAM_TAG" \
+            --upstream-commit "$UPSTREAM_SHA" \
+            --current-project-version "$CURRENT_PROJECT_VERSION" \
+            --current-project-commit "$CURRENT_PROJECT_COMMIT" \
+            --out-dir "$RUNNER_TEMP/ai-evidence"
 
       - name: Run Cloudflare Workers AI compatibility gate
         env:
+          BASELINE_STATUS: ${{ needs.precheck.outputs.baseline_status }}
           LATEST_TAG: ${{ needs.precheck.outputs.baseline_tag }}
           LATEST_SHA: ${{ needs.precheck.outputs.baseline_sha }}
+          BASELINE_PROJECT_VERSION: ${{ needs.precheck.outputs.baseline_project_version }}
+          BASELINE_PROJECT_COMMIT: ${{ needs.precheck.outputs.baseline_project_commit }}
+          CURRENT_PROJECT_VERSION: ${{ needs.precheck.outputs.project_version }}
+          PROJECT_COMMIT_EXPECTED: ${{ needs.precheck.outputs.project_commit }}
           UPSTREAM_TAG: ${{ needs.precheck.outputs.upstream_tag }}
           UPSTREAM_SHA: ${{ needs.precheck.outputs.upstream_commit }}
-          CHANGE_SUMMARY_FILE: ${{ runner.temp }}/upstream-change-summary.json
+          CHANGE_SUMMARY_FILE: ${{ runner.temp }}/ai-evidence/upstream-change-summary.json
+          PROJECT_DIFF_FILE: ${{ runner.temp }}/ai-evidence/project-change-summary.json
+          CURRENT_UPSTREAM_CONTEXT_FILE: ${{ runner.temp }}/ai-evidence/current-upstream-context.txt
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_AI_GATEWAY_ID: ${{ vars.CF_AI_GATEWAY_ID }}
           CF_AI_MODEL: ${{ vars.CF_AI_MODEL }}
         run: |
           set -eu
+          CURRENT_PROJECT_COMMIT="${PROJECT_COMMIT_EXPECTED:-${GITHUB_SHA:-}}"
           OUT="$RUNNER_TEMP/ai-gate-result.json"
           ./scripts/ai-compatibility-gate.sh \
+            --baseline-status "$BASELINE_STATUS" \
             --latest-tag "$LATEST_TAG" \
             --latest-sha "$LATEST_SHA" \
+            --baseline-project-version "$BASELINE_PROJECT_VERSION" \
+            --baseline-project-commit "$BASELINE_PROJECT_COMMIT" \
+            --current-project-version "$CURRENT_PROJECT_VERSION" \
+            --current-project-commit "$CURRENT_PROJECT_COMMIT" \
             --upstream-tag "$UPSTREAM_TAG" \
             --upstream-sha "$UPSTREAM_SHA" \
-            --change-summary-file "$CHANGE_SUMMARY_FILE" > "$OUT"
+            --change-summary-file "$CHANGE_SUMMARY_FILE" \
+            --project-diff-file "$PROJECT_DIFF_FILE" \
+            --current-upstream-context-file "$CURRENT_UPSTREAM_CONTEXT_FILE" > "$OUT"
           RESULT="$(sh ./scripts/ai-gate-validate.sh "$OUT")"
           {
             echo "### AI compatibility gate"

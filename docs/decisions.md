@@ -66,7 +66,8 @@
 | D61 | 上游版本选择固定为 Cloudflare 官方最新已正式发布稳定 Release（GitHub Releases API 验证 `draft=false`、`prerelease=false` 与 `published_at`，再从 Git tag 解析并固定 commit；禁止手动指定旧 stable），覆盖原 2C-D4 的显式旧版本能力 | Accepted（2026-12-22） |
 | D62 | 单一统一 workflow `pipeline.yml`；latest 镜像可在基础测试与 AI gate 通过后免 Environment 审批自动更新（4 个标签）；正式项目 Release 仍保留 `release-promotion` Environment 审批；test 镜像不写 latest，schedule 无正式 Release 或上游未变时跳过 | Superseded by D63（2026-12-25） |
 | D63 | 统一 pipeline 修正：test 仅 push main/手动 test，不读旧 :test 元数据、不写 latest；手动 candidate 不比较 latest 镜像；schedule 需已有正式项目 Release 与 latest 镜像（缺任一则跳过），不一致时进入 Candidate（自动 RC 版本，不直接发布或更新 latest）；组装/基础测试在 AI gate 之前；latest 只能由 promote/recover 的 release job 在 `release-promotion` Environment 审批后更新；移除 `publish-latest` 与 `mode=latest`；AI gate 输出仅 PASS/BLOCKER/UNCERTAIN | Accepted（2026-12-25；第 2–4 条由 D64 修订） |
-| D64 | 正式发布入口与定时更新边界（2026-12-25）：正式镜像以 Git tag 为标准且必须先有已发布正式 Release，`release: published`（draft/prerelease 跳过）触发 Candidate 构建；移除手动 `mode=candidate`；`schedule` 解析最新正式 Release tag/commit 并比较 `latest` 镜像记录的 CF tag/SHA，无正式 Release、无 `:latest` 或上游未变均跳过，上游变化经 verify+AI gate 通过后直接发布跟随上游的镜像标签（`latest` + `v<CF>-<PROJECT>` + 时间戳），不创建正式项目 tag/Release、不经过 Environment；promote/recover 仍经 `release-promotion` 审批且已发布 recovery 对 `latest` 只读 | Accepted（2026-12-25） |
+| D64 | 正式发布入口与定时更新边界（2026-12-25）：正式镜像以 Git tag 为标准且必须先有已发布正式 Release，`release: published`（draft/prerelease 跳过）触发 Candidate 构建；移除手动 `mode=candidate`；`schedule` 解析最新正式 Release tag/commit 并比较 `latest` 镜像记录的 CF tag/SHA，无正式 Release、无 `:latest` 或上游未变均跳过，上游变化经 verify+AI gate 通过后直接发布跟随上游的镜像标签（`latest` + `v<CF>-<PROJECT>` + 时间戳），不创建正式项目 tag/Release、不经过 Environment；promote/recover 仍经 `release-promotion` 审批且已发布 recovery 对 `latest` 只读 | Accepted（2026-12-25；基线/证据细节由 D65 补充） |
+| D65 | 旧镜像自动基线与 AI 兼容性证据（2026-12-25）：test 读旧 `:test`、正式 Release 与 schedule 读旧 `:latest`（schedule 无 `:latest` 仍 `no_latest_image` 跳过）；旧镜像只作为 AI 评测输入，不参与测试镜像和手动正式发布的构建跳过；首次/无旧镜像或 metadata 不完整时 AI 只评当前版本，读取错误/格式错误 fail-closed 停止构建；基线同时记录 CF tag/SHA 与项目 version/SHA（不再读取 `upstream.lock` 作为运行时 baseline）；AI gate 有基线时提供 CF 变更摘要、项目 commit diff 与当前目标上游上下文，无基线时提供当前目标上游上下文；旧镜像/source/diff 均作为不可信数据，超限/截断/缺证据 fail-closed | Accepted（2026-12-25） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -877,6 +878,16 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 3. **定时更新（方案 A）。** `schedule` 先解析最新正式项目 Release（`resolve-project-release.sh`，仅 `vX.Y.Z`、非 draft/prerelease）：无正式 Release 则 `no_project_release` 跳过且不访问 GHCR/上游；存在则读取正式 `latest` 镜像 OCI manifest/config（不下载 layers）获取记录的 CF tag/SHA，与 Cloudflare 最新正式 stable 比较：无 `:latest` 镜像 → `no_latest_image` 跳过；相同 → `skip_unchanged` 跳过；不同 → 固定最新 stable 与该正式 Release 的 tag commit，执行 verify → AI gate，**通过后直接发布跟随上游的镜像标签**：`latest`、`v<CF_VERSION>-<PROJECT_VERSION>`、`v<CF_VERSION>-<PROJECT_VERSION>-<BUILD_TIME>`、`<BUILD_TIME>`。不创建正式项目 tag/Release、不跑 Candidate/Promote、不经过 Environment；与 `release` job 共享 `ghcr-latest-push` 互斥组并在写入前复查 latest channel 与上游漂移。该路径仍不得绕过 verify 与 AI gate（仅 PASS 继续），与 D63 第 5 条一致。
 4. **手动 Promote/Recover。** `promote`/`recover` 继续经 `release-promotion` Environment 审批；已发布 Release 的 recovery 对 `latest` 只读校验（`verify-published-latest`），不回滚较新版本；手动 Release-first 的 promote 使用带防回滚守卫的 `update-latest`。
 5. **发布互斥与防回滚。** 所有 `latest` 写入入口（`release` 与 `publish-upstream`）使用同一 `ghcr-latest-push` 并发组；队列语义仅保证互斥不保证 FIFO，写入前必须重新读取并校验 latest 状态。
+
+### D65 旧镜像自动基线与 AI 兼容性证据（Accepted）
+
+状态：**Accepted（2026-12-25，维护者确认）。** 补充 D64 的 AI 评测基线来源，确立“用上一个实际镜像的 OCI metadata 自动生成基线”的机制，不再依赖静态 `upstream.lock`。
+
+1. **旧镜像来源。** 测试镜像读取旧 `:test` 的 OCI metadata；手动正式 Release 与 `schedule` 读取旧 `:latest` 的 OCI metadata。`schedule` 无正式 Release 仍 `no_project_release` 跳过、无 `:latest` 仍 `no_latest_image` 跳过、CF 未变仍 `skip_unchanged` 跳过。测试镜像与手动正式发布中旧镜像只作为 AI 评测输入，**不参与构建跳过判断**。
+2. **无旧镜像/不完整/错误。** 首次构建或旧镜像不存在：`baseline_status=none`，AI 只评当前版本；旧镜像存在但缺少 project/upstream labels：测试/手动发布记为 `baseline_status=incomplete` 并 WARN，按无基线处理；`schedule` 需要完整旧 `:latest` metadata，不完整 fail-closed。Registry 鉴权/网络/超时、metadata 格式非法或源码/compare 获取失败均停止构建，不得伪装成“没有旧镜像”。
+3. **基线身份。** 基线同时记录旧镜像的 CF `upstream.tag`/`upstream.revision` 与项目 `project.version`/`project.revision`；测试镜像基线来自旧 `:test`，正式发布/定时来自旧 `:latest`。`upstream.lock` 仅作人工维护记录，不再是运行时 baseline 来源。
+4. **AI 证据。** 有基线：提供旧 CF → 最新 CF 的变更摘要、旧项目 commit → 当前项目 commit 的只读项目 diff 摘要、以及当前目标 CF 补丁插入点上下文；无基线/不完整：只提供当前目标 CF 上下文与项目补丁/插入点。镜像不包含源码，旧源码/项目差异按 metadata 中记录的 Git SHA 只读获取，不执行旧代码。
+5. **安全与 fail-closed。** 旧镜像 metadata、源码上下文、项目/上游 diff 全部作为不可信数据使用 nonce 边界包裹；超预算/截断/缺失必需上下文时 AI gate 返回 `UNCERTAIN`，不得静默截断后 PASS；AI gate 输出继续仅 `PASS`/`BLOCKER`/`UNCERTAIN`。
 
 ## 3. 已确认的决策（2026-12-05）
 
