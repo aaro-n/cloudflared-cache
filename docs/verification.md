@@ -2,6 +2,14 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-25：AI gate 模型输出外层 code fence 兼容（本地验证）
+
+- 现象：run `51729954804`（commit `5dc6278`）的 `ai-gate` job 返回 `UNCERTAIN`，reason 为 `model output failed gate schema validation`；`precheck` 与 `verify` 成功。
+- 根因：模型返回文本可能被单个 markdown code fence（```json ... ```）包裹，严格 schema 校验此前直接拒绝；另外模型 reason 长度上限 2000 与输出截断到 500 不一致。
+- 修复：`ai-compatibility-gate.sh` 在严格校验前仅剥离模型文本外层单个 code fence（不扫描正文、不接受多 fence 或 fence 外文本）；模型 reason 长度上限调整为 8000，最终仍清洗并截断到 500；schema 失败 reason 区分为非法 JSON / 字段值非法；System Prompt 明确禁止 code fence、额外键与多行 reason。
+- 新增测试：`test-ci-ai-gate.sh` 覆盖单个 json/plain fence 接受、fence 内外额外键与 fence 外文本拒绝、多 fence 拒绝、超长 reason 截断。
+- 验证：`sh scripts/test-ci-ai-gate.sh` OK；`go run ./scripts/filesize/main.go` OK（35 个既有 warning）。真实 Actions 需推送后复验。
+
 ## 2026-12-25：D65 旧镜像自动基线与 AI 兼容性证据（本地验证）
 
 - 目标与实现（D65，补充 D64）：

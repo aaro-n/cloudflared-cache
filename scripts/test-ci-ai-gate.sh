@@ -578,6 +578,68 @@ else
 	bad "AI gate: missing result.response not downgraded"
 fi
 
+# --- Single outer markdown fence is tolerated; schema remains strict -------
+reset_gate
+set_model_response '```json
+{"result":"PASS","reason":"fenced json accepted"}
+```'
+result="$(run_and_validate "fenced json response")"
+if [ "$result" = "PASS" ] && jq -e '.reason == "fenced json accepted"' "$OUT" >/dev/null 2>&1; then
+	ok "AI gate: single markdown json fence accepted"
+else
+	bad "AI gate: single markdown json fence not accepted: $result"
+fi
+reset_gate
+set_model_response '  ```
+{"result":"UNCERTAIN","reason":"plain fence"}
+```  '
+result="$(run_and_validate "plain fence response")"
+if [ "$result" = "UNCERTAIN" ] && jq -e '.reason == "plain fence"' "$OUT" >/dev/null 2>&1; then
+	ok "AI gate: single plain code fence accepted"
+else
+	bad "AI gate: single plain code fence not accepted: $result"
+fi
+reset_gate
+set_model_response '```json
+{"result":"PASS","reason":"x","extra":1}
+```'
+if [ "$(run_and_validate "fenced extra key")" = "UNCERTAIN" ]; then
+	ok "AI gate: fenced JSON still enforces exact keys"
+else
+	bad "AI gate: fenced JSON accepted extra key"
+fi
+reset_gate
+set_model_response 'Here is the result:
+```json
+{"result":"PASS","reason":"wrapped"}
+```'
+if [ "$(run_and_validate "preamble before fence")" = "UNCERTAIN" ]; then
+	ok "AI gate: model text outside fence rejected"
+else
+	bad "AI gate: model text outside fence accepted"
+fi
+reset_gate
+set_model_response '```json
+{"result":"PASS","reason":"one"}
+```
+```json
+{"result":"PASS","reason":"two"}
+```'
+if [ "$(run_and_validate "multiple fences")" = "UNCERTAIN" ]; then
+	ok "AI gate: multiple fences rejected"
+else
+	bad "AI gate: multiple fences accepted"
+fi
+long_reason="$(awk 'BEGIN { for (i = 0; i < 3000; i++) printf "a" }')"
+reset_gate
+set_model_response "{\"result\":\"PASS\",\"reason\":\"$long_reason\"}"
+result="$(run_and_validate "long reason")"
+if [ "$result" = "PASS" ] && jq -e '(.reason | length) == 500' "$OUT" >/dev/null 2>&1; then
+	ok "AI gate: long model reason is bounded and truncated"
+else
+	bad "AI gate: long model reason rejected or not truncated: $result"
+fi
+
 # --- Model output JSON / Gate schema failures --------------------------------
 invalid_outputs='not-json
 {}
