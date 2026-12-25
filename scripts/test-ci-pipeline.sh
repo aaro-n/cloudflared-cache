@@ -136,7 +136,7 @@ precheck_run() {
 			CANDIDATECORD_BIN="$TMP/bin/candidaterecord" \
 			GHCR_READ_TOKEN="test-token" \
 			GHCR_USERNAME="test-user" \
-			GITHUB_RUN_NUMBER="${GITHUB_RUN_NUMBER:-7}" \
+			GITHUB_RUN_NUMBER=7 \
 			GITHUB_REPOSITORY="example/repo" \
 			GITHUB_OUTPUT="$TMP/out" \
 			GITHUB_ENV="$TMP/env" \
