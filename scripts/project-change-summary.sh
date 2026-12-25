@@ -1,6 +1,9 @@
 #!/bin/sh
 # Bounded read-only project commit compare summary for the AI compatibility gate.
 # Prints compact JSON; project code and commit messages stay untrusted evidence.
+# Patch excerpts cover cache/ and patches/ production source only; *_test.go
+# files stay in files/commits so large test additions cannot crowd out
+# compatibility-relevant source evidence and trigger false truncation.
 set -eu
 
 if [ "$#" -ne 2 ]; then
@@ -65,10 +68,11 @@ build_summary() {
 			commits: ([.commits[]? | {sha: ((.sha // "")[0:12]), message: (((.commit.message // "") | split("\n")[0])[0:200])}] | .[0:$cl]),
 			files: ([.files[]? | ((.filename // "")[0:512])] | .[0:$fl]),
 			file_count: ((.files // []) | length),
-			patches: ([.files[]? | select((.filename // "") | test("^(cache/|patches/)")) |
+			patches: ([.files[]? | select(((.filename // "") | test("^(cache/|patches/)")) and
+				(((.filename // "") | test("_test\\.go$")) | not)) |
 				{filename: ((.filename // "")[0:512]), status: ((.status // "") | tostring),
-				 additions: ((.additions // 0) | tonumber), deletions: ((.deletions // 0) | tonumber),
-				 patch: ((.patch // "")[0:$pc])}] | .[0:$pl])
+					additions: ((.additions // 0) | tonumber), deletions: ((.deletions // 0) | tonumber),
+					patch: ((.patch // "")[0:$pc])}] | .[0:$pl])
 		}
 	' 2>/dev/null
 }

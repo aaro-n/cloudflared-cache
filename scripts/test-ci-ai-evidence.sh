@@ -52,7 +52,7 @@ done
 FROM="1111111111111111111111111111111111111111"
 TO="2222222222222222222222222222222222222222"
 cat > "$TMP/project-compare.json" <<JSON
-{"status":"ahead","total_commits":2,"commits":[{"sha":"aaaaaaaaaaaa","commit":{"message":"cache: update\nbody"}},{"sha":"bbbbbbbbbbbb","commit":{"message":"patches: adjust"}}],"files":[{"filename":"cache/engine.go","status":"modified","additions":5,"deletions":2,"patch":"@@ -1 +1 @@\n-old\n+new"},{"filename":"README.md","status":"modified","additions":1,"deletions":0,"patch":"@@ -1 +1 @@\n-a\n+b"}]}
+{"status":"ahead","total_commits":2,"commits":[{"sha":"aaaaaaaaaaaa","commit":{"message":"cache: update\nbody"}},{"sha":"bbbbbbbbbbbb","commit":{"message":"patches: adjust"}}],"files":[{"filename":"cache/engine.go","status":"modified","additions":5,"deletions":2,"patch":"@@ -1 +1 @@\n-old\n+new"},{"filename":"cache/engine_test.go","status":"added","additions":100,"deletions":0,"patch":"@@ -0,0 +1 @@\n+test"},{"filename":"README.md","status":"modified","additions":1,"deletions":0,"patch":"@@ -1 +1 @@\n-a\n+b"}]}
 JSON
 cat > "$TMP/upstream-compare.json" <<'JSON'
 {"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":"cccccccccccc","commit":{"message":"upstream change"}}],"files":[{"filename":"proxy/proxy.go","status":"modified","additions":3,"deletions":1,"patch":"@@ -1,2 +1,4 @@\n context\n+added\n"}]}
@@ -72,8 +72,10 @@ else
 	bad "project diff identical failed: $(cat "$TMP/err" 2>/dev/null)"
 fi
 if run_project "$FROM" "$TO" &&
-	jq -e '.status == "ahead" and (.commits | length) == 2 and (.files | length) == 2 and (.patches | length) == 1 and .patches[0].filename == "cache/engine.go"' "$TMP/out" >/dev/null 2>&1; then
-	ok "project diff: compare summary keeps commits, files and cache/patches diffs"
+	jq -e '.status == "ahead" and (.commits | length) == 2 and (.files | length) == 3 and
+		(.files | index("cache/engine_test.go")) != null and
+		(.patches | length) == 1 and .patches[0].filename == "cache/engine.go"' "$TMP/out" >/dev/null 2>&1; then
+	ok "project diff: compare summary keeps commits, files and production cache/patches diffs"
 else
 	bad "project diff changed failed: $(cat "$TMP/err" 2>/dev/null) $(cat "$TMP/out" 2>/dev/null)"
 fi

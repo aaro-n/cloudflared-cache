@@ -2,6 +2,14 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-25：AI gate 项目 diff 截断修复（本地验证）
+
+- 现象：push main run `51743549394`（commit `ed535f1`）`verify` 成功，`ai-gate` 以 `UNCERTAIN` 失败，reason 为 `project change summary is truncated`；未调用 Workers AI API。
+- 根因：`scripts/project-change-summary.sh` 的 patch 摘要按文件名取前 8 个 `cache/`/`patches/` 文件；PD-06A 新增多个大体积 `_test.go` 文件占据全部 patch 名额和 24 KiB 字节预算，触发总预算降级与 `truncated:true`；生产源码 diff 本身仅约 16 KiB。
+- 修复：patch 摘要仅选择 `cache/`、`patches/` 下的生产源码（排除 `*_test.go`），测试文件仍完整保留在 `files` 与 `commits` 摘要中；超限仍按 D65 保留 `truncated:true` fail-closed 语义，不放宽 gate 校验。
+- 测试：`scripts/test-ci-ai-evidence.sh` 增加 fixture 断言 `cache/engine_test.go` 出现在 files 但不进入 patches。
+- 执行的检查与结果：`sh scripts/test-ci-ai-evidence.sh` OK；`sh scripts/test-ci-ai-gate.sh` OK；`./scripts/check-decisions.sh` PASS；`filesize` OK（35 warning，0 FAIL）；`verify.sh 2026.12.2`：`verify OK (2026.12.2)`。本轮修复需推送后重新触发 pipeline 远程验证。
+
 ## 2026-12-25：PD-06A 非安全方法 target URI 失效与 D65 文档对齐（本地验证）
 
 - 项目基线：分支 `t6-integration`，HEAD `0f009c6` + 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。验证在已组装的 `.build/2026.12.2`（上游 commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`，Go `1.27.5`）执行并同步 `cache/` 快照。
