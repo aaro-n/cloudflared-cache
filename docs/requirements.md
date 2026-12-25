@@ -84,7 +84,7 @@ ANY -- explicit purge ------> INVALID
 
 | 编号 | 要求 | 验收 |
 | --- | --- | --- |
-| CACHE-001 | 只允许 GET/HEAD 进入缓存；HEAD 可读 GET 元数据但不能覆盖 Body；其他方法旁路 | GET 可缓存；HEAD 不清空 GET；POST 等永不读写缓存 |
+| CACHE-001 | 只允许 GET/HEAD 进入缓存；HEAD 可读 GET 元数据但不能覆盖 Body；其他方法旁路且不读写缓存对象；非安全方法收到 2xx/3xx 后按 RFC 9111 §4.4 失效 target URI 的全部变体（PD-06A），4xx/5xx/网络错误不失效，不跨源/跨 URI 扩展（PD-06B 未实现） | GET 可缓存；HEAD 不清空 GET；POST 等永不读写缓存；POST/PUT/DELETE/PATCH 2xx/3xx 后 GET 全部变体 MISS；4xx/5xx 不失效；在途 MISS/再验证不复活 |
 | CACHE-002 | 键包含 scheme/host/path/query；query 不排序不删除；host 小写；fragment 不参与；使用安全哈希存储 | 不同 host/query 不碰撞；签名参数不丢失；等价规范化有固定测试 |
 | CACHE-003 | v1 仅支持 `Accept-Encoding` 变体；响应 `Vary` 含任何非 `Accept-Encoding` 字段（含 `Host`）时一律不存储；`Vary: *` 不存储；非法 Vary 不存储；不建立完整 Vary 候选索引 | 非 AE Vary 响应不存储；`Vary: *` 永不写入；`Vary: Host` 不存储；AE 变体相互独立；重启后 AE 变体仍正确；304 合并后 Vary 超出 AE-only 时旧对象不继续服务 |
 | CACHE-004 | 遵守 `s-maxage`/`max-age`/`Expires`/`Date`/`Age`；处理 `no-cache`/`no-store`/`private`/`must-revalidate`/`immutable`；正确计算 current age | 优先级测试通过；Age 计算正确；no-store 不落盘；no-cache 每次验证 |

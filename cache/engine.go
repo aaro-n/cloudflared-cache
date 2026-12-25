@@ -227,6 +227,16 @@ func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestD
 		}
 	}
 	handedOff := false
+	// Capture the ingress method and PD-06A invalidation sequence before the
+	// origin can mutate the request or return. The sequence closes the window
+	// between the origin response and write-lease acquisition below.
+	unsafeRequest := req != nil && !isSafeRequestMethod(req.Method)
+	var startInvalidation invalidationSnapshot
+	if req != nil && !unsafeRequest && variantReq != nil {
+		if st := e.currentStore(); st != nil {
+			startInvalidation = st.invalidationSnapshotFor(decision.key.hex())
+		}
+	}
 	// A panic anywhere before a tee takes ownership must still release the
 	// leader slot, otherwise followers wait until flightWaitCap.
 	defer func() {
@@ -239,6 +249,9 @@ func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestD
 		e.logDebugEvent("cache_origin_error", "origin_error", "origin_error", host, keyHash, "origin request failed")
 		return resp, err
 	}
+	// RFC 9111 section 4.4 (PD-06A): a non-error response to an unsafe request
+	// method invalidates every cached variant of the target URI.
+	e.invalidateAfterUnsafeRequest(decision, resp, unsafeRequest, host, keyHash)
 	if variantReq == nil {
 		return resp, err
 	}
@@ -255,7 +268,7 @@ func (e *Engine) forwardMiss(req *http.Request, origin Origin, decision requestD
 			freshnessConfigFor(decision, e.cfg.Defaults),
 		)
 	})
-	teeInstalled := e.maybeTee(req, decision, resp, pipeline, in, host, keyHash, fireDone)
+	teeInstalled := e.maybeTee(req, decision, resp, pipeline, in, host, keyHash, fireDone, startInvalidation)
 	if teeInstalled {
 		handedOff = true
 	}
@@ -278,7 +291,7 @@ func (e *Engine) attachStore(s *store) {
 // storable. Every failure degrades to passthrough; it must not change the
 // origin response. It reports whether a tee was installed so the leader slot is
 // released by onDone exactly once.
-func (e *Engine) maybeTee(req *http.Request, decision requestDecision, resp *http.Response, p responsePipeline, in freshnessInput, host, keyHash string, onDone func()) (installed bool) {
+func (e *Engine) maybeTee(req *http.Request, decision requestDecision, resp *http.Response, p responsePipeline, in freshnessInput, host, keyHash string, onDone func(), startInvalidation invalidationSnapshot) (installed bool) {
 	if e == nil || req == nil || resp == nil || resp.Body == nil {
 		return false
 	}
@@ -343,7 +356,7 @@ func (e *Engine) maybeTee(req *http.Request, decision requestDecision, resp *htt
 		return false
 	}
 	applyAbsoluteFreshness(&meta, p.freshness, decision, e.cfg.Defaults, in)
-	sw, err = st.beginStream(req.Context(), id, meta, e.cfg.MaxObjectSize, storeDurability(e.cfg.Durability))
+	sw, err = st.beginStreamWithInvalidation(req.Context(), id, meta, e.cfg.MaxObjectSize, storeDurability(e.cfg.Durability), startInvalidation)
 	if err != nil {
 		result, reason := classifyWriteError(err)
 		e.logDebugEvent("cache_write", result, reason, host, keyHash, "cache write rejected")

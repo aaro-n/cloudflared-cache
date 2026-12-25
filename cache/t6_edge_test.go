@@ -57,8 +57,10 @@ func TestT6NonGetBypassesCache(t *testing.T) {
 	if origin.count() != 2 {
 		t.Fatalf("origin calls = %d, want 2 (POST must bypass the cache)", origin.count())
 	}
-	if st.index.len() != 1 {
-		t.Fatalf("POST must not add an object, index len = %d", st.index.len())
+	// PD-06A: a successful unsafe method invalidates the target URI, so the
+	// existing GET object is gone and the POST adds no object of its own.
+	if st.index.len() != 0 {
+		t.Fatalf("POST must not add an object and must invalidate the target, index len = %d", st.index.len())
 	}
 }
 

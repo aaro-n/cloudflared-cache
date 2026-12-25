@@ -1,4 +1,4 @@
-# 上游基线。tag 理论上可移动，commit 是权威值；组装时校验 rev-parse HEAD。
+# 人工维护基线（不决定运行时构建版本；构建快照由 D61 detect-upstream 固定并显式传入 assemble.sh）。tag 理论上可移动，commit 是权威参考值。
 upstream_repo: https://github.com/cloudflare/cloudflared
 upstream_tag: 2026.12.0
 upstream_commit: 735442ba3f83806cb7e9c350d94b1b3904de1638

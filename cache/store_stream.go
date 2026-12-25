@@ -41,6 +41,10 @@ type streamWriter struct {
 	verifySHA256 string
 	verified     bool
 
+	// PD-06A snapshot captured before the origin fetch (miss path only).
+	trackInvalidation bool
+	startInvalidation invalidationSnapshot
+
 	mu       sync.Mutex
 	failed   bool
 	finished bool
@@ -73,6 +77,14 @@ func (w *streamWriter) notifyTerminalLocked(result, reason string) {
 // temporary body file. A returned error means "do not cache"; the caller must
 // continue forwarding the origin response unchanged.
 func (s *store) beginStream(ctx context.Context, id objectIdentity, meta storedMetadata, maxObjectSize int64, durability durabilityMode) (*streamWriter, error) {
+	return s.beginStreamWithInvalidation(ctx, id, meta, maxObjectSize, durability, s.invalidationSnapshotFor(id.BaseKeyHash))
+}
+
+// beginStreamWithInvalidation is beginStream with a PD-06A snapshot captured
+// before the origin fetch. The stream writer refuses to commit if the target
+// URI was invalidated after that snapshot, even if this variant had no index
+// entry or write lease when the invalidation ran.
+func (s *store) beginStreamWithInvalidation(ctx context.Context, id objectIdentity, meta storedMetadata, maxObjectSize int64, durability durabilityMode, inv invalidationSnapshot) (*streamWriter, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -89,7 +101,13 @@ func (s *store) beginStream(ctx context.Context, id objectIdentity, meta storedM
 	if err != nil {
 		return nil, err
 	}
-	return s.newStreamWriterWith(ctx, lease, id, meta, maxObjectSize, durability, nil, 0, "")
+	sw, err := s.newStreamWriterWith(ctx, lease, id, meta, maxObjectSize, durability, nil, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	sw.trackInvalidation = true
+	sw.startInvalidation = inv
+	return sw, nil
 }
 
 // beginRefreshStream pins the old generation, acquires the expected-generation
@@ -396,11 +414,14 @@ func (s *store) commitStream(ctx context.Context, w *streamWriter) error {
 	var oldBodies []string
 	var oldBodyLengths []int64
 	s.mu.Lock()
-	if !s.readyState || s.generations[w.key] != w.fence || s.writers[w.key] != w.lease || s.metadataRemovals[w.key] > 0 {
+	seqOK := !w.trackInvalidation || s.invalidationStillCurrentLocked(w.id.BaseKeyHash, w.startInvalidation)
+	fenceOK := s.generations[w.key] == w.fence && s.metadataRemovals[w.key] == 0
+	if !s.readyState || !fenceOK || s.writers[w.key] != w.lease || !seqOK {
 		storeReady := s.readyState
 		writerOK := s.writers[w.key] == w.lease
-		fenceOK := s.generations[w.key] == w.fence && s.metadataRemovals[w.key] == 0
 		s.mu.Unlock()
+		// A sequence-only rejection must restore any previous metadata rather
+		// than leaving an index entry pointing at a deleted file.
 		_ = s.rollbackPublished(published, w.fence, !fenceOK)
 		w.releaseResourcesLocked()
 		if !storeReady {

@@ -27,7 +27,7 @@
 | PD-03 | AE 语法子集/q 规范 | work-item | n/a | sufficient | verified | none | none |
 | PD-04 | 304 Set-Cookie 客户端策略 | decision | accepted | needed | n/a | gate-0（evidence） | none |
 | PD-05 | 请求 no-store v1 范围 | decision | accepted | sufficient | n/a | none | none |
-| PD-06A | target URI 失效 | work-item | n/a | sufficient | not-started | none | none |
+| PD-06A | target URI 失效 | work-item | n/a | sufficient | verified | none | none |
 | PD-06B | 同源 Location 失效 | decision | proposed | sufficient | n/a | none | none |
 | PD-07 | 未实现功能配置策略 | decision | accepted | sufficient | n/a | none | none |
 | PD-08 | 是否要求显式 hosts | decision | proposed | needed | n/a | none | none |
@@ -195,13 +195,14 @@ title: 非安全方法 target URI 失效
 types: [work-item]
 decision_status: n/a
 evidence_status: sufficient
-implementation_status: not-started
+implementation_status: verified
 gate: { level: none, reasons: [] }
 implements: [F-020]
 links:
   requirements: [RFC 9111 §4.4]
+  evidence: [E-007]
   source: [MD-06]
-next: RFC MUST，直接进入实施；覆盖该 URI 全部 Vary 变体；跨源 MUST NOT
+next: 2026-12-25 已验证 PD-06A（cache/engine_invalidate.go、cache/store_invalidate.go、cache/engine.go、cache/store_stream.go、cache/store_capacity.go、cache/store_lease.go；cache/pd06a_*_test.go）：非安全方法 2xx/3xx 失效 target URI 全部 AE 变体并推进 generation/按 base-key 失效 fence（含在途 MISS/304 刷新/200 替换/retirement 竞态）；4xx/5xx/网络错误不失效；不扩展 Location/Content-Location（PD-06B 仍不实现）；本地 verify/race/vet 通过，独立只读复审发现的 H1/M2 已修复；M1（元数据删除 I/O 失败时条目保留）按 LIFE-002 存储故障降级保留并记录 WARN；详见 docs/verification.md
 ```
 
 ### PD-06B 同源 Location/Content-Location 失效

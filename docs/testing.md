@@ -47,7 +47,7 @@ type failFS struct {
 
 | 需求 | 测试重点 |
 | --- | --- |
-| CACHE-001 | GET/HEAD/POST；HEAD 不覆盖 Body；HEAD 命中 GET 元数据 |
+| CACHE-001 | GET/HEAD/POST；HEAD 不覆盖 Body；HEAD 命中 GET 元数据；非安全方法 2xx/3xx 失效 target URI 全部 AE 变体（PD-06A；4xx/5xx/网络错误不失效，跨 URI/跨源不失效；同源 Location 未实现 PD-06B） |
 | CACHE-002 | HTTP/2 形态与 QUIC 形态；host 大小写/端口/IPv6；query 顺序；fragment；哈希碰撞 |
 | CACHE-003 | `Vary: Accept-Language`；`Vary: *`；多值头；重启后变体命中；D42b 契约矩阵（见上注）：缺失/空/非法语法旁路；`gzip` vs `gzip;q=1` 同 Key；`gzip;q=1, br;q=0.5` vs `gzip;q=0.5, br;q=1` 不同 Key；`gzip, identity` ≡ `identity, gzip`；`identity` ≠ `gzip;q=0`；重复/冲突指令旁路；wildcard 与 allowlist 交互；源站违反协商（identity 请求→gzip 响应）响应准入旁路；HIT 二次校验失败回源；CL 与实际字节不符拒存；D42a Transport 层证据见 `phase0-recon.md` §4.4.1 |
 | CACHE-004 | s-maxage/max-age/Expires/Date/Age 表驱动；no-store/private/no-cache/must-revalidate/immutable；重复/多字段 Cache-Control、quoted-string 中逗号/转义、非法语法和未知 directive 保守旁路 |
@@ -670,8 +670,8 @@ go run ./scripts/filesize/main.go
 | `precheck` | 所有 pipeline 触发 | 解析事件/mode、固定一次 upstream snapshot；test 读旧 `:test`、release/schedule 读旧 `:latest` metadata 生成 CF+项目基线（不存在→`none`，labels 不完整→test/release `incomplete`+WARN，schedule 不完整 fail-closed，读取/格式错误 fail-closed）；`release: published` 校验 tag/版本并生成自动 RC 版本（正式 OCI tag 已存在则 `formal_image_exists` 跳过）；`schedule` 无正式 Release 或无 `latest` 镜像时跳过；无正式 Release 的 schedule 不访问 GHCR/上游；已移除手动 `mode=candidate` |
 | `verify` | precheck 后（需要构建时） | `scripts/verify.sh`：文件规模、决策校验、CI helper 测试、组装/commit 校验、Go 版本解析、补丁边界、构建、全包测试、cache race/vet 与二进制构建 |
 | `ai-gate` | verify 通过后（需要 AI 时） | 先由 `ai-compat-evidence.sh` 生成证据：有基线时提供 CF 变更摘要、项目 commit diff 摘要与当前目标上游上下文，无基线时仅提供当前目标上下文；真实 Cloudflare Workers AI 兼容性门禁（输入项目介绍、插入点、证据包；输出仅 `PASS`/`BLOCKER`/`UNCERTAIN`，仅 `PASS` 继续，异常/截断/缺上下文统一 `UNCERTAIN`） |
-| `publish` | push main / manual test | 推送 `:test`；PR 只 verify 不发布；不读旧 `:test` metadata |
+| `publish` | push main / manual test | 推送 `:test`；PR 只 verify 不发布；旧 `:test` metadata 仅作 AI 基线输入（D65），不参与构建跳过 |
 | `candidate` / `prepare` / `release` | release published / promote / recover | release event 经 verify+AI gate 后创建 Candidate Pre-release；`prepare` 自动运行，`release` 经 `release-promotion` Environment 人工审批后写正式 OCI/Git tag、GitHub Release 并更新 `latest`（已发布 recovery 只读校验不回滚；手动 Release-first promote 用 guarded `update-latest`） |
 | `publish-upstream` | schedule（上游变化） | verify+AI gate 通过后直接发布 `latest`、`v<CF>-<PROJECT>`、`v<CF>-<PROJECT>-<BUILD_TIME>`、`<BUILD_TIME>`；无 Environment、无 contents write、不创建正式项目 tag/Release；与 `release` 共享 `ghcr-latest-push` 互斥 |
 
-离线契约/行为测试由 `scripts/test-ci-*.sh`（含 `test-ci-resolve-release.sh`）覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程已于 2026-12-23 完成首次远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证；D63/D64 修正仅本地离线测试，远程复验待执行；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。
+离线契约/行为测试由 `scripts/test-ci-*.sh`（含 `test-ci-resolve-release.sh`）覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程已于 2026-12-23 完成首次远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证；D63/D64/D65 修正仅本地离线测试，远程复验待执行；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。

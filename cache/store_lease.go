@@ -86,6 +86,9 @@ type ledgerRecord struct {
 	CleanupInRetry     bool
 	MetaStateUncertain bool
 	Fault              ledgerFault
+	// Invalidated marks a retirement that overlapped PD-06A target URI
+	// invalidation. A rolled-back retirement must not resurrect the object.
+	Invalidated bool
 }
 
 type ledgerClaim struct {

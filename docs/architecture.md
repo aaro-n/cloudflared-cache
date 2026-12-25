@@ -233,7 +233,7 @@ baseKey = SHA-256(
 任一条不满足即 BYPASS：
 
 - 缓存总开关开启；
-- 方法 GET/HEAD；
+- 方法 GET/HEAD；非安全方法（非 GET/HEAD/OPTIONS/TRACE，含未知方法）不读写缓存对象，但在源站返回 2xx/3xx 后失效 target URI 下全部 AE 变体并推进各变体 generation fence（PD-06A / RFC 9111 §4.4）；4xx/5xx/网络错误不失效；`Location`/`Content-Location` 不扩展（PD-06B 未实现）；
 - URL 不含 userinfo（含凭据的 absolute-form 一律旁路）；
 - EscapedPath 不含 dot-segment 或百分号编码的 `.`/`/`/`\`；不做路径重写，直接旁路；
 - 无 Upgrade / Connection: upgrade（`Connection: keep-alive` 不旁路）；

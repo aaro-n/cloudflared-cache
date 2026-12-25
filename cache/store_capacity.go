@@ -567,6 +567,16 @@ func (s *store) retireObjectWithLease(ctx context.Context, id objectIdentity, ex
 			s.mu.Unlock()
 			return retireOutcomeNoop, errStoreClosed
 		}
+		if rec, ok := s.retiredLedger[ledgerID]; ok && rec.Invalidated {
+			// PD-06A invalidated this object while retirement was in flight.
+			// Keep the barrier and let maintenance retry the metadata delete
+			// instead of restoring an invalidated index entry.
+			s.markRetiringUncertainLocked(ledgerID, ledgerFaultMetadataUnknown)
+			s.activeRemovals--
+			active = false
+			s.mu.Unlock()
+			return retireOutcomeUncertain, errRetireStateUncertain
+		}
 		rolledBack := s.rollbackRetiringLedgerLocked(ledgerID)
 		if rolledBack {
 			s.index.upsert(entry)

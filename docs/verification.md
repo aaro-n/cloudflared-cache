@@ -2,6 +2,28 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-25：PD-06A 非安全方法 target URI 失效与 D65 文档对齐（本地验证）
+
+- 项目基线：分支 `t6-integration`，HEAD `0f009c6` + 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。验证在已组装的 `.build/2026.12.2`（上游 commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`，Go `1.27.5`）执行并同步 `cache/` 快照。
+- 目标与实现（PD-06A / RFC 9111 §4.4，F-020）：
+  - `cache/engine_invalidate.go`：在 `forwardMiss` 收到源站响应后，对非安全方法（非 GET/HEAD/OPTIONS/TRACE，含未知方法）的 2xx/3xx 响应失效 target URI；4xx/5xx/网络错误不失效；不扩展 `Location`/`Content-Location`（PD-06B 未实现）；日志为静态 `cache_invalidate` 事件，不包含路径/query。在 `origin.RoundTrip` 前捕获 ingress 方法，避免源站改写请求影响判断。
+  - `cache/store_invalidate.go`：`invalidateBaseKey` 按 base key 原子扫描并移除全部 AE 变体，推进各变体 generation fence；与进行中的 retirement 协调（`ledgerRecord.Invalidated`），避免破坏退休账本或回滚复活；使用按 base key 的失效 token（有界 1024，溢出回退全局 seq fail-closed）封禁在写租约获取前到达的在途 MISS；元数据删除 I/O 失败按 LIFE-002 保留条目并返回错误供 WARN 降级。
+  - `cache/store_stream.go`：`beginStreamWithInvalidation` 捕获请求开始时的失效快照；`commitStream` 将 generation fence 与失效 token 分开校验；仅 seq 失配时恢复旧 metadata，不留下指向已删文件的索引条目。
+  - D65 文档对齐：README、`docs/feature-status.md`、`docs/upstream-maintenance.md`、`docs/testing.md`、`docs/review/release-system-freeze.md`、`docs/decisions.md`（D63 历史条款注记）与 `docs/verification.md` 统一为“test 读取旧 `:test` metadata 仅作 AI 基线输入，不参与构建跳过”；`upstream.lock` 注释明确为人工维护基线。
+- 新增/更新测试：
+  - `cache/pd06a_invalidation_test.go`：方法 2xx/3xx（含 204、无 AE 的 POST、未知方法、302/307）失效、全部 AE 变体失效、4xx/5xx/网络错误不失效、safe 方法不失效、`Location`/`Content-Location` 与跨 URI/跨源隔离、在途 MISS/200 再验证 fence（含 cleanup）、日志无路径/query。
+  - `cache/pd06a_race_test.go`：写租约前 MISS fence、按 base key 隔离（无关 URI 失效不影响在途填缓）、304 刷新 fence、活跃 HIT reader 与失效并发。
+  - `cache/pd06a_store_test.go`：按 base key 失效与在途 writer fence、retirement 成功路径与失败回滚路径不破坏账本/不复活、seq-only 拒绝恢复旧 metadata。
+  - `cache/pd06a_logging_test.go`：`cache_invalidate` 静态日志与脱敏断言。
+  - `cache/t6_edge_test.go`：更新 `TestT6NonGetBypassesCache` 断言（POST 不新增对象且触发 PD-06A 失效）。
+- 执行的检查与结果：
+  - `gofmt -l cache`：无输出；`go vet ./cache/...`：PASS。
+  - `GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=mod GOPROXY=off go test -count=1 ./cache/...`：PASS；`go test -race -count=1 ./cache/...`：PASS。
+  - `GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=mod GOPROXY=off GOSUMDB=sum.golang.org EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df VERIFY_SKIP_ASSEMBLE=1 sh scripts/verify.sh 2026.12.2`：`verify OK (2026.12.2)`（含全部 CI helper 测试、离线契约测试、组装快照、补丁边界、全包测试、cache race/vet、二进制构建）。
+  - `go run ./scripts/filesize/main.go`：`file-size OK`（35 个既有 warning，0 FAIL）；`./scripts/check-decisions.sh`：PASS；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`。
+  - 独立只读复审（2026-12-25）：首轮 H1（invalidation 破坏在途 retirement）、M2（写租约前 MISS 竞态）、L1 ingress 方法捕获与 L2 文档漂移均已修复；第二轮发现的 seq-only 回滚丢失旧 metadata 与全局 seq 过度阻断已改为恢复旧 metadata + 按 base-key 失效 token（有界 1024，溢出回退全局 seq fail-closed）；终审确认无 High/Medium 正确性缺陷（M1：元数据删除 I/O 失败时索引条目保留为存储故障降级残留，已记录）。
+- 状态与边界：本地实现、离线测试、race/vet 与独立复审完成；真实 VPS 验证（T13 `/assets`、`/fileserver` 零读写、D58）、漏洞扫描与 D65/D64 远程 GitHub Actions 复验仍为 `Pending`，本记录不将其标为已通过。
+
 ## 2026-12-25：AI gate 模型输出外层 code fence 兼容（本地验证）
 
 - 现象：run `51729954804`（commit `5dc6278`）的 `ai-gate` job 返回 `UNCERTAIN`，reason 为 `model output failed gate schema validation`；`precheck` 与 `verify` 成功。
@@ -45,9 +67,9 @@
 
 - 项目基线：分支 `t6-integration`，包含本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。
 - 目标与实现（D63，取代 D62 的 latest 自动更新边界）：
-  - Test Image 仅由 `push main` 或手动 `mode=test` 触发；不读旧 `:test` metadata；顺序 precheck → verify（组装/基础测试/构建）→ AI gate → 发布 `:test`。`pull_request` 仅 verify。
-  - 手动 `candidate` 不比较 latest 镜像、不要求已有正式项目 Release；以 `upstream.lock` 为维护基线固定最新 Cloudflared stable，经 verify → AI gate → Candidate → Promote（`release-promotion` Environment 审批）→ 正式 Release/镜像验证 → `latest`。
-  - `schedule`：先检查正式项目 Release（无则 `no_project_release` 跳过且不访问 GHCR/上游）；读取正式 `latest` 镜像 OCI metadata，`latest` 不存在则 `no_latest_image` 跳过镜像构建；存在且 upstream tag+SHA 与 Cloudflare 最新 stable 不同时以自动 RC 版本（`<project.version>-rc.<GITHUB_RUN_NUMBER>`）进入 verify → AI gate → Candidate 流程；不直接发布或更新 `latest`；其他 Registry/鉴权/格式错误 fail-closed。
+  - Test Image 仅由 `push main` 或手动 `mode=test` 触发；不读旧 `:test` metadata；顺序 precheck → verify（组装/基础测试/构建）→ AI gate → 发布 `:test`。`pull_request` 仅 verify。（历史记录；D65 改为读取旧 `:test` metadata 仅作 AI 基线输入，不参与构建跳过，见上文 D65。）
+  - 手动 `candidate` 不比较 latest 镜像、不要求已有正式项目 Release；以 `upstream.lock` 为维护基线固定最新 Cloudflared stable，经 verify → AI gate → Candidate → Promote（`release-promotion` Environment 审批）→ 正式 Release/镜像验证 → `latest`。（历史；D64 已移除手动 `mode=candidate`。）
+  - `schedule`：先检查正式项目 Release（无则 `no_project_release` 跳过且不访问 GHCR/上游）；读取正式 `latest` 镜像 OCI metadata，`latest` 不存在则 `no_latest_image` 跳过镜像构建；存在且 upstream tag+SHA 与 Cloudflare 最新 stable 不同时以自动 RC 版本（`<project.version>-rc.<GITHUB_RUN_NUMBER>`）进入 verify → AI gate → Candidate 流程；不直接发布或更新 `latest`；其他 Registry/鉴权/格式错误 fail-closed。（历史；D64 已改为在 verify+AI gate 通过后直接发布跟随上游的镜像标签。）
   - 移除 `publish-latest` job 与手动 `mode=latest`；`latest` 仅由 `promote`/`recover` 的 `release` job 在 `release-promotion` Environment 审批后更新。
   - AI gate 输出枚举统一为 `PASS`/`BLOCKER`/`UNCERTAIN`，legacy `FAIL` 被拒绝；AI 输入增加项目介绍、补丁插入点列表与上游变更摘要，提示模型逐插入点检查依赖的上游接口/行为是否仍存在且兼容（所有外部数据仍按不可信证据处理）。
   - `verify` 增加 `auto` 模式候选版本校验（使用 precheck 生成的 `candidate_version`）。

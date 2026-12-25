@@ -226,6 +226,8 @@
 | TC-D1-ADM-07 | PD-19/D57 | 404/410 | 默认不缓存；无负缓存配置；再验证收到 404/410 立即逻辑注销旧对象（不采用 D9 两次确认） | 隐式负缓存或保留旧对象继续服务 |
 | TC-D1-ADM-08 | F-045 | GET 带 Body、Range、Upgrade | BYPASS | 缓存或消费 Body |
 
+> 2026-12-25：PD-06A 已实现并由 `cache/pd06a_invalidation_test.go`、`cache/pd06a_race_test.go`、`cache/pd06a_logging_test.go`、`cache/pd06a_store_test.go` 覆盖：TC-D1-ADM-03（`TestPD06AUnsafeMethodsInvalidateTargetURI`、`TestPD06AInvalidatesAllVariants`）、TC-D1-ADM-04（`TestPD06AUnsafeErrorResponsesDoNotInvalidate`）、TC-D1-ADM-05（`TestPD06AInvalidationScopedToTargetURI`），以及 generation/失效 token fence（`TestPD06AInvalidationFencesInFlightMISS`、`TestPD06AInvalidationFencesInFlightRevalidation`、`TestPD06AInvalidationFencesMISSBeforeWriteLease`、`TestPD06AInvalidationFencesInFlight304Refresh`、`TestPD06AInvalidationIsScopedToTargetBaseForInFlightMISS`、`TestPD06AInvalidationDuringRetireSuccessPath`、`TestPD06AInvalidationDuringRetireRollbackNeverResurrects`、`TestPD06AInvalidationWithActiveHitReader`、`TestPD06ASequenceOnlyRejectionRestoresExistingMetadata`）。TC-D1-ADM-06 保持 PD-06B 未实现（不扩展同源 `Location`/`Content-Location`）。
+
 ### 4.2 Store 与 MISS tee
 
 | ID | 决策 | 输入/步骤 | 期望 | 失败判定 |

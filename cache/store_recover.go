@@ -51,6 +51,17 @@ type store struct {
 	retiredLedger map[ledgerID]*ledgerRecord
 	storeFault    ledgerFault
 
+	// PD-06A invalidation fences. A miss captures the target base key's
+	// token before contacting the origin; commitStream rejects a write whose
+	// token is stale, closing the window before a write lease exists.
+	// invalidationSeq is the monotonic token source; baseInvalidation maps a
+	// base key hash to its last token. If the bounded map fills, the store
+	// switches to the global sequence to stay memory-bounded and fail-closed.
+	// Guarded by mu.
+	invalidationSeq          uint64
+	baseInvalidation         map[string]uint64
+	baseInvalidationOverflow bool
+
 	// Generation-fence reclamation candidates. Entries are only removed after
 	// every per-key reference and on-disk deletion retry has cleared.
 	generationReclaimCandidates []indexKey
