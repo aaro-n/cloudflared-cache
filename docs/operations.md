@@ -3,7 +3,7 @@
 > 配置字段见 `config-reference.md`；完整功能状态、验收证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
 > 部署形态：单个组装后的 cloudflared 二进制/容器，不增加 Nginx/Traefik/Souin。
 >
-> **当前状态（2026-12-25）：** 缓存核心、存储（T4a–T4f）、T5、T5b、T6 HIT + MISS singleflight、T7 条件再验证、F8 损坏检测、D55/F1 降级、CFG-006 配置接线均已实现并验收；D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）已实现，状态为 `Implemented / VPS Validation Pending`。Admin API/PURGE/BAN、Prometheus 完整指标、旧 `X-Cache`、周期性主动 PROBE、stale serving/后台刷新、`Cloudflare-CDN-Cache-Control` 注入、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，当前不提供，显式配置相关字段会按 D55 触发 `config_unsupported` 并禁用整个 Cache。真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，统一 pipeline 已于 2026-12-24 完成远程验证；2026-12-25 D63 取消 latest 自动更新与手动 latest 路径，`latest` 仅经正式 Release 的 `release-promotion` Environment 审批后更新；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描（`Pending`）。本文中标注“历史设计”的 Admin/指标段落仅作追溯，不是当前发行能力。
+> **当前状态（2026-12-25）：** 缓存核心、存储（T4a–T4f）、T5、T5b、T6 HIT + MISS singleflight、T7 条件再验证、F8 损坏检测、D55/F1 降级、CFG-006 配置接线均已实现并验收；D58 诊断可观测性（`X-Cloudflared-Cache` 三态标头与关键结构化日志）已实现，状态为 `Implemented / VPS Validation Pending`。Admin API/PURGE/BAN、Prometheus 完整指标、旧 `X-Cache`、周期性主动 PROBE、stale serving/后台刷新、`Cloudflare-CDN-Cache-Control` 注入、多架构、SBOM/cosign/SLSA 等产品功能已 `Abandoned`，当前不提供，显式配置相关字段会按 D55 触发 `config_unsupported` 并禁用整个 Cache。真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，统一 pipeline 已于 2026-12-24 完成远程验证；2026-12-25 D63 取消 latest 自动更新与手动 latest 路径，D64 重新确定：正式镜像由 `release: published` 触发 Candidate 并经 `release-promotion` Environment 审批后写入正式 tag 与 `latest`；`schedule` 仅在正式 Release 与 `latest` 镜像均存在、上游 stable 变化且 verify+AI gate 通过时直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签（不碰正式项目 tag/Release，不经过 Environment）；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描（`Pending`）。本文中标注“历史设计”的 Admin/指标段落仅作追溯，不是当前发行能力。
 
 ## 1. 构建
 
@@ -38,7 +38,7 @@ sha256sum -c checksums.sha256
 
 - 镜像仓库：`ghcr.io/aaro-n/cloudflared-cache`
 - 测试镜像：`ghcr.io/aaro-n/cloudflared-cache:test`
-- 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v0.1.0`（2026-12-23 发布并验证）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（仅经正式 Release 流程审批后更新；历史 D62 自动更新已由 D63 取消）
+- 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v0.1.0`（2026-12-23 发布并验证）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（正式发布经 `release-promotion` 审批后更新；D64 起 `schedule` 在上游 stable 变化且验证通过后可更新 latest 与组合标签，不碰正式项目 tag/Release）
 - GHCR 包页面：`https://github.com/users/aaro-n/packages/container/package/cloudflared-cache`
 
 镜像基于官方镜像固定 digest（按选定上游 tag 解析 `linux/amd64` RepoDigest），只替换二进制：
@@ -94,7 +94,7 @@ volumes:
 
 说明：
 
-- `v0.1.0` 已于 2026-12-23 发布；`:latest` 不具备不可变身份，仅经正式 Release 流程（`promote`/`recover` 的 `release` job，`release-promotion` Environment 审批）更新，不会由 `schedule` 自动更新。生产环境建议固定明确版本 tag/digest。
+- `v0.1.0` 已于 2026-12-23 发布；`:latest` 不具备不可变身份：正式发布经 `promote`/`recover` 的 `release` job（`release-promotion` Environment 审批）更新，D64 起 `schedule` 也可在正式 Release 与 `latest` 镜像存在且上游 stable 变化且 verify+AI gate 通过后直接更新 `latest` 及 `v<CF>-<PROJECT>`/时间戳标签（不创建正式项目 tag/Release）。生产环境建议固定明确版本 tag/digest。
 - 常用静态目录用上面的独立环境变量；需要多规则时改用 `TUNNEL_CACHE_RULES` JSON 或挂载独立 YAML 文件，规则来源不能混用（CFG-004）。
 - `grace`/`keep` 字段可配置，但 T8 stale serving/后台刷新已 `Abandoned`：过期对象不会被当作 stale 返回；`keep` 仅影响保留与淘汰。
 - 默认示例尊重 GoToSocial 的 `no-cache`；确认资源可公开共享后可显式设置 `ignore_origin_no_cache: true`（D24）。不要设置 `assume_public_media`、`allow_cookie_public`、`cloudflare_ttl`、`admin.enabled=true`、`metrics=true`（显式）、`probe.enabled=true`、`x_cache_header=true` 或显式 `stale.*`/`memory_index_budget`，否则按 D55 以 `config_unsupported` 禁用整个 Cache。

@@ -15,13 +15,15 @@
 >
 > 此前 2026-12-20 的 2C-0 顺序修订（正式 Release 先发布、再更新 `latest`）继续有效，但其中关于 `publication-progress-v1`/`publication-progress-v2`、审批证据、最终 evidence bundle、恢复/完成证据与双 ref 的内容均已被本修订删除或取代，仅作历史追溯。完整要求见 [`phase-2c-design-freeze.md`](phase-2c-design-freeze.md) 与 [`candidate-record-v1-design.md`](candidate-record-v1-design.md)。
 >
-> **D63 修正（2026-12-25，维护者明确授权，恢复 D59 关于自动触发不得写 `latest` 的限制）：** 所有活跃路径仍统一到单一 `.github/workflows/pipeline.yml`；test 镜像只由 `push main`/手动 `test` 触发（无 schedule、不读旧 `:test` metadata，顺序 precheck → AI gate → verify → 发布 `:test`）；自动更新与 `schedule` 需先存在正式项目 Release（首次发版允许手动 `mode=candidate` 在无正式 Release/`latest` 镜像时以 `upstream.lock` 为基线引导）；`schedule` 先检查正式项目 Release（无则跳过且不访问 GHCR/上游），有 Release 且 `latest` 上游 tag+SHA 变化时进入 AI gate → verify → Candidate 流程，**不得直接发布或更新 `latest`**；已移除 `publish-latest` 与 `mode=latest`；`latest` 只由 `promote`/`recover` 的 `release` job 经 `release-promotion` Environment 审批后更新；AI gate 输出仅 `PASS`/`BLOCKER`/`UNCERTAIN`。
+> **D64 修正（2026-12-25，修订 D63 第 2–4 条）：** 所有活跃路径仍统一到单一 `.github/workflows/pipeline.yml`；test 镜像只由 `push main`/手动 `test` 触发（无 schedule、不读旧 `:test` metadata，顺序 precheck → verify（组装/基础测试/构建）→ AI gate → 发布 `:test`）；正式发布以 Git tag `v<project.version>` 为标准且必须先有已发布正式 Release，`release: published`（Draft/Pre-release 跳过；正式 OCI tag 已存在则跳过）→ verify → AI gate → Candidate Pre-release，Promote 经 `release-promotion` Environment 审批后校验/补齐正式 OCI tag 与 Release 并更新 `latest`；移除手动 `mode=candidate`；`schedule` 解析最新正式项目 Release（`resolve-project-release.sh`），无正式 Release 则 `no_project_release` 跳过且不访问 GHCR/上游，无 `latest` 镜像则 `no_latest_image` 跳过，上游 tag+SHA 未变则 `skip_unchanged` 跳过，变化时固定最新上游 stable 与该正式 Release tag commit，经 verify → AI gate 通过后直接发布 `latest`、`v<CF>-<PROJECT>`、`v<CF>-<PROJECT>-<BUILD_TIME>`、`<BUILD_TIME>`（不创建正式项目 tag/Release、不经过 Environment，与 `release` 共享 `ghcr-latest-push` 互斥）；已移除 `publish-latest` 与 `mode=latest`；已发布 recovery 对 `latest` 只读校验不回滚；AI gate 输出仅 `PASS`/`BLOCKER`/`UNCERTAIN`。
+>
+> **历史：D63 修正（2026-12-25）** 已由 D64 修订第 2–4 条（手动 candidate、schedule 目标、latest 写入边界）；其余条款继续有效。
 >
 > **D62 修订补充（2026-12-24，历史；latest 自动更新条款已由 D63 取代）：**
 > 1. 所有活跃路径统一到单一 `.github/workflows/pipeline.yml`（原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 被取代）；legacy `release-image.yml` 继续隔离保留。
-> 2. 【历史，已被 D63 取代】`schedule` 检测到正式项目 Release 存在且 `latest` 镜像记录的 upstream tag/revision 与 Cloudflare 最新正式 stable 不同时，或手动 `mode=latest` 时，在经过基础测试与 AI gate 后自动构建并更新 `latest` 及四个标签；该 latest 分发路径不需要 `release-promotion` Environment 审批。
+> 2. 【历史，已被 D63/D64 取代】`schedule` 检测到正式项目 Release 存在且 `latest` 镜像记录的 upstream tag/revision 与 Cloudflare 最新正式 stable 不同时，或手动 `mode=latest` 时，在经过基础测试与 AI gate 后自动构建并更新 `latest` 及四个标签；该 latest 分发路径不需要 `release-promotion` Environment 审批。
 > 3. 正式项目发布（正式 OCI tag、Git project tag、GitHub Release）仍需 `promote`/`recover` 的 `release-promotion` Environment 人工审批；自动与非审批路径仍不得写正式项目 tag 或创建正式 Release。
-> 4. 历史冻结条款原文保留为追溯记录；latest 更新边界以 D63 为准（恢复 D59 的“自动触发不得写 latest”条款）。
+> 4. 历史冻结条款原文保留为追溯记录；latest 更新边界以 D64 为准（D63 恢复的“自动触发不得写 latest”条款由 D64 按新边界修订：schedule 仅在 verify+AI gate 通过后直接发布跟随上游的镜像标签，不得写正式项目 tag/Release）。
 
 ## 1. 版本身份分离
 
@@ -63,7 +65,7 @@
 - `.github/workflows/release-image.yml`（legacy）：**远程已禁用（P0-A 维护者确认的外部证据，本地只读审查无法独立核验）；本地文件按 2C-D7 保留，等待新流程远程验收后删除**。本地文件仍保留审查发现的 P1/P2 项（固定 Go `1.27.4`、门禁弱于测试镜像、schedule/dispatch 直接推送 `latest`、旧 tag 命名等），不再属于新正式路径；test-image / candidate-image / promote-release 不得调用它或 `image-identity.sh publish-release`，本地 P0-B 契约测试覆盖该隔离。
 - `.github/workflows/candidate-image.yml` 与 `.github/workflows/promote-release.yml`：本地实现与 `scripts/test-ci-release-workflow.sh` 离线契约测试已收口（Candidate 只发布 candidate tag/Pre-release，Promote 经 `release-promotion` Environment 复用 candidate digest、验证 immutable Release 后更新 `latest`）；真实 GitHub Actions / GHCR / Immutable Release 远程验收仍 Pending（O-3/O-6）。
 - `.github/workflows/upstream-check.yml` 与 `.github/workflows/ai-gate-check.yml`（2026-12-23 补充）：只读 schedule + main manual 检查；先要求本项目存在正式 Release，再只读 OCI manifest/index/config（不下载 layers）比较 upstream tag+SHA；变化时调用真实 Cloudflare Workers AI 兼容性 gate（Secrets/Variables 注入，异常统一 UNCERTAIN；PASS/FAIL 仅只读状态），不自动创建 Candidate、不触发 Promote、不写正式 tag/Release/latest；`ai-gate-check.yml` 为 manual-only 只读验证入口。设计见 `docs/review/upstream-watch-design.md`；真实 Actions/GHCR/Release 与真实 AI 调用远程验收 Pending。
-- **D63 统一 pipeline（2026-12-25，取代 D62 的 latest 自动更新边界）：** `.github/workflows/pipeline.yml` 包含 precheck/ai-gate/verify/publish/candidate/prepare/release；test 仅由 `push main`/手动 `test` 触发（无 schedule、不读旧 `:test` metadata），顺序 precheck → AI gate → verify → 发布 `:test`；自动更新与 `schedule` 需先存在正式项目 Release（首次发版允许手动 `mode=candidate` 在无正式 Release/`latest` 镜像时以 `upstream.lock` 为基线引导）；`schedule` 先检查正式项目 Release（无则跳过且不访问 GHCR/上游），有 Release 且 `latest` 上游 tag+SHA 变化时进入 AI gate → verify → Candidate 流程，**不直接发布或更新 latest**；已移除 `publish-latest` 与 `mode=latest`；`promote`/`recover` 的 `release` job 仍使用 `release-promotion` Environment，审批后才写正式 OCI/Git tag、Release 并更新 `latest`。离线契约由 `scripts/test-ci-pipeline.sh` 等覆盖。
+- **D64 正式发布入口与定时更新（2026-12-25，修订 D63 第 2–4 条）：** `.github/workflows/pipeline.yml` 包含 precheck/ai-gate/verify/publish/publish-upstream/candidate/prepare/release；test 仅由 `push main`/手动 `test` 触发（无 schedule、不读旧 `:test` metadata），顺序 precheck → verify（组装/基础测试/构建）→ AI gate → 发布 `:test`；`release: published`（Draft/Pre-release 跳过；正式 OCI tag 已存在则 `formal_image_exists` 跳过）经 verify → AI gate → Candidate Pre-release，Promote 经 `release-promotion` Environment 审批后写正式 OCI/Git tag、Release 并更新 `latest`；移除手动 `mode=candidate`；`schedule` 解析最新正式项目 Release，无 Release/无 `latest`/上游未变分别跳过，变化时经 verify → AI gate 通过后由 `publish-upstream` 直接发布 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签（无 Environment、无正式 tag/Release 写入，与 `release` 共享 `ghcr-latest-push` 互斥）；已移除 `publish-latest` 与 `mode=latest`。离线契约由 `scripts/test-ci-pipeline.sh`、`scripts/test-ci-resolve-release.sh` 等覆盖。
 
 ## 3. 统一构建与验证门禁
 
@@ -111,7 +113,7 @@
 ## 5. 测试 / RC / Stable 通道隔离
 
 1. `:test` 测试候选、RC 候选与正式 Stable 通道严格隔离；它们可以来自同一构建逻辑，但推送目标、tag 命名、审批与权限不同。
-2. 自动触发（`schedule`、`pull_request`、非审批路径的 `workflow_dispatch`、上游监视）**不得**写入 `latest`、任何正式项目 tag（`vX.Y.Z`）或创建正式 GitHub Release。
+2. 自动触发（`schedule`、`pull_request`、非审批路径的 `workflow_dispatch`、上游监视）**不得**写入任何正式项目 tag（`vX.Y.Z`）或创建正式 GitHub Release；D64 起 `schedule` 可在 verify+AI gate 通过后直接更新 `latest` 与跟随上游的镜像标签（D63 的“自动触发不得写 latest”限制由 D64 按新边界修订）。
 3. PR 触发只验证不推送（继续沿用现有 test workflow 行为）。
 4. 正式发布 job 使用独立权限与受保护 GitHub Environment（配置 required reviewers）；自动 workflow 不具备写正式 tag/`latest` 的权限。
 5. Candidate 仅允许从仓库 `main` 分支创建（`refs/heads/main`，且 workflow checkout commit 必须等于 `github.sha`）；非 main、ref 缺失/异常或 commit 不匹配必须在任何构建、上传、OCI push、Candidate Record 或 Pre-release 副作用前 fail-closed。

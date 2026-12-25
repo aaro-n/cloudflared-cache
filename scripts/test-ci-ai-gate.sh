@@ -220,11 +220,14 @@ result="$(run_and_validate "change summary")"
 if [ "$result" = "PASS" ] &&
 	jq -e '
 		(.input.messages[1].content | contains("TUN-test: sample change")) and
+		(.input.messages[1].content | contains("Project introduction")) and
+		(.input.messages[1].content | contains("Patch insertion points")) and
 		(.input.messages[1].content | contains("Project patched upstream files")) and
 		(.input.messages[1].content | contains("Project patches (excerpt)")) and
 		(.input.messages[1].content | contains("diff --git")) and
 		(.input.messages[1].content | contains("cmd/cloudflared/tunnel/cmd.go")) and
-		(.input.messages[0].content | contains("upstream change summary"))
+		(.input.messages[0].content | contains("upstream change summary")) and
+		(.input.messages[0].content | contains("insertion point"))
 	' "$CAP/request.json" >/dev/null 2>&1; then
 	ok "AI gate: upstream change summary injected into model input"
 else
@@ -587,7 +590,7 @@ aiw_block="$(workflow_ai_block "$AIW")"
 aiw_events="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$AIW" |
 	awk '/^  [A-Za-z_][A-Za-z0-9_-]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' | sort | tr '\n' ',' | sed 's/,$//')"
 aiw_perms="$(awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p && NF {gsub(/^[[:space:]]+/,""); print}' "$AIW" | sort | tr '\n' ';')"
-if [ "$aiw_events" = "pull_request,push,schedule,workflow_dispatch" ] && [ "$aiw_perms" = "contents: read;" ] &&
+if [ "$aiw_events" = "pull_request,push,release,schedule,workflow_dispatch" ] && [ "$aiw_perms" = "contents: read;" ] &&
 	printf '%s\n' "$aiw_block" | grep -q '^    permissions:$' &&
 	printf '%s\n' "$aiw_block" | grep -q 'contents: read' &&
 	! printf '%s\n' "$aiw_block" | grep -Eq ':[[:space:]]*write' &&

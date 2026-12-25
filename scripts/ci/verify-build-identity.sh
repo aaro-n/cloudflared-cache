@@ -4,26 +4,27 @@
 # publish jobs; read-only except for exporting verified identity env values.
 set -eu
 
-if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
-	echo "error: pipeline publish is only allowed from refs/heads/main (got '${GITHUB_REF:-}')" >&2
+EXPECTED_REF="${EXPECTED_GITHUB_REF:-refs/heads/main}"
+if [ "${GITHUB_REF:-}" != "$EXPECTED_REF" ]; then
+	echo "error: pipeline publish is only allowed from $EXPECTED_REF (got '${GITHUB_REF:-}')" >&2
 	exit 1
 fi
-DISPATCH_SHA="${GITHUB_SHA:-}"
+DISPATCH_SHA="${EXPECTED_PROJECT_COMMIT:-${GITHUB_SHA:-}}"
 case "$DISPATCH_SHA" in
-	'' | *[!0-9a-f]*) echo "error: GITHUB_SHA must be a full lowercase hexadecimal commit" >&2; exit 1 ;;
+	'' | *[!0-9a-f]*) echo "error: expected project commit must be a full lowercase hexadecimal commit" >&2; exit 1 ;;
 esac
 if [ "${#DISPATCH_SHA}" -ne 40 ] && [ "${#DISPATCH_SHA}" -ne 64 ]; then
-	echo "error: GITHUB_SHA must be a full lowercase hexadecimal commit" >&2
+	echo "error: expected project commit must be a full lowercase hexadecimal commit" >&2
 	exit 1
 fi
 if ! CHECKOUT_COMMIT="$(git rev-parse HEAD)"; then
 	echo "error: cannot resolve workflow checkout commit" >&2
 	exit 1
 fi
-if [ "$CHECKOUT_COMMIT" != "$DISPATCH_SHA" ]; then
-	echo "error: workflow checkout commit does not match dispatched GITHUB_SHA" >&2
-	exit 1
-fi
+	if [ "$CHECKOUT_COMMIT" != "$DISPATCH_SHA" ]; then
+		echo "error: workflow checkout commit does not match expected project commit" >&2
+		exit 1
+	fi
 MANIFEST_SHA="$(sha256sum build-manifest.json | awk '{print $1}')"
 if [ "$MANIFEST_SHA" != "${EXPECTED_MANIFEST_SHA256:-}" ]; then
 	echo "downloaded manifest SHA-256 mismatch" >&2

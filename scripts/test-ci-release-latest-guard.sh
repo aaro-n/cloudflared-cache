@@ -17,14 +17,18 @@ bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
 PW="$ROOT/.github/workflows/pipeline.yml"
 job_block() {
 	awk -v job="$1" '
-		$0 ~ "^  " job ":$" { p=1; next }
+		/^jobs:/ { in_jobs=1; next }
+		!in_jobs { next }
+		$0 == "  " job ":" { p=1; next }
 		p && /^  [^[:space:]]/ { exit }
 		p { print }
 	' "$2"
 }
 extract_job_step_full() {
 	awk -v job="$1" -v want="$2" '
-		$0 ~ "^  " job ":$" { injob=1; next }
+		/^jobs:/ { in_jobs=1; next }
+		!in_jobs { next }
+		$0 == "  " job ":" { injob=1; next }
 		injob && /^  [^[:space:]]/ { exit }
 		injob && /^      - name: / {
 			if (cap) exit
@@ -57,11 +61,18 @@ else
 	bad "promote release: latest recovery/write branch contract incomplete"
 fi
 release_conc="$(printf '%s\n' "$release_block" | awk '/^    concurrency:/{p=1;next} p && /^    [^[:space:]]/{exit} p && /group: ghcr-latest-push/{found=1} END{print found+0}')"
+publish_upstream_block="$(job_block publish-upstream "$PW")"
 if [ "$release_conc" = 1 ] &&
 	! grep -q '^  publish-latest:$' "$PW" &&
 	! grep -Fq "publish_target == 'latest'" "$PW" &&
-	! grep -Fq -- '-t "${IMAGE_NAME}:latest"' "$PW"; then
-	ok "promote release: sole latest writer is serialized and direct publish-latest is removed"
+	[ "$(grep -Fc -- '-t "${IMAGE_NAME}:latest"' "$PW")" = 1 ] &&
+	printf '%s\n' "$publish_upstream_block" | grep -Fq -- '-t "${IMAGE_NAME}:latest"' &&
+	printf '%s\n' "$publish_upstream_block" | grep -Fq "github.event_name == 'schedule'" &&
+	printf '%s\n' "$publish_upstream_block" | grep -Fq 'group: ghcr-latest-push' &&
+	! printf '%s\n' "$publish_upstream_block" | grep -q '^    environment:' &&
+	! printf '%s\n' "$publish_upstream_block" | grep -q 'contents: write' &&
+	printf '%s\n' "$release_block" | grep -Fq 'verify-published-latest'; then
+	ok "promote/upstream release: latest writers share ghcr-latest-push, direct publish-latest is removed, upstream schedule path is tag-only"
 else
 	bad "promote release: direct publish-latest path or release mutex missing"
 fi
@@ -95,7 +106,7 @@ rm -f "$CMD_DIR/record.log"
 if (cd "$CMD_DIR" && RUNNER_TEMP="$CMD_DIR/runner" FAKE_STATE="$CMD_DIR" \
 	IMAGE_REF="ghcr.io/example/repo@sha256:$DIG" \
 	LATEST_IMAGE_REF="ghcr.io/example/repo:latest" IMAGE_DIGEST="sha256:$DIG" \
-	PROJECT_VERSION=0.1.0 INITIAL_RELEASE_STATE=published \
+	PROJECT_VERSION=0.1.0 INITIAL_RELEASE_STATE=published MODE=recover \
 	sh latest.sh) >/dev/null 2>"$CMD_DIR/err"; then
 	if grep -q "verify-published-latest -source ghcr.io/example/repo@sha256:$DIG -latest ghcr.io/example/repo:latest -digest sha256:$DIG -candidate-version 0.1.0" "$CMD_DIR/record.log" &&
 		! grep -q 'update-latest' "$CMD_DIR/record.log"; then
@@ -105,6 +116,23 @@ if (cd "$CMD_DIR" && RUNNER_TEMP="$CMD_DIR/runner" FAKE_STATE="$CMD_DIR" \
 	fi
 else
 	bad "latest step: published recovery path failed: $(cat "$CMD_DIR/err")"
+fi
+# Manual Release-first promote: Release was published before its formal image,
+# so promote mode still applies the guarded update (and refuses rollback).
+rm -f "$CMD_DIR/record.log"
+if (cd "$CMD_DIR" && RUNNER_TEMP="$CMD_DIR/runner" FAKE_STATE="$CMD_DIR" \
+	IMAGE_REF="ghcr.io/example/repo@sha256:$DIG" \
+	LATEST_IMAGE_REF="ghcr.io/example/repo:latest" IMAGE_DIGEST="sha256:$DIG" \
+	PROJECT_VERSION=0.1.0 INITIAL_RELEASE_STATE=published MODE=promote \
+	sh latest.sh) >/dev/null 2>"$CMD_DIR/err"; then
+	if grep -q "update-latest -source ghcr.io/example/repo@sha256:$DIG -latest ghcr.io/example/repo:latest -digest sha256:$DIG -candidate-version 0.1.0" "$CMD_DIR/record.log" &&
+		! grep -q 'verify-published-latest' "$CMD_DIR/record.log"; then
+		ok "latest step: manual Release-first promote uses guarded update-latest"
+	else
+		bad "latest step: Release-first promote path arguments mismatch: $(cat "$CMD_DIR/record.log" 2>/dev/null)"
+	fi
+else
+	bad "latest step: Release-first promote path failed: $(cat "$CMD_DIR/err")"
 fi
 
 # --- Latest channel pre-push re-check script behavior ---

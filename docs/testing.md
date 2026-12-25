@@ -663,14 +663,15 @@ go run ./scripts/filesize/main.go
 
 ## 10. CI 与发布门禁（当前实现）
 
-当前仓库使用统一 `.github/workflows/pipeline.yml`（D63；取代 D62 的 latest 自动更新边界），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 远程已禁用、文件保留隔离待删除。主要路径：
+当前仓库使用统一 `.github/workflows/pipeline.yml`（D64；修订 D63 第 2–4 条），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 远程已禁用、文件保留隔离待删除。主要路径：
 
 | 任务 | 触发/位置 | 内容 |
 | --- | --- | --- |
-| `precheck` | 所有 pipeline 触发 | 解析事件/mode、按正式 Release/latest 状态决定 skip/build/AI，固定一次 upstream snapshot；`schedule` 无正式 Release 或 `latest` 上游 tag+SHA 未变时跳过；`auto` 生成自动 RC 版本 |
-| `ai-gate` | precheck 后（需要 AI 时，先于 verify） | 真实 Cloudflare Workers AI 兼容性门禁（输出仅 `PASS`/`BLOCKER`/`UNCERTAIN`，仅 `PASS` 继续，异常统一 `UNCERTAIN`） |
-| `verify` | ai-gate 通过后（需要构建时） | `scripts/verify.sh`：文件规模、决策校验、CI helper 测试、组装/commit 校验、Go 版本解析、补丁边界、构建、全包测试、cache race/vet 与二进制构建 |
+| `precheck` | 所有 pipeline 触发 | 解析事件/mode、固定一次 upstream snapshot；`release: published` 校验 tag/版本并生成自动 RC 版本（正式 OCI tag 已存在则 `formal_image_exists` 跳过）；`schedule` 无正式 Release 或无 `latest` 镜像时跳过；无正式 Release 的 schedule 不访问 GHCR/上游；已移除手动 `mode=candidate` |
+| `verify` | precheck 后（需要构建时） | `scripts/verify.sh`：文件规模、决策校验、CI helper 测试、组装/commit 校验、Go 版本解析、补丁边界、构建、全包测试、cache race/vet 与二进制构建 |
+| `ai-gate` | verify 通过后（需要 AI 时） | 真实 Cloudflare Workers AI 兼容性门禁（输入项目介绍、插入点与变更摘要；输出仅 `PASS`/`BLOCKER`/`UNCERTAIN`，仅 `PASS` 继续，异常统一 `UNCERTAIN`） |
 | `publish` | push main / manual test | 推送 `:test`；PR 只 verify 不发布；不读旧 `:test` metadata |
-| `candidate` / `prepare` / `release` | schedule auto / manual Candidate / promote / recover | Candidate Pre-release、验证与 `release-promotion` Environment 人工审批后的正式 OCI/Git tag、GitHub Release 与 `latest`；已移除 `publish-latest` 与 `mode=latest` |
+| `candidate` / `prepare` / `release` | release published / promote / recover | release event 经 verify+AI gate 后创建 Candidate Pre-release；`prepare` 自动运行，`release` 经 `release-promotion` Environment 人工审批后写正式 OCI/Git tag、GitHub Release 并更新 `latest`（已发布 recovery 只读校验不回滚；手动 Release-first promote 用 guarded `update-latest`） |
+| `publish-upstream` | schedule（上游变化） | verify+AI gate 通过后直接发布 `latest`、`v<CF>-<PROJECT>`、`v<CF>-<PROJECT>-<BUILD_TIME>`、`<BUILD_TIME>`；无 Environment、无 contents write、不创建正式项目 tag/Release；与 `release` 共享 `ghcr-latest-push` 互斥 |
 
-离线契约/行为测试由 `scripts/test-ci-*.sh` 覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程已于 2026-12-23 完成首次远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。
+离线契约/行为测试由 `scripts/test-ci-*.sh`（含 `test-ci-resolve-release.sh`）覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程已于 2026-12-23 完成首次远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证；D63/D64 修正仅本地离线测试，远程复验待执行；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。

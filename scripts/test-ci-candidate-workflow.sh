@@ -14,14 +14,14 @@ fi
 CW="$ROOT/.github/workflows/pipeline.yml"
 job_block() {
 	awk -v job="$1" '
-		$0 ~ "^  " job ":$" { p=1; next }
+		/^jobs:/ { in_jobs=1; next } in_jobs && $0 == "  " job ":" { p=1; next }
 		p && /^  [^[:space:]]/ { exit }
 		p { print }
 	' "$2"
 }
 extract_job_step_full() {
 	awk -v job="$1" -v want="$2" '
-		$0 ~ "^  " job ":$" { injob=1; next }
+		/^jobs:/ { in_jobs=1; next } in_jobs && $0 == "  " job ":" { injob=1; next }
 		injob && /^  [^[:space:]]/ { exit }
 		injob && /^      - name: / {
 			if (cap) exit
@@ -256,6 +256,8 @@ cand_run_step() {
 		GITHUB_RUN_ID="${GITHUB_RUN_ID:-$RUN_ID}" \
 		GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-$RUN_ATTEMPT}" \
 		GITHUB_REF="${GITHUB_REF-refs/heads/main}" \
+		EXPECTED_GITHUB_REF="${EXPECTED_GITHUB_REF-refs/heads/main}" \
+		RELEASE_TAG="${RELEASE_TAG-}" \
 		GITHUB_SHA="${GITHUB_SHA-$MANIFEST_COMMIT}" \
 		UPSTREAM_TAG="$(cand_env_or UPSTREAM_TAG "${UPSTREAM_TAG:-2026.12.2}")" \
 		CANDIDATE_VERSION="$(cand_env_or CANDIDATE_VERSION "${CANDIDATE_VERSION:-0.1.0-rc.1}")" \
@@ -354,7 +356,7 @@ else
 	ok "candidate gate: failing verify step short-circuits candidate publish chain"
 fi
 cand_reset
-if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1 &&
+if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1 &&
 	grep -Fq 'CANDIDATE_TAG=v0.1.0-rc.1' "$CAND/github_env" &&
 	grep -Fq 'candidate_version=0.1.0-rc.1' "$CAND/github_output"; then
 	ok "candidate validate: valid candidate_version accepted and tag derived"
@@ -362,7 +364,7 @@ else
 	bad "candidate validate: valid candidate_version rejected"
 fi
 cand_reset
-if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.7" cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>"$CAND/err" &&
+if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.7" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 EXPECTED_GITHUB_REF=refs/tags/v0.1.0 cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>"$CAND/err" &&
 	grep -Fq -- '--tag ghcr.io/example/repo:v0.1.0-rc.7' "$CAND/state/image-identity.log" &&
 	grep -Fq 'release create v0.1.0-rc.7' "$CAND/state/gh-release-create.log"; then
 	ok "candidate env: custom candidate version propagates through GITHUB_ENV to publish and Pre-release"
@@ -372,13 +374,13 @@ fi
 long_ok="0.1.0-rc.$(awk 'BEGIN{for(i=0;i<118;i++) printf "9"}')"
 long_bad="0.1.0-rc.$(awk 'BEGIN{for(i=0;i<119;i++) printf "9"}')"
 cand_reset
-if ( CANDIDATE_VERSION_INPUT="$long_ok" cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then
+if ( CANDIDATE_VERSION_INPUT="$long_ok" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then
 	ok "candidate validate: 127-character candidate_version accepted"
 else
 	bad "candidate validate: 127-character candidate_version rejected"
 fi
 cand_reset
-if ( CANDIDATE_VERSION_INPUT="$long_bad" cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then
+if ( CANDIDATE_VERSION_INPUT="$long_bad" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then
 	bad "candidate validate: oversized candidate_version accepted"
 elif cand_no_publish_calls; then
 	ok "candidate validate: oversized candidate_version fails closed"
@@ -388,7 +390,7 @@ fi
 cand_badver_fail=0
 for badver in '0.1.0-rc.0' '0.1.0-rc.01' '0.1.0-rc.x' '0.2.0-rc.1' '0.1.0'; do
 	cand_reset
-	if ( CANDIDATE_VERSION_INPUT="$badver" cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then
+	if ( CANDIDATE_VERSION_INPUT="$badver" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then
 		bad "candidate validate: invalid candidate_version accepted: $badver"
 		cand_badver_fail=1
 	elif ! cand_no_publish_calls; then
@@ -397,34 +399,33 @@ for badver in '0.1.0-rc.0' '0.1.0-rc.01' '0.1.0-rc.x' '0.2.0-rc.1' '0.1.0'; do
 	fi
 done
 [ "$cand_badver_fail" = 0 ] && ok "candidate validate: invalid candidate versions fail closed"
-# Candidate main-only dispatch guard: ref, sha and checkout must match before side effects.
+# Candidate release dispatch guard: release tag ref, release tag name, sha and checkout must match before side effects.
 CAND_BAD_SHA="$(printf '%040s' '' | tr ' ' b)"
 cand_ref_ok=1
-for badref in 'refs/heads/feature/test' 'refs/tags/v0.1.0' '' 'main'; do
-	cand_reset
-	if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF="$badref" cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
-		bad "candidate ref guard: non-main ref accepted: '$badref'"
-		cand_ref_ok=0
+for badref in 'refs/heads/feature/test' 'refs/heads/main' '' 'main' 'refs/tags/v0.2.0'; do cand_reset
+	if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF="$badref" RELEASE_TAG=v0.1.0 EXPECTED_GITHUB_REF=refs/tags/v0.1.0 cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
+		bad "candidate ref guard: non-release-tag ref accepted: '$badref'"; cand_ref_ok=0
 	elif ! cand_no_publish_calls; then
-		bad "candidate ref guard: non-main ref reached publish/prerelease: '$badref'"
-		cand_ref_ok=0
+		bad "candidate ref guard: non-release-tag ref reached publish/prerelease: '$badref'"; cand_ref_ok=0
 	fi
 done
-[ "$cand_ref_ok" = 1 ] && ok "candidate ref guard: only refs/heads/main accepted before side effects"
+[ "$cand_ref_ok" = 1 ] && ok "candidate ref guard: only refs/tags/v<project.version> accepted before side effects"
+cand_reltag_ok=1
+for badreltag in '' 'v0.1.0-rc.1' 'v0.2.0'; do cand_reset
+	if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG="$badreltag" EXPECTED_GITHUB_REF=refs/tags/v0.1.0 cand_run_step "$CAND_STEP_VALIDATE" ) >/dev/null 2>&1; then bad "candidate ref guard: release tag mismatch accepted: '$badreltag'"; cand_reltag_ok=0; fi
+done
+[ "$cand_reltag_ok" = 1 ] && ok "candidate ref guard: release event tag must match v<project.version>"
 cand_sha_ok=1
-for badsha in '' 'abc' 'ABCDEF0123456789ABCDEF0123456789ABCDEF01'; do
-	cand_reset
-	if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_SHA="$badsha" cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
-		bad "candidate sha guard: invalid GITHUB_SHA accepted: '$badsha'"
-		cand_sha_ok=0
+for badsha in '' 'abc' 'ABCDEF0123456789ABCDEF0123456789ABCDEF01'; do cand_reset
+	if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 EXPECTED_GITHUB_REF=refs/tags/v0.1.0 GITHUB_SHA="$badsha" cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
+		bad "candidate sha guard: invalid GITHUB_SHA accepted: '$badsha'"; cand_sha_ok=0
 	elif ! cand_no_publish_calls; then
-		bad "candidate sha guard: invalid GITHUB_SHA reached publish/prerelease: '$badsha'"
-		cand_sha_ok=0
+		bad "candidate sha guard: invalid GITHUB_SHA reached publish/prerelease: '$badsha'"; cand_sha_ok=0
 	fi
 done
 [ "$cand_sha_ok" = 1 ] && ok "candidate sha guard: missing or malformed GITHUB_SHA fails closed"
 cand_reset
-if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_SHA="$CAND_BAD_SHA" cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
+if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 EXPECTED_GITHUB_REF=refs/tags/v0.1.0 GITHUB_SHA="$CAND_BAD_SHA" cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
 	bad "candidate ref guard: checkout/GITHUB_SHA mismatch accepted"
 elif ! cand_no_publish_calls; then
 	bad "candidate ref guard: checkout/GITHUB_SHA mismatch reached publish/prerelease"
@@ -432,7 +433,7 @@ else
 	ok "candidate ref guard: checkout commit must match dispatched GITHUB_SHA"
 fi
 cand_reset
-if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" FAKE_GIT_REV_RC=1 cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
+if ( CANDIDATE_VERSION_INPUT="0.1.0-rc.1" GITHUB_REF=refs/tags/v0.1.0 RELEASE_TAG=v0.1.0 EXPECTED_GITHUB_REF=refs/tags/v0.1.0 FAKE_GIT_REV_RC=1 cand_run_chain "$CAND_STEP_VALIDATE" "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
 	bad "candidate ref guard: git rev-parse failure accepted"
 elif ! cand_no_publish_calls; then
 	bad "candidate ref guard: git rev-parse failure reached publish/prerelease"
@@ -440,12 +441,12 @@ else
 	ok "candidate ref guard: checkout resolution failure fails closed"
 fi
 cand_reset
-if ( GITHUB_REF="refs/heads/feature/test" cand_run_chain "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
-	bad "candidate identity guard: non-main candidate job accepted"
+if ( GITHUB_REF="refs/heads/feature/test" EXPECTED_GITHUB_REF=refs/tags/v0.1.0 cand_run_chain "$CAND_STEP_IDENTITY" "$CAND_STEP_PUBLISH" "$CAND_STEP_PRERELEASE" ) >/dev/null 2>&1; then
+	bad "candidate identity guard: mismatched ref candidate job accepted"
 elif ! cand_no_publish_calls; then
-	bad "candidate identity guard: non-main candidate job reached publish/prerelease"
+	bad "candidate identity guard: mismatched ref candidate job reached publish/prerelease"
 else
-	ok "candidate identity guard: candidate job independently rejects non-main refs"
+	ok "candidate identity guard: candidate job independently rejects mismatched refs"
 fi
 # Verify downloaded build identity: success and fail-closed identity checks.
 cand_reset

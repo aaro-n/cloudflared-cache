@@ -38,7 +38,7 @@ GO_RESOLVER="$ROOT/scripts/resolve-go-version.sh"
 PROJECT_VERSION_SCRIPT="$ROOT/scripts/project-version.sh"
 job_block() {
 	awk -v job="$1" '
-		$0 ~ "^  " job ":$" { p=1; next }
+		/^jobs:/ { in_jobs=1; next } in_jobs && $0 == "  " job ":" { p=1; next }
 		p && /^  [^[:space:]]/ { exit }
 		p { print }
 	' "$2"
@@ -92,11 +92,11 @@ tw_push_branches_of() {
 tw_events="$(tw_events_of "$TW")"
 tw_push_branches="$(tw_push_branches_of "$TW")"
 publish_block="$(job_block publish "$TW")"
-if [ "$tw_events" = "pull_request,push,schedule,workflow_dispatch" ] && [ "$tw_push_branches" = "main" ] &&
+if [ "$tw_events" = "pull_request,push,release,schedule,workflow_dispatch" ] && [ "$tw_push_branches" = "main" ] &&
 	! printf '%s\n' "$publish_block" | grep -qi 'schedule' &&
 	printf '%s\n' "$publish_block" | grep -Fq -- '-t "${IMAGE_NAME}:test"' &&
 	! printf '%s\n' "$publish_block" | grep -q ':latest'; then
-	ok "pipeline workflow: push(main)/PR/dispatch/schedule triggers; test publish never runs on schedule or writes latest"
+	ok "pipeline workflow: push(main)/PR/release/dispatch/schedule triggers; test publish never runs on schedule or writes latest"
 else
 	bad "pipeline workflow: unexpected triggers $tw_events push_branches=$tw_push_branches or test channel boundary invalid"
 fi
@@ -168,7 +168,7 @@ if grep -Fq 'EXPECTED_UPSTREAM_COMMIT=${{ steps.upstream.outputs.commit }}' "$CW
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go write' "$CW" &&
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go finalize' "$CW" &&
 	grep -Fq 'go run ./scripts/buildmanifest/main.go ./scripts/buildmanifest/strictjson.go verify' "$CW"; then ok "candidate workflow: fixed upstream snapshot, dynamic Go, unified verify gate and buildmanifest lifecycle"; else bad "candidate workflow: unified verify/build-input contract incomplete"; fi
-if [ "$(grep -Fc -- 'name: pipeline-build' "$CW")" = 3 ] &&
+if [ "$(grep -Fc -- 'name: pipeline-build' "$CW")" = 4 ] &&
 	grep -Fq 'manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}' "$CW" &&
 	grep -Fq 'binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}' "$CW" &&
 	grep -Fq 'base_image: ${{ steps.identity.outputs.base_image }}' "$CW" &&
@@ -204,7 +204,7 @@ awk '
 	}
 	END { exit !(d && e && a && g && v && c && b && w && bl && f && fv && id && up && d < e && e < a && a < g && g < v && v < c && c < b && b < w && w < bl && bl < f && f < fv && fv < id && id < up) }
 ' "$CW" || bad "candidate workflow: verify/build/manifest/identity/upload order not fail-closed"
-if grep -A8 'name: Precheck pipeline mode and upstream state' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' && grep -A3 'name: Re-check upstream for drift before push' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
+if grep -A12 'name: Precheck pipeline mode and upstream state' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}' && grep -A3 'name: Re-check upstream for drift before push' "$TW" | grep -Fq 'GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}'; then
 	ok "pipeline workflow: precheck and drift queries authenticate GitHub Releases API access"
 else
 	bad "pipeline workflow: upstream GitHub Releases API token missing"
@@ -239,7 +239,7 @@ top_perms() {
 	awk '/^permissions:/{p=1;next} p && /^[^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1"
 }
 job_perms() {
-	awk -v job="$2" '$0 ~ "^  " job ":" {b=1; next} b && /^    permissions:/{p=1; next} p && /^    [^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1" | sort | tr '\n' ';'
+	awk -v job="$2" '/^jobs:/{in_jobs=1; next} !in_jobs{next} $0 == "  " job ":" {b=1; next} b && /^    permissions:/{p=1; next} p && /^    [^[:space:]]/{exit} p{gsub(/^[[:space:]]+/,""); print}' "$1" | sort | tr '\n' ';'
 }
 if grep -Fq 'HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"' "$TW" && grep -Fq "'' | *[!0-9a-f]*)" "$TW" && grep -Fq 'if [ "${#HEX}" -ne 64 ]' "$TW" && grep -Fq 'invalid base image digest' "$TW" && grep -Fq 'HEX="${OUT#CLOUDFLARED_IMAGE=cloudflare/cloudflared@sha256:}"' "$RW" && grep -Fq "'' | *[!0-9a-f]*)" "$RW" && grep -Fq 'if [ "${#HEX}" -ne 64 ]' "$RW" && grep -Fq 'invalid base image digest' "$RW"; then
 	ok "workflows: strict single-line 64-hex base image output validation"

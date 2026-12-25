@@ -2,35 +2,39 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
-## 2026-12-25：D63 统一 pipeline 边界修正（本地验证）
+## 2026-12-25：D64 正式发布入口与定时更新边界（本地验证）
 
-- 项目基线：分支 `t6-integration`，HEAD `4edb22a` + 本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。本轮仅修改本地文件，未执行 Git 写操作或远端发布。
-- 目标与实现：恢复目标流程并新增 D63（Accepted，取代 D62 的 latest 自动更新边界）：
-  - Test Image 仅由 `push main` 或手动 `mode=test` 触发；不读旧 `:test` metadata；顺序 precheck → AI gate → verify → 发布 `:test`。
-  - 自动更新/`schedule` 需先存在正式项目 Release（`check-project-release.sh`）；首次发版例外：手动 `mode=candidate` 在无正式 Release/`latest` 镜像时以 `upstream.lock` 为基线引导（`read_latest_metadata_optional`），`schedule` 不参与首次引导；已有正式 Release 但 `latest` 镜像缺失（`registry reference not found`）时，`schedule`/手动 `candidate` 均以 `upstream.lock` 为基线继续，`schedule` 不执行 `skip_unchanged`，其他 Registry/鉴权错误继续 fail-closed；`schedule` 无正式 Release 时 `no_project_release` 跳过且不访问 GHCR/上游；有 Release 且 `latest` upstream tag+SHA 变化时以自动 RC 版本（`<project.version>-rc.<GITHUB_RUN_NUMBER>`）进入 AI gate → verify → Candidate 流程，不直接发布或更新 `latest`。
+- 项目基线：分支 `t6-integration`，HEAD `8ded9a6` + 未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。
+- 目标与实现（D64，修订 D63 第 2–4 条）：
+  - 正式发布以 Git tag `v<project.version>` 为标准且必须先有已发布正式 Release；`release: published` 触发 precheck（校验 tag/版本/ref/commit）→ verify → AI gate → Candidate Pre-release；Draft / Pre-release 事件跳过（`draft_release` / `prerelease_release`）；移除手动 `mode=candidate`。
+  - Promote 创建的 Release 会再次触发 `release: published`：precheck 在 release 模式检查正式 OCI tag `v<project.version>` 是否已存在，存在则 `formal_image_exists` 跳过；读取失败时 fail-closed。
+  - `schedule` 通过 `scripts/resolve-project-release.sh` 解析最新正式项目 Release（`vX.Y.Z`、非 draft/prerelease、按 `published_at` 选择，支持 lightweight/annotated tag；分页/格式/API 异常 fail-closed）：无正式 Release → `no_project_release` 跳过且不访问 GHCR/上游；读取正式 `latest` 镜像 OCI metadata，无 `latest` → `no_latest_image` 跳过；上游相同 → `skip_unchanged`；变化 → 固定最新上游 stable 与该正式 Release tag commit，经 verify → AI gate 通过后由 `publish-upstream` 直接发布 `latest`、`v<CF>-<PROJECT>`、`v<CF>-<PROJECT>-<BUILD_TIME>`、`<BUILD_TIME>`；不创建正式项目 tag/Release、不经过 Environment、不写 contents；与 `release` 共享 `ghcr-latest-push` 互斥并在写入前复查 latest channel 与上游漂移。
+  - `verify` 的 `candidate` checkout 与 `verify-build-identity` 使用 precheck 的 `project_ref`/`project_commit`；`verify-build-identity` 新增 `EXPECTED_GITHUB_REF`（release 事件为 `refs/tags/v<version>`，其他事件为 `refs/heads/main`）。
+  - 已发布 Release 的 `recover` 对 `latest` 只读校验（`verify-published-latest`，需 `MODE=recover`）；手动 Release-first 的 `promote` 使用 guarded `update-latest`；`release` 在已发布 Release 缺少正式 OCI tag 时允许从 candidate digest 补齐。
+  - 修复离线测试辅助：`job_block`/`job_perms`/步骤提取器仅从 `jobs:` 段开始匹配，避免把 `on.release` 触发器误当作 `release` job。
+- 更新文件：`.github/workflows/pipeline.yml`、`scripts/pipeline-precheck.sh`、`scripts/resolve-project-release.sh`、`scripts/ci/verify-build-identity.sh`、`scripts/test-ci-*.sh`、`scripts/verify.sh`、`docs/decisions.md`、`docs/README.md`、`docs/upstream-maintenance.md`、`docs/feature-status.md`、`docs/operations.md`、`docs/testing.md`、`docs/schedule.md`、`docs/architecture.md`、`docs/implementation-plan.md`、`docs/review/upstream-watch-design.md`、`docs/review/release-system-freeze.md`、`README.md`、`scripts/README.md`。
+- 执行的检查与结果：
+  - `sh scripts/test-ci-pipeline.sh`、`sh scripts/test-ci-resolve-release.sh`、`sh scripts/test-ci-ai-gate.sh`、`sh scripts/test-ci-upstream-watch.sh`、`sh scripts/test-ci-release-latest-guard.sh`、`sh scripts/test-ci-release-workflow.sh`、`sh scripts/test-ci-candidate-workflow.sh`、`sh scripts/test-ci-build-flow.sh`、`sh scripts/test-ci-scripts.sh`、`sh scripts/test-ci-upstream-selection.sh`：全部 OK。
+  - `GITHUB_RUN_NUMBER=16 ... VERIFY_SKIP_ASSEMBLE=1 ... sh scripts/verify.sh 2026.12.2`（fresh `.build/2026.12.2` 快照）：`verify OK (2026.12.2)`；`sh scripts/check-decisions.sh`：PASS；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`；`go run ./scripts/filesize/main.go`：`file-size OK`；`js-yaml` 解析 `pipeline.yml`/`release-image.yml`/`dependabot.yml`：OK；`git diff --check`：通过。
+- 状态与边界：本地实现、测试与文档完成；D64 流程尚未在真实 GitHub Actions 上复验；0.1.0 外部验收项仍为 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描）。
+
+## 2026-12-25：D63 pipeline 流程修正（本地验证，历史；第 2–4 条已由 D64 修订）
+
+- 项目基线：分支 `t6-integration`，包含本轮未提交工作区；保留既有未跟踪空文件 `failed` 不触碰。
+- 目标与实现（D63，取代 D62 的 latest 自动更新边界）：
+  - Test Image 仅由 `push main` 或手动 `mode=test` 触发；不读旧 `:test` metadata；顺序 precheck → verify（组装/基础测试/构建）→ AI gate → 发布 `:test`。`pull_request` 仅 verify。
+  - 手动 `candidate` 不比较 latest 镜像、不要求已有正式项目 Release；以 `upstream.lock` 为维护基线固定最新 Cloudflared stable，经 verify → AI gate → Candidate → Promote（`release-promotion` Environment 审批）→ 正式 Release/镜像验证 → `latest`。
+  - `schedule`：先检查正式项目 Release（无则 `no_project_release` 跳过且不访问 GHCR/上游）；读取正式 `latest` 镜像 OCI metadata，`latest` 不存在则 `no_latest_image` 跳过镜像构建；存在且 upstream tag+SHA 与 Cloudflare 最新 stable 不同时以自动 RC 版本（`<project.version>-rc.<GITHUB_RUN_NUMBER>`）进入 verify → AI gate → Candidate 流程；不直接发布或更新 `latest`；其他 Registry/鉴权/格式错误 fail-closed。
   - 移除 `publish-latest` job 与手动 `mode=latest`；`latest` 仅由 `promote`/`recover` 的 `release` job 在 `release-promotion` Environment 审批后更新。
-  - AI gate 输出枚举统一为 `PASS`/`BLOCKER`/`UNCERTAIN`，legacy `FAIL` 被拒绝（`ai-compatibility-gate.sh`、`ai-gate-validate.sh`、`ai-gate-lib.sh`、`upstream-watch.sh` 及对应离线测试）。
-  - `verify` job 增加 `auto` 模式的候选版本校验（使用 precheck 生成的 `candidate_version`）。
+  - AI gate 输出枚举统一为 `PASS`/`BLOCKER`/`UNCERTAIN`，legacy `FAIL` 被拒绝；AI 输入增加项目介绍、补丁插入点列表与上游变更摘要，提示模型逐插入点检查依赖的上游接口/行为是否仍存在且兼容（所有外部数据仍按不可信证据处理）。
+  - `verify` 增加 `auto` 模式候选版本校验（使用 precheck 生成的 `candidate_version`）。
 - 更新文件：`.github/workflows/pipeline.yml`、`scripts/pipeline-precheck.sh`、`scripts/ai-compatibility-gate.sh`、`scripts/ai-gate-validate.sh`、`scripts/ai-gate-lib.sh`、`scripts/upstream-watch.sh`、`scripts/test-ci-*.sh`、`docs/decisions.md`、`docs/README.md`、`docs/upstream-maintenance.md`、`docs/feature-status.md`、`docs/operations.md`、`docs/testing.md`、`docs/schedule.md`、`docs/architecture.md`、`docs/implementation-plan.md`、`docs/review/upstream-watch-design.md`、`docs/review/release-system-freeze.md`、`README.md`、`scripts/README.md`。
 - 执行的检查与结果：
-  - `sh scripts/test-ci-ai-gate.sh`：PASS
-  - `sh scripts/test-ci-upstream-watch.sh`：PASS
-  - `sh scripts/test-ci-pipeline.sh`：PASS（含 latest 镜像缺失不 skip、手动 candidate 缺失基线、非 missing Registry 错误 fail-closed）
-  - `sh scripts/test-ci-release-latest-guard.sh`：PASS
-  - `sh scripts/test-ci-release-workflow.sh`：PASS
-  - `sh scripts/test-ci-candidate-workflow.sh`：PASS
-  - `sh scripts/test-ci-build-flow.sh`：PASS（`pipeline-build` artifact 引用数由 4 更新为 3）
-  - `sh scripts/test-ci-scripts.sh`：PASS
-  - `sh scripts/test-ci-upstream-selection.sh`：PASS
-  - `node` js-yaml 解析 `pipeline.yml`/`release-image.yml`/`dependabot.yml`：均 OK
-  - `sh scripts/check-decisions.sh`：PASS（ADR supersession、ADR 统计等全部通过）
-  - `./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`
-  - `go run ./scripts/filesize/main.go`：`file-size OK`（31 个既有 warning，0 FAIL）
-  - `go test -count=1 scripts/decisioncheck/...`：PASS（`ok 0.019s`）
-  - `go -C scripts/candidaterecord test -count=1 ./...`：PASS（`ok 25.306s`）
-  - `.build/2026.12.2` 内 `go test -count=1 ./cache/...`：PASS（`ok 0.981s`；本轮未修改 `cache/`）
-  - `git diff --check`：通过
-- 状态与边界：本地实现与文档完成；D63 修正尚未在真实 GitHub Actions 上复验；0.1.0 外部验收项仍为 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描）。
+  - `sh scripts/test-ci-ai-gate.sh`、`sh scripts/test-ci-upstream-watch.sh`、`sh scripts/test-ci-pipeline.sh`、`sh scripts/test-ci-release-latest-guard.sh`、`sh scripts/test-ci-release-workflow.sh`、`sh scripts/test-ci-candidate-workflow.sh`、`sh scripts/test-ci-build-flow.sh`、`sh scripts/test-ci-scripts.sh`、`sh scripts/test-ci-upstream-selection.sh`：全部 PASS
+  - `GITHUB_RUN_NUMBER=16 GITHUB_ACTIONS=true ... VERIFY_SKIP_ASSEMBLE=1 ... sh scripts/verify.sh 2026.12.2`（fresh `.build/2026.12.2` 快照）：`verify OK (2026.12.2)`（含所有 helper 脚本测试、assembled snapshot、build、上游包测试、cache race/vet、binary）
+  - `sh scripts/check-decisions.sh`：PASS；`./scripts/check-patch-boundary.sh 2026.12.2`：`patch boundary OK`；`go run ./scripts/filesize/main.go`：`file-size OK`（31 个既有 warning，0 FAIL）
+  - `node` js-yaml 解析 `pipeline.yml`/`release-image.yml`/`dependabot.yml`：均 OK；`git diff --check`：通过
+- 状态与边界：本地实现、测试与文档完成；D63 本轮改动尚未在真实 GitHub Actions 上复验；0.1.0 外部验收项仍为 `Pending`（T13 GoToSocial `/assets` smoke、T13 `/fileserver` 零读写、D58 VPS 验证、漏洞扫描）。
 
 ## 2026-12-24：release-image 上游解析 GH_TOKEN 修复
 

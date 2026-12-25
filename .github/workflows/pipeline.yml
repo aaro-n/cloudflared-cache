@@ -1,32 +1,34 @@
 name: pipeline
 
-# Unified pipeline: precheck -> ai-gate -> verify (tests/build) -> publish.
-# Test image: push main or manual test only (never schedule or CF release
-# trigger); does not read/compare old :test metadata; never writes latest.
-# Formal image: requires an existing project Release; manual candidate or
-# schedule auto-detection enters AI -> verify -> Candidate Pre-release, then
-# the existing Promote flow with release-promotion Environment approval,
-# formal Release/image verification, and finally latest update. Schedule never
-# publishes or updates latest directly.
+# Unified pipeline: precheck -> verify (assemble/tests/build) -> ai-gate -> publish.
+# Test image: push main or manual test only; never writes latest.
+# Formal image (manual): a formal project Release (tag standard v<version>,
+# non-draft, non-prerelease) triggers Candidate -> Promote approval -> formal
+# image/latest. Unpublished/draft/prerelease Releases are skipped.
+# Schedule: latest formal Release must exist; latest image must exist; upstream
+# CF stable difference enters verify -> ai-gate -> publish upstream image tags
+# (latest + v<CF>-<PROJECT> + timestamps) without touching formal project tags.
 on:
   push:
     branches:
       - main
   pull_request:
+  release:
+    types:
+      - published
   workflow_dispatch:
     inputs:
       mode:
-        description: "test | candidate | promote | recover"
+        description: "test | promote | recover"
         required: true
         type: choice
         options:
           - test
-          - candidate
           - promote
           - recover
         default: test
       candidate_version:
-        description: "Candidate version <project.version>-rc.<N> (required for candidate/promote/recover)"
+        description: "Candidate version <project.version>-rc.<N> (required for promote/recover)"
         required: false
         type: string
         default: ""
@@ -65,6 +67,9 @@ jobs:
       latest_manifest_digest: ${{ steps.precheck.outputs.latest_manifest_digest }}
       latest_config_digest: ${{ steps.precheck.outputs.latest_config_digest }}
       latest_image_missing: ${{ steps.precheck.outputs.latest_image_missing }}
+      formal_image_exists: ${{ steps.precheck.outputs.formal_image_exists }}
+      project_ref: ${{ steps.precheck.outputs.project_ref }}
+      project_commit: ${{ steps.precheck.outputs.project_commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -88,6 +93,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_DRAFT: ${{ github.event.release.draft }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_READ_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USERNAME: ${{ github.actor }}
@@ -108,21 +116,21 @@ jobs:
             echo "- upstream: ${{ steps.precheck.outputs.upstream_tag }} @ ${{ steps.precheck.outputs.upstream_commit }}"
             echo "- baseline: ${{ steps.precheck.outputs.baseline_tag }} @ ${{ steps.precheck.outputs.baseline_sha }}"
             echo "- latest image missing: ${{ steps.precheck.outputs.latest_image_missing }}"
+            echo "- formal image exists: ${{ steps.precheck.outputs.formal_image_exists }}"
             echo "- candidate: ${{ steps.precheck.outputs.candidate_version }}"
+            echo "- project ref: ${{ steps.precheck.outputs.project_ref }} @ ${{ steps.precheck.outputs.project_commit }}"
             echo "- build time: ${{ steps.precheck.outputs.build_time }}"
           } >> "$GITHUB_STEP_SUMMARY"
   verify:
-    needs: [precheck, ai-gate]
-    if: |
-      always() &&
-      needs.precheck.result == 'success' &&
-      needs.precheck.outputs.need_build == 'true' &&
-      (needs.precheck.outputs.need_ai != 'true' || needs.ai-gate.result == 'success')
+    needs: precheck
+    if: needs.precheck.result == 'success' && needs.precheck.outputs.need_build == 'true'
     runs-on: ubuntu-latest
     # Validation is grouped per ref; it never pushes.
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: false
+    env:
+      PROJECT_COMMIT_EXPECTED: ${{ needs.precheck.outputs.project_commit }}
     outputs:
       manifest_sha256: ${{ steps.identity.outputs.manifest_sha256 }}
       binary_sha256: ${{ steps.identity.outputs.binary_sha256 }}
@@ -136,12 +144,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ needs.precheck.outputs.project_ref }}
           persist-credentials: false
 
       - name: Validate run identity
         run: |
           set -eu
-          DISPATCH_SHA="${GITHUB_SHA:-}"
+          DISPATCH_SHA="${PROJECT_COMMIT_EXPECTED:-${GITHUB_SHA:-}}"
           case "$DISPATCH_SHA" in
             '' | *[!0-9a-f]*) echo "error: GITHUB_SHA must be a full lowercase hexadecimal commit" >&2; exit 1 ;;
           esac
@@ -159,15 +168,17 @@ jobs:
           fi
 
       - name: Validate candidate version
-        if: needs.precheck.outputs.mode == 'candidate' || needs.precheck.outputs.mode == 'auto'
+        if: needs.precheck.outputs.mode == 'release'
         id: candidate
         env:
           CANDIDATE_VERSION_INPUT: ${{ inputs.candidate_version }}
           PRECHECK_CANDIDATE_VERSION: ${{ needs.precheck.outputs.candidate_version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -eu
-          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
-            echo "error: candidate build is only allowed from refs/heads/main (got '${GITHUB_REF:-}')" >&2
+          PROJECT_VERSION="$(./scripts/project-version.sh)"
+          if [ "${GITHUB_REF:-}" != "refs/tags/v${PROJECT_VERSION}" ] || [ "${RELEASE_TAG:-}" != "v${PROJECT_VERSION}" ]; then
+            echo "error: release candidate build requires release tag v${PROJECT_VERSION} (ref='${GITHUB_REF:-}' release='${RELEASE_TAG:-}')" >&2
             exit 1
           fi
           DISPATCH_SHA="${GITHUB_SHA:-}"
@@ -186,7 +197,6 @@ jobs:
             echo "error: workflow checkout commit does not match dispatched GITHUB_SHA" >&2
             exit 1
           fi
-          PROJECT_VERSION="$(./scripts/project-version.sh)"
           CANDIDATE_VERSION="${PRECHECK_CANDIDATE_VERSION:-$CANDIDATE_VERSION_INPUT}"
           case "$CANDIDATE_VERSION" in
             "$PROJECT_VERSION"-rc.*)
@@ -451,7 +461,7 @@ jobs:
           if-no-files-found: error
 
   ai-gate:
-    needs: precheck
+    needs: [precheck, verify]
     if: needs.precheck.outputs.need_build == 'true' && needs.precheck.outputs.need_ai == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -460,6 +470,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ needs.precheck.outputs.project_ref }}
           persist-credentials: false
 
       - name: Fetch read-only upstream change summary
@@ -529,6 +540,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ needs.precheck.outputs.project_ref }}
           persist-credentials: false
 
       - name: Set up Go
@@ -556,6 +568,7 @@ jobs:
           EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
           EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
           EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
+          EXPECTED_PROJECT_COMMIT: ${{ needs.precheck.outputs.project_commit }}
           PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: ./scripts/ci/verify-build-identity.sh
 
@@ -640,13 +653,149 @@ jobs:
       - name: Note skipped push
         if: steps.drift.outputs.should_push != 'true' || steps.tip.outputs.ok != 'true'
         run: echo "Push skipped (upstream drift or branch tip advanced; see drift/tip step logs). The next run will rebuild." >> "$GITHUB_STEP_SUMMARY"
+  publish-upstream:
+    needs: [precheck, verify, ai-gate]
+    if: |
+      needs.precheck.outputs.publish_target == 'upstream' &&
+      needs.precheck.outputs.need_build == 'true' &&
+      github.event_name == 'schedule'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    env:
+      BUILD_TIME: ${{ needs.precheck.outputs.build_time }}
+    # Serialize writes to the rolling latest channel with formal releases.
+    concurrency:
+      group: ghcr-latest-push
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.precheck.outputs.project_ref }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ needs.verify.outputs.go_version }}
+          cache: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Download binary and manifest
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: pipeline-build
+          path: .
+
+      - name: Make binary executable
+        run: chmod +x cloudflared-linux-amd64
+
+      - name: Verify downloaded build identity
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+          EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
+          EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
+          EXPECTED_PROJECT_COMMIT: ${{ needs.precheck.outputs.project_commit }}
+          PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: ./scripts/ci/verify-build-identity.sh
+
+      - name: Re-check latest channel state
+        id: latestguard
+        env:
+          EXPECTED_LATEST_MANIFEST_DIGEST: ${{ needs.precheck.outputs.latest_manifest_digest }}
+        run: ./scripts/ci/check-latest-channel.sh
+
+      - name: Re-check upstream for drift before push
+        id: drift
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/ci/check-upstream-drift.sh
+
+      - name: Build local upstream image
+        run: |
+          set -eu
+          case "$BUILD_TIME" in
+            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
+            *) echo "error: invalid build time: '$BUILD_TIME'" >&2; exit 1 ;;
+          esac
+          TAG_CF_PROJECT="v${UPSTREAM_TAG}-${PROJECT_VERSION}"
+          TAG_CF_PROJECT_TIME="v${UPSTREAM_TAG}-${PROJECT_VERSION}-${BUILD_TIME}"
+          docker buildx build --platform linux/amd64 --load \
+            --build-arg CLOUDFLARED_IMAGE="$CLOUDFLARED_IMAGE" \
+            --build-arg UPSTREAM_TAG="$UPSTREAM_TAG" \
+            --build-arg UPSTREAM_SHA="$UPSTREAM_SHA" \
+            --build-arg PROJECT_SHA="$PROJECT_SHA" \
+            --build-arg PROJECT_VERSION="$PROJECT_VERSION" \
+            --build-arg PROJECT_SOURCE="$PROJECT_SOURCE" \
+            --build-arg BUILD_MANIFEST_SHA256="$BUILD_MANIFEST_SHA256" \
+            --build-arg BINARY_SHA256="$BINARY_SHA256" \
+            -t "${IMAGE_NAME}:latest" \
+            -t "${IMAGE_NAME}:${TAG_CF_PROJECT}" \
+            -t "${IMAGE_NAME}:${TAG_CF_PROJECT_TIME}" \
+            -t "${IMAGE_NAME}:${BUILD_TIME}" .
+
+      - name: Log in to GHCR
+        if: steps.latestguard.outputs.ok == 'true' && steps.drift.outputs.should_push == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Publish upstream image tags
+        id: publish
+        if: steps.latestguard.outputs.ok == 'true' && steps.drift.outputs.should_push == 'true'
+        run: |
+          set -eu
+          TAG_CF_PROJECT="v${UPSTREAM_TAG}-${PROJECT_VERSION}"
+          TAG_CF_PROJECT_TIME="v${UPSTREAM_TAG}-${PROJECT_VERSION}-${BUILD_TIME}"
+          OUT="$(./scripts/image-identity.sh publish \
+            --local-image "${IMAGE_NAME}:latest" \
+            --manifest build-manifest.json \
+            --manifest-sha256 "$BUILD_MANIFEST_SHA256" \
+            --source "$PROJECT_SOURCE" \
+            --binary cloudflared-linux-amd64 \
+            --tag "${IMAGE_NAME}:latest" \
+            --tag "${IMAGE_NAME}:${TAG_CF_PROJECT}" \
+            --tag "${IMAGE_NAME}:${TAG_CF_PROJECT_TIME}" \
+            --tag "${IMAGE_NAME}:${BUILD_TIME}" \
+            --out-record image-identity.json)"
+          DIGEST="${OUT#image_digest=}"
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "unexpected publish output: $OUT" >&2; exit 1 ;;
+          esac
+          echo "image_digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Verify upstream image identity bundle
+        if: steps.publish.outputs.image_digest != ''
+        run: ./scripts/ci/verify-image-bundle.sh
+
+      - name: Record published upstream image
+        if: steps.publish.outputs.image_digest != ''
+        run: |
+          {
+            echo "### upstream image published"
+            echo ""
+            echo "- project release tag: \`${{ needs.precheck.outputs.project_ref }}\`"
+            echo "- project commit: \`$PROJECT_SHA\`"
+            echo "- upstream tag: \`$UPSTREAM_TAG\`"
+            echo "- upstream commit: \`$UPSTREAM_SHA\`"
+            echo "- tags: \`latest\`, \`v${UPSTREAM_TAG}-${PROJECT_VERSION}\`, \`v${UPSTREAM_TAG}-${PROJECT_VERSION}-${BUILD_TIME}\`, \`${BUILD_TIME}\`"
+            echo "- digest: \`${{ steps.publish.outputs.image_digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Note skipped upstream push
+        if: steps.latestguard.outputs.ok != 'true' || steps.drift.outputs.should_push != 'true'
+        run: echo "Upstream push skipped (latest channel changed or upstream moved during build; see guard/drift logs)." >> "$GITHUB_STEP_SUMMARY"
   candidate:
     needs: [precheck, verify, ai-gate]
     if: |
       needs.precheck.outputs.publish_target == 'candidate' &&
       needs.precheck.outputs.need_build == 'true' &&
-      (github.event_name == 'schedule' ||
-        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+      github.event_name == 'release'
     # Only the candidate publish job gets contents/packages write.
     permissions:
       contents: write
@@ -662,6 +811,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ needs.precheck.outputs.project_ref }}
           persist-credentials: false
 
       - name: Set up Go
@@ -689,6 +839,8 @@ jobs:
           EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
           EXPECTED_BINARY_SHA256: ${{ needs.verify.outputs.binary_sha256 }}
           EXPECTED_BASE_IMAGE: ${{ needs.verify.outputs.base_image }}
+          EXPECTED_PROJECT_COMMIT: ${{ needs.precheck.outputs.project_commit }}
+          EXPECTED_GITHUB_REF: ${{ needs.precheck.outputs.project_ref }}
           PROJECT_SOURCE: ${{ github.server_url }}/${{ github.repository }}
         run: ./scripts/ci/verify-build-identity.sh
 
@@ -1428,18 +1580,30 @@ jobs:
           set -eu
           if [ "$RELEASE_STATE" = "published" ]; then
             RAW="$RUNNER_TEMP/formal-tag-raw-manifest.json"
-            if ! docker buildx imagetools inspect --raw "$FORMAL_IMAGE_REF" > "$RAW"; then
-              echo "error: formal OCI tag is missing or unreadable: $FORMAL_IMAGE_REF" >&2
-              exit 1
-            fi
-            RAW_SIZE="$(wc -c < "$RAW" | tr -d ' ')"
-            MEDIA_TYPE="$(go run ./scripts/imageidentity/main.go verify-raw-manifest \
-              -raw-manifest "$RAW" \
-              -tag "$FORMAL_IMAGE_REF" \
-              -expected-digest "$IMAGE_DIGEST" \
-              -expected-size "$RAW_SIZE")"
-            if [ "$MEDIA_TYPE" != "$IMAGE_MEDIA_TYPE" ]; then
-              echo "error: formal OCI tag media type mismatch" >&2
+            RAW_ERR="$RUNNER_TEMP/formal-tag-inspect.err"
+            if docker buildx imagetools inspect --raw "$FORMAL_IMAGE_REF" > "$RAW" 2>"$RAW_ERR"; then
+              RAW_SIZE="$(wc -c < "$RAW" | tr -d ' ')"
+              MEDIA_TYPE="$(go run ./scripts/imageidentity/main.go verify-raw-manifest \
+                -raw-manifest "$RAW" \
+                -tag "$FORMAL_IMAGE_REF" \
+                -expected-digest "$IMAGE_DIGEST" \
+                -expected-size "$RAW_SIZE")"
+              if [ "$MEDIA_TYPE" != "$IMAGE_MEDIA_TYPE" ]; then
+                echo "error: formal OCI tag media type mismatch" >&2
+                exit 1
+              fi
+            elif grep -Eqi 'not found|manifest unknown|404|name unknown' "$RAW_ERR"; then
+              # A published Release may have been created manually before its
+              # formal OCI tag existed. Create the formal tag from the verified
+              # candidate digest; an existing tag with a different digest is
+              # still rejected below via the pinned verify path.
+              "$RUNNER_TEMP/candidaterecord" retag-formal \
+                -source "$IMAGE_REF" \
+                -target "$FORMAL_IMAGE_REF" \
+                -digest "$IMAGE_DIGEST"
+            else
+              cat "$RAW_ERR" >&2
+              echo "error: formal OCI tag is unreadable: $FORMAL_IMAGE_REF" >&2
               exit 1
             fi
           else
@@ -1632,6 +1796,18 @@ jobs:
           mkdir -p "$FINAL_ASSETS_DIR"
           ASSET_LINES="$(gh api --paginate --jq '.[] | "\(.id) \(.name)"' "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100")"
           printf '%s\n' "$ASSET_LINES" > "$RUNNER_TEMP/final-assets.txt"
+          if [ "$RELEASE_STATE" = "published" ]; then
+            if ! printf '%s\n' "$ASSET_LINES" | awk 'NF { found = 1 } END { exit !found }'; then
+              # Manual Release-first flow: the published Release has no frozen
+              # pipeline assets; Candidate Pre-release holds the verified bundle.
+              echo "published Release has no frozen assets; skipping Release asset validation"
+              {
+                echo "FINAL_ASSETS_DIR="
+                echo "PUBLICATION_RUN_ID=${GITHUB_RUN_ID}"
+              } >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
           ACTUAL_NAMES="$(awk 'NF {print $2}' "$RUNNER_TEMP/final-assets.txt" | sort)"
           EXPECTED_SORTED="$(printf '%s\n' $EXPECTED_NAMES | sort)"
           if [ "$ACTUAL_NAMES" != "$EXPECTED_SORTED" ]; then
@@ -1694,13 +1870,15 @@ jobs:
         run: |
           set -eu
           gh release verify "$FORMAL_TAG" --repo "$GITHUB_REPOSITORY"
-          for name in build-input-manifest-v2.json candidate-record-v2.json git-project-tag-pre-release.json checksums.sha256; do
-            if [ ! -f "$FINAL_ASSETS_DIR/$name" ]; then
-              echo "error: missing verified local Release asset: $name" >&2
-              exit 1
-            fi
-            gh release verify-asset "$FORMAL_TAG" "$FINAL_ASSETS_DIR/$name" --repo "$GITHUB_REPOSITORY"
-          done
+          if [ -n "${FINAL_ASSETS_DIR:-}" ]; then
+            for name in build-input-manifest-v2.json candidate-record-v2.json git-project-tag-pre-release.json checksums.sha256; do
+              if [ ! -f "$FINAL_ASSETS_DIR/$name" ]; then
+                echo "error: missing verified local Release asset: $name" >&2
+                exit 1
+              fi
+              gh release verify-asset "$FORMAL_TAG" "$FINAL_ASSETS_DIR/$name" --repo "$GITHUB_REPOSITORY"
+            done
+          fi
 
       - name: Re-verify Git project tag and record post-release audit
         env:
@@ -1743,7 +1921,7 @@ jobs:
       - name: Update latest OCI tag
         run: |
           set -eu
-          if [ "${INITIAL_RELEASE_STATE:-absent}" = "published" ]; then
+          if [ "${INITIAL_RELEASE_STATE:-absent}" = "published" ] && [ "${MODE:-}" = "recover" ]; then
             # Published Release recovery is read-only for the latest channel: it
             # verifies latest already equals this digest or points to a provably
             # newer formal release, and never rolls latest back.
@@ -1753,6 +1931,9 @@ jobs:
               -digest "$IMAGE_DIGEST" \
               -candidate-version "$PROJECT_VERSION"
           else
+            # Forward/guarded update also covers a manually published Release
+            # whose formal OCI tag or latest entry did not exist yet; the guard
+            # still refuses rollback to an older project version.
             "$RUNNER_TEMP/candidaterecord" update-latest \
               -source "$IMAGE_REF" \
               -latest "$LATEST_IMAGE_REF" \

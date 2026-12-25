@@ -669,14 +669,15 @@ fi
 uw_events="$(awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$UW" |
 	awk '/^  [A-Za-z_][A-Za-z0-9_-]*:/{k=$0; sub(/^  /,"",k); sub(/:.*/,"",k); print k}' |
 	sort | tr '\n' ',' | sed 's/,$//')"
-if [ "$uw_events" = "pull_request,push,schedule,workflow_dispatch" ]; then
-	ok "workflow contract: pipeline triggers push, pull_request, workflow_dispatch and schedule"
+if [ "$uw_events" = "pull_request,push,release,schedule,workflow_dispatch" ]; then
+	ok "workflow contract: pipeline triggers push, pull_request, release, workflow_dispatch and schedule"
 else
 	bad "workflow contract: pipeline events=$uw_events"
 fi
 if grep -A3 '^  push:' "$UW" | grep -Fq -- '- main' &&
-	! awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$UW" | grep -Eq '^  (pull_request_target|release|repository_dispatch):'; then
-	ok "workflow contract: push is main-only and no forbidden trigger is present"
+	grep -A3 '^  release:' "$UW" | grep -Fq -- '- published' &&
+	! awk '/^on:/{p=1;next} p && /^permissions:/{exit} p' "$UW" | grep -Eq '^  (pull_request_target|repository_dispatch):'; then
+	ok "workflow contract: push is main-only, release is published-only and no forbidden trigger is present"
 else
 	bad "workflow contract: push branch or forbidden trigger invalid"
 fi
@@ -689,17 +690,19 @@ else
 fi
 if ! grep -q '^  publish-latest:$' "$UW" &&
 	! grep -Fq "publish_target == 'latest'" "$UW" &&
+	grep -Fq "publish_target == 'upstream'" "$UW" &&
+	grep -Fq "github.event_name == 'schedule'" "$UW" &&
 	grep -Fq "publish_target == 'candidate'" "$UW" &&
-	grep -Fq "github.event_name == 'schedule'" "$UW"; then
-	ok "workflow contract: schedule enters Candidate flow and never publishes latest directly"
+	grep -Fq "github.event_name == 'release'" "$UW"; then
+	ok "workflow contract: schedule publishes upstream tags after verify+AI; formal Release event enters Candidate flow"
 else
 	bad "workflow contract: schedule latest publication boundary invalid"
 fi
 if [ ! -f "$ROOT/.github/workflows/upstream-check.yml" ] &&
 	grep -Fq './scripts/pipeline-precheck.sh' "$UW" &&
-	grep -Fq './scripts/check-project-release.sh' "$ROOT/scripts/pipeline-precheck.sh" &&
+	grep -Fq './scripts/resolve-project-release.sh' "$ROOT/scripts/pipeline-precheck.sh" &&
 	grep -Fq './scripts/detect-upstream.sh' "$ROOT/scripts/pipeline-precheck.sh"; then
-	ok "workflow contract: unified schedule invokes precheck with formal Release then upstream drift checks and Candidate target"
+	ok "workflow contract: unified schedule invokes precheck with formal Release resolution then upstream drift checks and upstream target"
 else
 	bad "workflow contract: unified schedule precheck or old workflow removal incomplete"
 fi

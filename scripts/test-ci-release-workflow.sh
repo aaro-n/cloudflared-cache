@@ -22,14 +22,18 @@ top_perms() {
 }
 job_block() {
 	awk -v job="$1" '
-		$0 ~ "^  " job ":$" { p=1; next }
+		/^jobs:/ { in_jobs=1; next }
+		!in_jobs { next }
+		$0 == "  " job ":" { p=1; next }
 		p && /^  [^[:space:]]/ { exit }
 		p { print }
 	' "$2"
 }
 job_perms() {
 	awk -v job="$1" '
-		$0 ~ "^  " job ":$" { b=1; next }
+		/^jobs:/ { in_jobs=1; next }
+		!in_jobs { next }
+		$0 == "  " job ":" { b=1; next }
 		b && /^  [^[:space:]]/ { exit }
 		b && /^    permissions:/ { p=1; next }
 		p && /^    [^[:space:]]/ { exit }
@@ -38,7 +42,9 @@ job_perms() {
 }
 extract_job_step_full() {
 	awk -v job="$1" -v want="$2" '
-		$0 ~ "^  " job ":$" { injob=1; next }
+		/^jobs:/ { in_jobs=1; next }
+		!in_jobs { next }
+		$0 == "  " job ":" { injob=1; next }
 		injob && /^  [^[:space:]]/ { exit }
 		injob && /^      - name: / {
 			if (cap) exit
@@ -94,10 +100,10 @@ if printf '%s\n' "$cand_events" | tr ',' '\n' | grep -Fxq 'workflow_dispatch' &&
 	! printf '%s\n' "$cand_on" | grep -Fq 'latest' &&
 	! printf '%s\n' "$cand_on" | grep -Eq 'upstream_(version|tag|commit)' &&
 	printf '%s\n' "$cand_block" | grep -Fq "publish_target == 'candidate'" &&
-	printf '%s\n' "$cand_block" | grep -Fq "github.event_name == 'schedule'" &&
-	printf '%s\n' "$cand_block" | grep -Fq "github.event_name == 'workflow_dispatch'" &&
-	printf '%s\n' "$cand_block" | grep -Fq "github.ref == 'refs/heads/main'"; then
-	ok "candidate workflow: manual main or schedule auto candidate; no direct latest mode"
+	printf '%s\n' "$cand_block" | grep -Fq "github.event_name == 'release'" &&
+	! printf '%s\n' "$cand_block" | grep -q '^    environment:' &&
+	printf '%s\n' "$cand_block" | grep -Fq 'name: Create candidate Pre-release with verified assets'; then
+	ok "candidate workflow: release published only; no direct latest mode or approval Environment at build"
 else
 	bad "candidate workflow: triggers/inputs/job gate allow non-manual candidate or upstream reselection"
 fi
@@ -258,7 +264,9 @@ prev=0
 while IFS= read -r name; do
 	[ -n "$name" ] || continue
 	line="$(awk -v want="$name" '
-		/^  release:$/ { inrel=1; next }
+		/^jobs:/ { injobs=1; next }
+		!injobs { next }
+		$0 == "  release:" { inrel=1; next }
 		inrel && /^  [^[:space:]]/ { exit }
 		inrel && /^      - name: / { sub(/^      - name: /, "", $0); if ($0==want) { print NR; exit } }
 	' "$PW")"

@@ -16,7 +16,9 @@ bad() { printf 'not ok - %s\n' "$1" >&2; fail=1; }
 
 extract_job_run() {
 	awk -v job="$1" -v want="$2" '
-		$0 ~ "^  " job ":$" { injob=1; next }
+		/^jobs:/ { in_jobs=1; next }
+		!in_jobs { next }
+		$0 == "  " job ":" { injob=1; next }
 		injob && /^  [^[:space:]]/ { exit }
 		injob && /^      - name: / {
 			if (cap) exit
