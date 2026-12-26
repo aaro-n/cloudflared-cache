@@ -2,6 +2,14 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-26：生产 Soak 起点记录（Pinepods + GoToSocial，两台）
+
+- 两台真实生产机部署本项目镜像（digest 钉定 `sha256:66551b4d…f33ed4d2`，revision `4b33524`；真实主机名已脱敏，见 soak 文档头部说明），进入 1-2 个月 soak。完整部署配置、实测数据、判读与欠账见 `docs/acceptance/soak-2026-12-26-pinepods-gts.md`。
+- Pinepods 生产机：warn=0；`/api/proxy/image` MISS→committed→HIT 全链路验证；发现五层拦截链（浏览器/CF 边缘/阿里 ESA cookie/会话/源站 gzip）导致命中率结构性偏低（0~4%）；全部容器重启经维护者确认为人工操作。
+- GoToSocial 生产机（选项 B：`local_ttl 1h` + `ignore_origin_no_cache`）：warn=0；真实联邦流量（signature 256 / authorization 135 / method 113 / upgrade 6）全部正确旁路、零误存——安全设计首次在真实联邦环境验证。发现并解决 CF 边缘竞争（Bypass Cache Rule 后 `client_conditional` 冻结 36 零新增）；`/fileserver` 302+private 不可缓存定论。
+- **当前阻塞（新发现，待实锤）**：identity 请求经 CF 后引擎看到的源站响应带压缩（`content_encoding_present` 1→4、committed=0），源站直连对 identity 不压缩、引擎原样转发请求头——推断 CF 边缘改写发往 tunnel 的请求 `Accept-Encoding`（与上文 2026-12-26 测试台条目"边缘统一改写 AE 为 gzip, br"方向一致）；判决实验为测试台 echo（mapping 回显源站实收 AE，测试台主机名见复现文档），对策为 CF Transform Rule 静态设 `Accept-Encoding: identity`（限该主机 `/assets*` 路径）。
+- 状态：T13 维持 Pending（`/assets` MISS→HIT 闭环阻塞于上述判决）；D58 维持 Implemented / VPS Validation Passed 待 soak 复核；本条目不改变任何 Accepted 状态。
+
 ## 2026-12-26：D58/CFG-010/CFG-011/D55/LIFE-002 首次 VPS 实机验证（27 项通过，证据待归档）
 
 - 执行方式与环境：维护者在 VPS 上按 AI 生成的脚本执行（AI 未远程连接 VPS）。链路：`test.8w.ee` → Cloudflare 边缘（NRT）→ 测试 Tunnel（token 注入）→ WireMock 3.13.2 源站容器（docker 网络直连）；容器 UID 65532（distroless nonroot）。完整可复现路径（全部命令/配置/实测反馈/修正史）见 `docs/acceptance/vps-repro-2026-12-26.md`。

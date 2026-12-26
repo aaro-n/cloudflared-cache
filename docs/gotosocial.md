@@ -227,3 +227,13 @@ curl -sSI https://social.example.com/fileserver/<account>/<type>/<size>/<file>
 | GTS-F4 | 媒体规则开启，缓存对象 TTL 已过，正常请求回源得到 404 | 不返回旧对象；主动 PROBE 的 404 连续确认用例已 Abandoned |
 | GTS-S1 | S3 模式 GET `/fileserver/...` | 302 旁路，不写盘，不跟随 |
 | GTS-B1 | GET `/api/v1/...` | BYPASS |
+
+## 11. 2026-12-26 生产 Soak 实测补充（生产实例，S3+CloudFront 形态；主机名已脱敏）
+
+本节为真实生产环境补充事实，不改变上述 Pending/Abandoned 状态；完整记录见 `docs/acceptance/soak-2026-12-26-pinepods-gts.md`。
+
+1. **源站行为与本文基线一致**（上游 main 2026-12-26 复核）：`/assets` = `no-cache` + 每文件 ETag（源站强 ETag，经 CF 后弱化 `W/`）；对 identity 请求无 `Content-Encoding`；`/fileserver` S3 模式 302 + `private`（GTS-S1 实测 BYPASS，不写盘）；带凭证 API 四重拦截（Bearer/`no-store`/gzip/私有数据）全部 BYPASS。
+2. **路由面核实**：全实例唯一静态挂载点为 `/assets`（含 themes/Fork-Awesome 字体/settings 面板 js/css）；帖子页显式 `no-store`。规则 `path_prefix: /assets` 即覆盖全部静态资源。
+3. **官方缓存建议对齐**（docs.gotosocial.org `advanced/caching/assets-media`）：assets `expires 5m` + `public`、fileserver `private, immutable` 1 周、且 fileserver 方案仅适用本地存储——与本文 §2/§3/§4 结论一致；soak 选项 B（`local_ttl 1h`）为官方 5 分钟建议的知情放宽（文件名不带哈希，陈旧窗口= TTL）。
+4. **新发现（阻塞 T13 闭环）**：CF 边缘默认缓存静态扩展名导致引擎被架空（PD-14 `client_conditional` 全旁路），需 CF Cache Rule Bypass 让位（已做，实证生效）；此后 identity 请求经 CF 后引擎看到的源站响应仍带压缩（`content_encoding_present`、committed=0）——推断 CF 改写发往 tunnel 的请求 `Accept-Encoding`，判决实验与对策见 soak 文档 §3.4。
+5. **安全旁路实证**：真实联邦流量（signature/authorization/method/upgrade，累计 763+ bypass）零误存，GTS-A2/B1/F1/S1 语义在真实环境成立。
