@@ -1,0 +1,21 @@
+/home/www/cf-cache/t6-sites.sh: 第 5 行：cd: /root/cf-cache: 没有那个文件或目录
+== 0. 准备 ==
+    准备完成
+== 1. 切换容器并验证启动（CFG-011 加载）===
+[PASS] cache configuration loaded rules=2 sources=standalone，无 cache_disabled
+== 2. 站点规则加载顺序（10-first 先于 20-second）===
+[PASS] /t6/site/a/*：MISS→HIT（10-first 生效；若 20-second 抢先会是 BYPASS）
+== 3. 禁用规则 = BYPASS（rule_disabled）===
+[PASS] /t6/site/b/*：BYPASS，独立日志文件含 reason=rule_disabled
+== 4. CFG-010 日志分离：docker logs vs 文件 ==
+[PASS] 文件(cache.log)有 store_ready/cache_request（JSON），docker logs 只有启动行——完全分离
+== 5. 负向：sites 目录缺失 → config_unreadable ==
+[PASS] reason=config_unreadable；200 透传、无状态头；Tunnel 继续（D55）
+== 6. 负向：站点文件未知字段 → config_invalid ==
+[PASS] reason=config_invalid（ttl≠local_ttl 被严格拒绝）
+== 7. 负向：站点目录含符号链接 → config_invalid ==
+[PASS] reason=config_invalid（符号链接被拒绝）
+== 8. 还原：回到 JSON 规则容器 ==
+2026-12-26T05:43:25Z INF cache store ready cleanup_failures=0 component=cache event=cache_store_ready objects=6 removed_bodies=0 removed_metadata=0 removed_temp=0 removed_trash=0 writable=true
+（tunnel-test 已恢复，tunnel-sites 已停止）
+===== 汇总：PASS=7 FAIL=0 =====

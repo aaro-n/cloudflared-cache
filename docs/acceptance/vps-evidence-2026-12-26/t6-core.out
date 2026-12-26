@@ -1,0 +1,21 @@
+== 0. journal 清零自检 ==
+[FAIL] reset 未生效（count=2）——后续计数全不可信
+== 1. ignore 差分对照（t6-strict，无 ignore_origin_no_cache）===
+[FAIL] strict：a=MISS b=MISS count=3 INM=2（期望 MISS/HIT/2/≥1）
+    （对照第 1 组：ignore=true 的规则同样场景源站 0 增量——差分即该选项语义）
+== 2. query 缓存键隔离 ==
+[FAIL] query：MISS/MISS/HIT count=4（期望 MISS/MISS/HIT/2）
+== 3. Cookie BYPASS ==
+[FAIL] Cookie：BYPASS count=5
+== 4. Authorization BYPASS ==
+[FAIL] Auth：BYPASS count=6
+== 5. POST BYPASS + PD-06A 失效 ==
+[FAIL] POST：p=BYPASS g1=MISS g2=HIT POSTcount=1 GETcount=7 inv=0
+== 6. no-store 不落盘 ==
+[FAIL] no-store：MISS/MISS count=2 ns=0
+== 7. 短 TTL 到期 → 条件再验证（含 35s 等待）===
+    TTL 内：MISS → HIT，源站 1 次；等待 35s……
+[FAIL] TTL：a=MISS b=HIT c=MISS n1=1 n2=3 INM=4 rv=0
+== 8. 日志金丝雀 ==
+[FAIL] 日志出现哨兵 2 次
+===== 汇总：PASS=0 FAIL=9 =====

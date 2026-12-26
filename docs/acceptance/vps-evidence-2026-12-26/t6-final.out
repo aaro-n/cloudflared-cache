@@ -1,0 +1,18 @@
+== 1. strict：304 合并命中 ==
+[PASS] 源站仅条件请求 1 次、304 合并后 HIT、日志 reason=revalidated
+== 2. short TTL：TTL 内 0 回源；到期条件验证 HIT ==
+    等待 35s……
+[PASS] TTL 内：HIT、0 回源
+[PASS] 到期：条件 1 次、304 合并 HIT（无 stale 直出）
+== 3. 容器重启持久化 ==
+[PASS] 重启后 cache_store_ready objects=5（≥1，恢复扫描完成）；GET 仍 HIT（增量 0）
+== 4. STATUS_HEADER=false：无诊断头、缓存仍命中 ==
+[PASS] 无 X-Cloudflared-Cache 头；源站增量 0（0=直接命中）——只关诊断头，缓存未受影响
+== 5. 只读缓存目录（空目录 + ro）降级 ==
+[PASS] reason=store_init_failed；请求 200 透传、无状态头、源站 +1；Tunnel 存活（LIFE-002）
+    恢复可写：objects=5（原缓存数据无损）
+== 6. Origin 宕机：Tunnel 存活与恢复 ==
+    origin 已恢复
+[PASS] 宕机：公网返回 502、容器存活、日志 cache_origin_error；恢复后 200 MISS
+compose 文件已还原（STATUS_HEADER=true、cache 卷 rw）
+===== 汇总：PASS=7 FAIL=0 =====

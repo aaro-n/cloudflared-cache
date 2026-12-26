@@ -1,0 +1,20 @@
+== 1. 重写三个 304 mapping（CL = 200 body 等长）==
+04-asset-304.json Content-Length: 16
+06-strict-304.json Content-Length: 13
+08-short-304.json Content-Length: 12
+== 2. 重启 WireMock（加载新 mapping + 清空 journal）==
+== 3. 直接条件请求：看 304 头是否变成等长 CL ==
+== 4. strict：304 合并命中 ==
+[FAIL] strict：h= 增量=0 rv=0（期望 HIT/1/≥1）
+== 5. short TTL：TTL 内 0 回源；到期后条件验证 HIT ==
+    等待 35s（TTL=30s）……
+[FAIL] TTL内：h= 增量=0
+[PASS] 到期后：条件请求 1 次、304 合并 HIT（非 stale 直出）
+== 6. 再验证日志 ==
+2026-12-26T05:35:10Z DBG cache revalidation 304 outcome cache_key_hash=3483602a23a5da2f component=cache event=cache_revalidate host=test.8w.ee reason=content_length_conflict result=304
+2026-12-26T05:35:10Z DBG cache revalidation 304 outcome cache_key_hash=3483602a23a5da2f component=cache event=cache_revalidate host=test.8w.ee reason=content_length_conflict result=304
+2026-12-26T05:36:51Z DBG cache revalidation origin request failed cache_key_hash=3483602a23a5da2f component=cache event=cache_revalidate host=test.8w.ee reason=origin_error result=origin_error
+2026-12-26T05:36:52Z DBG cache revalidation origin request failed cache_key_hash=ad6bdbe3bc008635 component=cache event=cache_revalidate host=test.8w.ee reason=origin_error result=origin_error
+2026-12-26T05:36:53Z DBG cache revalidation origin request failed cache_key_hash=ad6bdbe3bc008635 component=cache event=cache_revalidate host=test.8w.ee reason=origin_error result=origin_error
+2026-12-26T05:37:29Z DBG cache revalidation 304 outcome cache_key_hash=ad6bdbe3bc008635 component=cache event=cache_revalidate host=test.8w.ee reason=revalidated result=304
+===== 汇总：PASS=1 FAIL=2 =====

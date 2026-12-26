@@ -1,0 +1,6 @@
+revision=b7e9f145c4ced12df8cd20404c4b5c02890839f5
+upstream_tag=2026.12.2
+upstream_revision=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df
+binary_sha256=2a2a8b596cd229f3e4db8488ee59991d2488d8a0fde8715a7b088c0cb505a17b
+repo_digests=ghcr.io/aaro-n/cloudflared-cache@sha256:85580907a58c9a61bf6b304270d05096f21092bab052d6d40e227db184fef46e
+cloudflared version 2026.12.2 (built 2026-12-26-04:45 UTC cf.73fc76dfd2d2 cache.pipeline.b7e9f145c4ce)

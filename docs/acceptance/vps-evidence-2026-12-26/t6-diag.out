@@ -1,0 +1,56 @@
+== A. reset 端点探测 ==
+POST /__admin/requests/reset -> HTTP 404
+reset 后 journal 总条目: 17
+POST /__admin/requests/delete {urlPathPattern:.*} -> HTTP 404
+delete 后 journal 总条目: 17
+
+== B. 直接向源站发条件请求：304 的真实响应头 ==
+HTTP/1.1 304 Not Modified
+ETag: "t6-strict-v1"
+Matched-Stub-Id: 7cd90d45-0151-422e-87fa-1005f13f0f37
+Content-Length: 0
+
+
+== C. strict 干净实验（增量 + 日志）===
+前: 4
+第1次: MISS
+第2次: MISS
+后: 8（增量 4）
+
+== D. 再验证/未存储/失效日志（console 格式）===
+2026-12-26T05:31:31Z DBG cache revalidation 304 outcome cache_key_hash=3483602a23a5da2f component=cache event=cache_revalidate host=test.8w.ee reason=content_length_conflict result=304
+2026-12-26T05:31:34Z DBG cache target invalidated cache_key_hash=e2008811f1f479f8 component=cache event=cache_invalidate host=test.8w.ee reason=unsafe_method result=invalidated
+2026-12-26T05:31:35Z DBG origin response not stored cache_key_hash=ce2ee4cb26ff87c1 component=cache event=cache_response_not_stored host=test.8w.ee reason=no_store result=not_stored
+2026-12-26T05:31:35Z DBG origin response not stored cache_key_hash=ce2ee4cb26ff87c1 component=cache event=cache_response_not_stored host=test.8w.ee reason=no_store result=not_stored
+2026-12-26T05:32:11Z DBG cache revalidation 304 outcome cache_key_hash=ad6bdbe3bc008635 component=cache event=cache_revalidate host=test.8w.ee reason=content_length_conflict result=304
+2026-12-26T05:35:10Z DBG cache revalidation 304 outcome cache_key_hash=3483602a23a5da2f component=cache event=cache_revalidate host=test.8w.ee reason=content_length_conflict result=304
+2026-12-26T05:35:10Z DBG cache revalidation 304 outcome cache_key_hash=3483602a23a5da2f component=cache event=cache_revalidate host=test.8w.ee reason=content_length_conflict result=304
+
+== E. journal 逐条摘要（方法 URL [INM] [AE] -> 匹配状态）===
+GET /t6/strict/revalidate.txt AE=gzip, br -> 200
+GET /t6/strict/revalidate.txt INM="t6-strict-v1" AE=gzip, br -> 304
+GET /t6/strict/revalidate.txt AE=gzip, br -> 200
+GET /t6/strict/revalidate.txt INM="t6-strict-v1" AE=gzip, br -> 304
+GET /t6/strict/revalidate.txt INM="t6-strict-v1" -> 304
+GET /t6/short/ttl.txt AE=gzip, br -> 200
+GET /t6/short/ttl.txt INM="t6-short-v1" AE=gzip, br -> 304
+GET /t6/short/ttl.txt AE=gzip, br -> 200
+GET /t6/asset/nostore.txt AE=gzip, br -> 200
+GET /t6/asset/nostore.txt AE=gzip, br -> 200
+GET /t6/asset/cacheable.txt AE=gzip, br -> 200
+POST /t6/asset/cacheable.txt AE=gzip, br -> 200
+GET /t6/asset/cacheable.txt AE=gzip, br -> 200
+GET /t6/asset/cacheable.txt AE=gzip, br -> 200
+GET /t6/asset/cacheable.txt?v=2 AE=gzip, br -> 200
+GET /t6/asset/cacheable.txt?v=1 AE=gzip, br -> 200
+GET /t6/strict/revalidate.txt AE=gzip, br -> 200
+GET /t6/strict/revalidate.txt INM="t6-strict-v1" AE=gzip, br -> 304
+GET /t6/strict/revalidate.txt AE=gzip, br -> 200
+GET /t6/asset/cacheable.txt AE=gzip, br -> 200
+GET /t6/route-check.txt  -> 200
+GET /t6/asset/cacheable.txt  -> 200
+
+== F. 金丝雀命中行原文 ==
+220:2026-12-26T05:31:33Z DBG GET https://test.8w.ee/t6/asset/cacheable.txt HTTP/1.1 connIndex=0 content-length=0 event=1 headers={"Accept":["*/*"],"Accept-Encoding":["gzip, br"],"Cdn-Loop":["cloudflare; loops=1"],"Cf-Connecting-Ip":["<redacted>"],"Cf-Ipcountry":["JP"],"Cf-Ray":["<redacted>"],"Cf-Visitor":["{\"scheme\":\"https\"}"],"Cf-Warp-Tag-Id":["<redacted>"],"Cookie":["session=canarycookie7f3a"],"User-Agent":["curl/7.88.1"],"X-Forwarded-For":["<redacted>"],"X-Forwarded-Proto":["https"]} host=test.8w.ee ingressRule=0 originService=http://t6-origin:8080 path=/t6/asset/cacheable.txt
+223:2026-12-26T05:31:33Z DBG GET https://test.8w.ee/t6/asset/cacheable.txt HTTP/1.1 connIndex=2 content-length=0 event=1 headers={"Accept":["*/*"],"Accept-Encoding":["gzip, br"],"Authorization":["Bearer canaryauth7f3a"],"Cdn-Loop":["cloudflare; loops=1"],"Cf-Connecting-Ip":["<redacted>"],"Cf-Ipcountry":["JP"],"Cf-Ray":["<redacted>"],"Cf-Visitor":["{\"scheme\":\"https\"}"],"Cf-Warp-Tag-Id":["<redacted>"],"User-Agent":["curl/7.88.1"],"X-Forwarded-For":["<redacted>"],"X-Forwarded-Proto":["https"]} host=test.8w.ee ingressRule=0 originService=http://t6-origin:8080 path=/t6/asset/cacheable.txt
+（无输出＝无泄漏）

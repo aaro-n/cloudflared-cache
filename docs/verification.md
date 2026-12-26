@@ -13,8 +13,8 @@
 - 配置归因（三段）：A 任务书版 `ignore_origin_no_cache` 拼写正确；B VPS 初始版（任何修复前）规则 JSON 字段残缺（`gnore_origin_no_cache` 缺 i 与引号）+ compose `t6-origin` 重复定义，按 D55 会 `config_invalid` 禁用缓存、compose 无法解析，历史失败运行未留日志放「B 为历史根因」属高概率推断而非已确认事实；C 实测执行版（原规则逐字保留 + 2 条对照规则），27 项全部在 C 上执行。
 - 勘误（相对会话内总结报告）：HEAD 语义、path 前缀边界、private、Set-Cookie 不落盘、level=debug+继承静态 WARN 共 5 项当时未在 VPS 实际执行，已从清单撤下（底层行为由单元测试覆盖：`policy/head_semantics/response_admission/matcher/logging_config`）；清单重编为真实执行组成后仍为 27 项。Token 自检曾用占位符字面量 grep，无证明力，待真实自检。
 - 未覆盖/保持 Pending：T13 GoToSocial `/assets` 真实冒烟（本轮源站为 WireMock，不得混同）；日志轮转（`operations.md` §5.2）；多 AE 变体；Host 不匹配 BYPASS（需第二公网主机名）；`output=stderr`/`format=text` 变体。
-- 待归档：真实 Token 自检（方法见复现文档 §10，检查证据文件不含 Token）；取回六份证据文件（`t6-core/diag/304/final/sites.out` + `t6-image-identity.txt`）入库并逐项核对。
-- 状态建议：D58/CFG-010/CFG-011（本轮范围）与 D55/LIFE-002 的实机降级路径记为「VPS 实测通过（证据待归档）」；待上述待归档项完成并经维护者复核后再评估是否提升 Accepted。T13 维持 Pending。
+- 已归档（2026-12-26）：真实 Token 自检完成（getpass 方式，结果无命中，`t6-token-selfcheck.txt`）；七份证据文件（五份 `t6-*.out` + `t6-image-identity.txt` + 自检记录）已入库 `docs/acceptance/vps-evidence-2026-12-26/` 并逐项核对（27 项→证据映射见该目录 README；`t6-diag.out` 的客户端 IP/CF 连接标识入库前已脱敏，其余为原文；`t6-core.out`/`t6-304.out` 为历史首跑原件，其 FAIL 项均为脚本方法错误，翻案依据见复现文档 §8.2）。
+- 状态建议：D58/CFG-010/CFG-011（本轮范围）与 D55/LIFE-002 的实机降级路径记为「VPS 实测通过（证据已归档）」；待归档项已全部完成，是否提升 Accepted 由维护者复核决定。T13 维持 Pending。
 
 ## 2026-12-25：删除 legacy `release-image.yml` 与测试环境隔离修复
 
