@@ -2,6 +2,20 @@
 
 > 本文记录一次真实执行的本地验证命令与结果，不替代 CI、PR 检查或缓存功能验收。
 
+## 2026-12-26：D58/CFG-010/CFG-011/D55/LIFE-002 首次 VPS 实机验证（27 项通过，证据待归档）
+
+- 执行方式与环境：维护者在 VPS 上按 AI 生成的脚本执行（AI 未远程连接 VPS）。链路：`test.8w.ee` → Cloudflare 边缘（NRT）→ 测试 Tunnel（token 注入）→ WireMock 3.13.2 源站容器（docker 网络直连）；容器 UID 65532（distroless nonroot）。完整可复现路径（全部命令/配置/实测反馈/修正史）见 `docs/acceptance/vps-repro-2026-12-26.md`。
+- 镜像身份（已补验）：`ghcr.io/aaro-n/cloudflared-cache:test`，project revision `b7e9f145c4ced12df8cd20404c4b5c02890839f5`（= 本地 main HEAD，含 d0787d8 的 CFG-010/011）；upstream `2026.12.2` / `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df`；RepoDigest `sha256:85580907a58c9a61bf6b304270d05096f21092bab052d6d40e227db184fef46e`；`cloudflared version 2026.12.2 (built 2026-12-26-04:45 UTC cf.73fc76dfd2d2 cache.pipeline.b7e9f145c4ce)`。binary sha256 `2a2a8b59…a17b` 为镜像 label 声明值，未独立计算比对。
+- 源站请求计数：WireMock `__admin/requests/count` 增量法（该部署 `requests/reset`/`requests/delete` 均 404，journal 以重启源站容器清零）。
+- 27 项通过（逐项证据值见复现文档 §1，实测反馈见其 §6）：1 镜像身份；2 源站冒烟；3 启动三日志（`loaded rules=3 sources=env`、`store_ready writable=true`、无 `cache_disabled`）；4 公网路由+未匹配 BYPASS（`CF-Cache-Status: DYNAMIC`）；5 MISS；6 HIT 且 0 回源（`ignore_origin_no_cache` 实效）；7 DEBUG `cache_request`（key_hash 一致）；8 query 键隔离；9 Cookie BYPASS；10 Authorization BYPASS；11 POST BYPASS + PD-06A 失效（`cache_invalidate`）；12 no-store 不落盘；13 无 ignore 差分（每次 `If-None-Match`）；14 304 保守校验（源站 304 带 `Content-Length: 0` → `content_length_conflict` 拒合并、无条件回退）；15 304 合并命中（`reason=revalidated`）；16 TTL 内 0 回源；17 TTL 到期条件 304 HIT；18 重启持久化（objects=5、增量 0）；19 `STATUS_HEADER=false` 只关头；20 只读降级 `store_init_failed` + 数据无损恢复；21 Origin 宕机存活（502 + `cache_origin_error`）；22 金丝雀 cache 组件 0 泄漏；23 CFG-011 加载（rules=2 sources=standalone）；24 ASCII 顺序（10-first 先于 20-second）；25 禁用规则 BYPASS rule_disabled；26 CFG-010 日志分离（docker logs 仅启动行、`cache.log` 全 JSON engine 事件）；27 CFG-011 负向 ×3（`config_unreadable`/`config_invalid`×2，Tunnel 均继续 + 200 透传无状态头）。
+- 补验（2026-12-26 归档前）：镜像 RepoDigest/upstream 标签/version 输出已捕获（见上）；`cache_close` 日志 `grep -c` = 1，关闭摘要至少出现一次确认。
+- 环境/上游发现（不计为产品缺陷）：1. cloudflared 上游 debug 级请求转储输出完整请求头（含 Cookie/Authorization 值）与路径——结论：生产长期运行 info，debug 仅受控排障短期开启，期间日志按含敏感信息处理（cache 组件哨兵 0 泄漏只覆盖 `component=cache` 事件白名单，不覆盖进程整体；与 `operations.md` §5 边界声明一致）；2. CF 边缘将 Accept-Encoding 统一改写为 `gzip, br`（variant 稳定；多 AE 变体隔离因此无法经边缘验证）；3. WireMock 3.13.2 该部署无 journal 清零端点、304 默认 `Content-Length: 0`；4. 实测机器 docker-compose 为 standalone 形态。
+- 配置归因（三段）：A 任务书版 `ignore_origin_no_cache` 拼写正确；B VPS 初始版（任何修复前）规则 JSON 字段残缺（`gnore_origin_no_cache` 缺 i 与引号）+ compose `t6-origin` 重复定义，按 D55 会 `config_invalid` 禁用缓存、compose 无法解析，历史失败运行未留日志放「B 为历史根因」属高概率推断而非已确认事实；C 实测执行版（原规则逐字保留 + 2 条对照规则），27 项全部在 C 上执行。
+- 勘误（相对会话内总结报告）：HEAD 语义、path 前缀边界、private、Set-Cookie 不落盘、level=debug+继承静态 WARN 共 5 项当时未在 VPS 实际执行，已从清单撤下（底层行为由单元测试覆盖：`policy/head_semantics/response_admission/matcher/logging_config`）；清单重编为真实执行组成后仍为 27 项。Token 自检曾用占位符字面量 grep，无证明力，待真实自检。
+- 未覆盖/保持 Pending：T13 GoToSocial `/assets` 真实冒烟（本轮源站为 WireMock，不得混同）；日志轮转（`operations.md` §5.2）；多 AE 变体；Host 不匹配 BYPASS（需第二公网主机名）；`output=stderr`/`format=text` 变体。
+- 待归档：真实 Token 自检（方法见复现文档 §10，检查证据文件不含 Token）；取回六份证据文件（`t6-core/diag/304/final/sites.out` + `t6-image-identity.txt`）入库并逐项核对。
+- 状态建议：D58/CFG-010/CFG-011（本轮范围）与 D55/LIFE-002 的实机降级路径记为「VPS 实测通过（证据待归档）」；待上述待归档项完成并经维护者复核后再评估是否提升 Accepted。T13 维持 Pending。
+
 ## 2026-12-25：删除 legacy `release-image.yml` 与测试环境隔离修复
 
 - 背景与证据：legacy `.github/workflows/release-image.yml` 仍由 GitHub Actions schedule 触发（run `51764858493`，event `schedule`，commit `b7f534c`）；`check` job 判定 `skip=false`（`:latest` 不存在），`build` job 在 `verify.sh` 的 CI helper 测试阶段失败且未构建/推送。

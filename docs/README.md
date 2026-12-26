@@ -34,6 +34,7 @@
 | `schedule.md` | MVP/发布版范围、人员假设、person-day 排期、测试门禁与文件预算 | 排期计划 |
 | `testing.md` | 单元/集成/故障注入/性能测试与验收矩阵 | 测试基线 |
 | `verification.md` | 有日期的本地基线验证记录；不替代 CI/PR 证据 | 验证记录 |
+| `acceptance/vps-repro-2026-12-26.md` | 2026-12-26 VPS 实测完整复现记录：环境、全部命令/配置/脚本、实测反馈、错误与修正史、Token/证据安全（27 项，CFG-010/011 与 D58） | 验收证据（可复现） |
 | `operations.md` | Docker 部署、管理 API、指标、日志、升级、排障 | 运维基线 |
 | `upstream-maintenance.md` | 上游跟踪、补丁白名单、CI、分支、AI 边界 | 维护基线 |
 | `architecture-review/README.md` | 只读架构审查：RFC 标准、参考实现、标准库/库、cloudflared 接入与最小实现；不改决策 | 审查记录 |
