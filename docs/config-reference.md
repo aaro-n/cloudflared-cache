@@ -38,7 +38,7 @@ D43 的 CLI 字段层保留（CLI → env → 独立文件 → 主配置 → 默
 - 非法值由解析器返回错误；集成层按 D55 禁用 Cache 并 Warn（不得静默降级为“随便缓存”）。
 - `TUNNEL_CACHE_*` 与 `--cache-config` 在启动日志中脱敏。
 
-> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG`、CLI `--cache-config` 与主配置 `cache:` 段均已接入 `SetupWithSources`；独立文件空内容按 D43 视为 `{}`（`patches/0002-config.patch` 已生成并应用）；组装二进制已验证非法主配置 YAML 与顶层重复 `cache:` 键的 fail-fast 行为。配置接线与缓存运行时（HIT/存储读写、再验证）均已实现并验收（CFG-006 独立复审 `Accepted`，2026-12-17；状态见 [`feature-status.md`](feature-status.md)）。证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` 的 in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3；真实 CI/镜像/Release 验证已于 2026-12-23/24 完成（见 `feature-status.md` §4.2）。
+> 当前代码状态：环境变量、`TUNNEL_CACHE_RULES`/`_FILE`、`CLOUDFLARED_CACHE_CONFIG`、CLI `--cache-config` 与主配置 `cache:` 段均已接入 `SetupWithSources`；独立文件空内容按 D43 视为 `{}`（`patches/0002-config.patch` 已生成并应用）；组装二进制已验证非法主配置 YAML 与顶层重复 `cache:` 键的 fail-fast 行为。配置接线与缓存运行时（HIT/存储读写、再验证）均已实现并验收（CFG-006 独立复审 `Accepted`，2026-12-17；状态见 [`feature-status.md`](feature-status.md)）。证据边界：`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` 的 in-process 端到端测试受 CFG6 B-4（不新增上游测试文件）约束未加入仓库，保留为 P3；真实 CI/镜像/Release 验证历史记录为已于 2026-12-23/24 完成（见 `feature-status.md` §4.2；2026-12-25 对账待核实，见 §4.2a）。
 
 ## 2. 环境变量
 

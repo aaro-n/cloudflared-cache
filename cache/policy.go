@@ -57,6 +57,11 @@ type requestDecision struct {
 	key      baseKey
 	keyOK    bool
 
+	// forceRevalidate is set by a request-side "Cache-Control: no-cache"
+	// (RFC 9111 5.2.1.4, F-022): the request stays eligible, but a stored
+	// response must not be reused without successful revalidation.
+	forceRevalidate bool
+
 	// D42 request admission result, kept for the later variant-key stage.
 	acceptEncoding acceptEncoding
 	aeCanonical    string
@@ -115,12 +120,16 @@ func (e *Engine) evaluateRequest(req *http.Request) requestDecision {
 		decision.reason = reasonSignature
 		return decision
 	}
-	if noStore, invalid := requestCacheControl(req); invalid {
+	if noStore, noCache, invalid := requestCacheControl(req); invalid {
 		decision.reason = reasonRequestCacheControlInvalid
 		return decision
 	} else if noStore {
 		decision.reason = reasonRequestNoStore
 		return decision
+	} else if noCache {
+		// The request is still eligible (unlike no-store): lookup proceeds,
+		// but reuse of a stored response requires successful revalidation.
+		decision.forceRevalidate = true
 	}
 	if requestHasBody(req) {
 		decision.reason = reasonRequestBody
@@ -208,18 +217,19 @@ func headerHasToken(h http.Header, name, token string) bool {
 	return false
 }
 
-// requestCacheControl reports request-side no-store. A malformed field is
-// conservatively treated as invalid so the request bypasses.
-func requestCacheControl(req *http.Request) (noStore, invalid bool) {
+// requestCacheControl reports request-side no-store and no-cache. A
+// malformed field is conservatively treated as invalid so the request
+// bypasses.
+func requestCacheControl(req *http.Request) (noStore, noCache, invalid bool) {
 	values := req.Header.Values("Cache-Control")
 	if len(values) == 0 {
-		return false, false
+		return false, false, false
 	}
 	cc, err := parseCacheControl(values)
 	if err != nil {
-		return false, true
+		return false, false, true
 	}
-	return cc.NoStore, false
+	return cc.NoStore, cc.NoCache, false
 }
 
 // requestAcceptEncoding enforces D42 request admission: missing or empty AE

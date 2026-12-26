@@ -8,11 +8,12 @@
 - 当前阶段（2026-12-25）：项目范围已收敛。T1–T3d、D50、T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006、PD-06A 与身份链 ACC-2A（方案）/ACC-2B-1/2/3 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。
 - 当前状态：`Engine.RoundTrip` 已接入存储、MISS/HIT、singleflight 与条件再验证；真实 GitHub Actions / GHCR / Release 流程已于 2026-12-23（`v0.1.0`）完成远程验证（2026-12-24 的 D62 统一 pipeline 验证覆盖 push main 与 manual latest；2026-12-25 D64 重新界定正式发布入口与定时更新：正式镜像由 `release: published` 触发 Candidate 并经 Promote 审批，`schedule` 在正式 Release 与 `latest` 镜像存在且上游 stable 变化时直接发布跟随上游的镜像标签，不碰正式项目 tag/Release，不经过 Environment）；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）、D58 VPS 真实环境验证与漏洞扫描；外部采样执行不再属于 0.1.0 范围（非交付阻断）。**ACC-2B-4 运行实例身份验证已 `Abandoned`**（0.1.0 不需要验证部署后的 Docker 容器/文件系统；历史设计保留）。
 - 自动化状态：当前统一 workflow 为 `.github/workflows/pipeline.yml`（D64：正式发布以 Git tag `v<project.version>` 为标准且必须先有已发布正式 Release，`release: published`（Draft/Pre-release 跳过；正式 OCI tag 已存在时跳过）经 precheck → verify（组装/基础测试/构建）→ AI gate → Candidate Pre-release，再经手动 Promote 的 `release-promotion` Environment 审批写正式 OCI/Git tag、Release 并更新 `latest`；`push main`/手动 `test` 经 precheck → verify → AI gate 后只推 `:test`，旧 `:test` metadata 仅作 AI 基线输入（D65）、不写 latest，PR 只 verify；`schedule` 解析最新正式项目 Release，无正式 Release 则 `no_project_release` 跳过且不访问 GHCR/上游，无 `latest` 镜像则 `no_latest_image` 跳过，上游 tag+SHA 未变则 `skip_unchanged` 跳过，变化经 verify → AI gate 后直接发布跟随上游的 `latest`、`v<CF>-<PROJECT>`、时间戳标签，不创建正式项目 tag/Release、不经过 Environment；`promote`/`recover` 仍受 `release-promotion` 审批，已发布 recovery 对 `latest` 只读；已移除 `publish-latest`、`mode=latest` 与 `mode=candidate`）；原 `test-image.yml`、`candidate-image.yml`、`promote-release.yml`、`upstream-check.yml`、`ai-gate-check.yml` 已由统一 pipeline 取代；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）；每日自动上游同步 PR 已 `Abandoned`；AI 兼容性 gate 已接入真实 Cloudflare Workers AI（Secrets/Variables 注入，输出仅 PASS/BLOCKER/UNCERTAIN，异常统一 UNCERTAIN，仅 PASS 继续）；漏洞扫描仍为 `Pending`；真实 GitHub Actions、GHCR 构建/推送/Digest、Candidate → Promote → Immutable Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证（runs 51378308090 / 51378328818 / 51379496933 / 51381240541 / 51383614485 / 51384616707）；D64 流程为本地实现与离线测试，远程复验待执行。
-- 0.1.0 准入：`Blocked`（功能验收已完成；发布交付验证已于 2026-12-23 完成；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）与 D58 VPS 真实环境验证；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件）；完整范围、状态定义与证据见 [`docs/feature-status.md`](docs/feature-status.md)。
+- 0.1.0 准入：`Blocked`（功能验收已完成；发布交付验证历史记录为 2026-12-23 完成，但 **2026-12-25 状态对账发现远端无 Release/无 tag（Releases API 为空、`v0.1.0` 404、schedule 输出 `no_project_release`），该组远程发布声明降级为 `Blocked（待核实）`**，需维护者提供远端证据；仍待 T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）与 D58 VPS 真实环境验证；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件）；完整范围、状态定义与证据见 [`docs/feature-status.md`](docs/feature-status.md) §4.2a。
+- **2026-12-25 发布状态对账（BLOCKED / EXTERNAL VERIFICATION REQUIRED）**：本文件及 operations/docs-README/feature-status 中“2026-12-23 完成首次 `v0.1.0` 正式发布（Immutable Release、digest `sha256:e8e0d414…` 等）”的声明与当前远端可见状态不一致，本地 `docs/verification.md` 亦无对应记录；有远端佐证的仅为 push main run `51781017954`（precheck→verify→AI gate→test 镜像路径）与 schedule run `51771266887`（`no_project_release` 跳过）。待维护者核实（详见 `docs/feature-status.md` §4.2a）后统一修正；在此之前不得将正式发布表述为已完成。
 - 维护基线（D51）：`cloudflared 2026.12.0`（commit `735442ba3f83806cb7e9c350d94b1b3904de1638`，Go `1.27.4`）；D59/D61 起 CI/发布固定最新已正式发布 stable（`v0.1.0` 构建快照为 `2026.12.2` / Go `1.27.5`），`upstream.lock` 仅作维护基线。
 - 容器镜像地址（GHCR）：`ghcr.io/aaro-n/cloudflared-cache`
   - 测试镜像（已发布）：`ghcr.io/aaro-n/cloudflared-cache:test`
-  - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（`v0.1.0` 已于 2026-12-23 发布）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（仅经正式 Release 流程审批后更新）
+  - 正式镜像：`ghcr.io/aaro-n/cloudflared-cache:v<project.version>`（历史记录称 `v0.1.0` 已于 2026-12-23 发布，**2026-12-25 对账待核实，见上方发布状态对账**）与 `ghcr.io/aaro-n/cloudflared-cache:latest`（仅经正式 Release 流程审批后更新）
   - GHCR 包页面：`https://github.com/users/aaro-n/packages/container/package/cloudflared-cache`
 
 ## 文档导航
@@ -65,7 +66,7 @@
 | 初始目标 | GoToSocial：`/assets/*` 缓存；`/api/*` 等绕过；`/fileserver/*` 默认关闭 |
 | Cloudflare 头 | 可选注入 `Cloudflare-CDN-Cache-Control`，默认关闭（已 Abandoned，不实现） |
 | 资源预算 | 先按 128 MB 总 RSS 设计；32 MB 不作为稳定目标 |
-| 上游维护 | 独立缓存引擎 + 薄补丁层 + 组装脚本；自动上游同步 PR 已 Abandoned；真实 CI/GHCR/Release 已验证（2026-12-23/24）；漏洞扫描仍为 Pending |
+| 上游维护 | 独立缓存引擎 + 薄补丁层 + 组装脚本；自动上游同步 PR 已 Abandoned；真实 CI/GHCR/Release 历史记录为已验证（2026-12-23/24；2026-12-25 对账待核实，见 `docs/feature-status.md` §4.2a）；漏洞扫描仍为 Pending（`govulncheck` 已于 2026-12-25 本地执行通过） |
 | 接入方式 | 仓库不保存上游代码；CI 按 tag+commit 拉取 + 复制 `cache/` + 应用 `patches/`（D40） |
 | 发布形态 | 独立组装仓库；产物发布到 GitHub Releases；镜像基于官方镜像固定 digest + COPY 二进制（D41） |
 
@@ -122,6 +123,6 @@ GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 
 1. **当前功能状态以 [`docs/feature-status.md`](docs/feature-status.md) 为准**：已实现、已 Accepted、`Implemented / VPS Validation Pending`、`Pending` 与 `Abandoned` 均有清单和证据。
 2. 0.1.0（M0 受控试点）范围只包括已实现功能；未实现的 T8/T9/T10/T14、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等已 `Abandoned`；T13、漏洞扫描与 D58 VPS 验证为 `Pending`（验收/发布验证工作，不是产品功能，不标 Abandoned）；真实 GitHub Actions、GHCR 构建/推送/Digest 与 Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证。其中：T13 的最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写）属于 0.1.0 准入；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件；完整 T13 E2E 不因 0.1.0 恢复。E-002/E-003 外部采样执行不在 0.1.0 范围且非交付阻断；PD-02/PD-04 仍为 `Accepted + evidence_status=needed` 历史事实，不得声称缺失证据已取得。
-3. 0.1.0 准入仍为 `Blocked`：功能验收已完成（T5b/T6/T7/F8/D55-F1/CFG-006 均 `Accepted`），发布交付验证已于 2026-12-23 完成首次 `v0.1.0` 远程验证；仍待 T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）与 D58 VPS 真实环境验证；不将未执行验证或 Abandoned 项冒充完成。
+3. 0.1.0 准入仍为 `Blocked`：功能验收已完成（T5b/T6/T7/F8/D55-F1/CFG-006 均 `Accepted`），发布交付验证历史记录为已于 2026-12-23 完成首次 `v0.1.0` 远程验证（**2026-12-25 对账发现远端无 Release/tag，降级为待核实，见 `docs/feature-status.md` §4.2a**）；仍待 T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）与 D58 VPS 真实环境验证；不将未执行验证或 Abandoned 项冒充完成。
 4. 决策状态见 [`docs/decisions.md`](docs/decisions.md) 与 [`docs/review/decision-register.md`](docs/review/decision-register.md)；历史 Accepted/Proposed 记录保留，但对应未实现的 `Abandoned` 功能不再实施。
    - 默认只启用 `/assets` 安全配置，`/fileserver` 保持关闭；周期性主动 PROBE 不再计划实现。

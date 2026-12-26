@@ -111,7 +111,7 @@ legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 r
 - CI 不得使用 `go run ./...` 或全仓 `find`；只运行检查器，检查器按 policy 遍历。
 - 检查器本身（`scripts/filesize/main.go`）也受检。
 - `cache/` 已含完整缓存引擎实现（T1–T7、F8、D58、配置接线等），`scripts/` 含组装/校验/发布脚本；门禁通过只说明文件规模合规，不代表功能验收或真实环境验证完成。
-- 当前仓库已配置 remote，统一 `.github/workflows/pipeline.yml` 已接入；真实 GitHub Actions、GHCR 与 Release 流程已于 2026-12-23/24 完成远程验证。任何目标提交仍须在组装目录重跑 `scripts/verify.sh`。
+- 当前仓库已配置 remote，统一 `.github/workflows/pipeline.yml` 已接入；真实 GitHub Actions、GHCR 与 Release 流程历史记录为已于 2026-12-23/24 完成远程验证（2026-12-25 对账待核实，见 `feature-status.md` §4.2a）。任何目标提交仍须在组装目录重跑 `scripts/verify.sh`。
 
 ## 6. 与上游的接入方式（已决策）
 

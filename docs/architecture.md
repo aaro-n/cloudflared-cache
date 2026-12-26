@@ -3,7 +3,7 @@
 > 需求见 `requirements.md`；决策见 `decisions.md`；配置见 `config-reference.md`。
 > 上游接入点最初基于 `phase0-recon.md` 的 2026.3.0 实测；维护基线为 D51 的 `2026.12.0` / commit `735442ba...` / Go `1.27.4`，D59/D61 起 CI/发布固定最新已正式发布 stable（`v0.1.0` 为 `2026.12.2` / Go `1.27.5`），接入点在当前组装验证中保持。
 >
-> **范围收敛（2026-12-17；状态更新 2026-12-25）：** 本文保留完整目标架构作为历史设计参考；其中未实现的 Grace/Keep/stale serving/后台刷新、PROBE/EDF、Admin/PURGE/BAN/完整指标、Cloudflare 响应头、多架构、ACC-2B-4 等产品功能已 `Abandoned`，不再计划实现；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。真实 GitHub Actions、GHCR 构建/推送/Digest 与 Release 流程已于 2026-12-23 完成首次 `v0.1.0` 远程验证（统一 pipeline 于 2026-12-24 验证；2026-12-25 D63→D64 修正正式发布入口与定时更新边界：`release: published` 触发 Candidate 并经 Promote 审批，`schedule` 在正式 Release 与 `latest` 镜像存在且上游 stable 变化且 verify+AI gate 通过后直接发布跟随上游的镜像标签）；仍 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证、漏洞扫描与 T11 完整 v1 强化/性能（T11 不是 0.1.0 准入条件）。当前实际实现范围、证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
+> **范围收敛（2026-12-17；状态更新 2026-12-25）：** 本文保留完整目标架构作为历史设计参考；其中未实现的 Grace/Keep/stale serving/后台刷新、PROBE/EDF、Admin/PURGE/BAN/完整指标、Cloudflare 响应头、多架构、ACC-2B-4 等产品功能已 `Abandoned`，不再计划实现；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。真实 GitHub Actions、GHCR 构建/推送/Digest 与 Release 流程历史记录为已于 2026-12-23 完成首次 `v0.1.0` 远程验证（2026-12-25 对账待核实，见 feature-status.md §4.2a；统一 pipeline 于 2026-12-24 验证；2026-12-25 D63→D64 修正正式发布入口与定时更新边界：`release: published` 触发 Candidate 并经 Promote 审批，`schedule` 在正式 Release 与 `latest` 镜像存在且上游 stable 变化且 verify+AI gate 通过后直接发布跟随上游的镜像标签）；仍 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证、漏洞扫描与 T11 完整 v1 强化/性能（T11 不是 0.1.0 准入条件）。当前实际实现范围、证据与 0.1.0 阻断见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 设计约束
 
@@ -233,13 +233,13 @@ baseKey = SHA-256(
 任一条不满足即 BYPASS：
 
 - 缓存总开关开启；
-- 方法 GET/HEAD；非安全方法（非 GET/HEAD/OPTIONS/TRACE，含未知方法）不读写缓存对象，但在源站返回 2xx/3xx 后失效 target URI 下全部 AE 变体并推进各变体 generation fence（PD-06A / RFC 9111 §4.4）；4xx/5xx/网络错误不失效；`Location`/`Content-Location` 不扩展（PD-06B 未实现）；
+- 方法 GET/HEAD；非安全方法（非 GET/HEAD/OPTIONS/TRACE，含未知方法）不读写缓存对象，但在源站返回 2xx/3xx 后失效 target URI 下全部 AE 变体并推进各变体 generation fence（PD-06A / RFC 9111 §4.4）；失效在同一临界区内完成 reader 屏障（未处理变体在失效进行中不可新鲜命中），再以原子整体交换把失效意图持久化到单一 journal 文件（损坏即恢复 fail-closed、写失败则 store 降级旁路），随后以互斥的原子 metadata 重写持久化 must-revalidate 标记（沿用既有 storedFreshness.Revalidate 位）后物理删除，因此删除失败或中断时旧对象不得作为普通新鲜 HIT；标记与删除双 I/O 失败时营救删除 body，对象物理不完整、重启后首次使用即失效；三重 I/O 失败加崩溃于重试前时，恢复按 journal 强制匹配 entry 再验证并持久化标记、清除可满足记录；4xx/5xx/网络错误不失效；`Location`/`Content-Location` 不扩展（PD-06B 未实现）；
 - URL 不含 userinfo（含凭据的 absolute-form 一律旁路）；
 - EscapedPath 不含 dot-segment 或百分号编码的 `.`/`/`/`\`；不做路径重写，直接旁路；
 - 无 Upgrade / Connection: upgrade（`Connection: keep-alive` 不旁路）；
 - 无 Range / If-Range；
 - 默认无 Authorization / Cookie / Signature；
-- 请求 `Cache-Control` 不含 `no-store`，且字段可安全解析（AR-06）；
+- 请求 `Cache-Control` 可安全解析（AR-06）：不含 `no-store`（含则旁路）；含 `no-cache`（RFC 9111 §5.2.1.4，advisory，F-022）时请求仍 eligible，但新鲜存储响应必须经同步条件再验证后方可复用（无 validator 则无条件 MISS）；其余请求指令（max-age/max-stale/min-fresh/only-if-cached）v1 不支持、忽略并文档化；
 - GET/HEAD 不携带 Body（`ContentLength != 0` 或存在 `TransferEncoding`，AR-15）；
 - `Accept-Encoding` 非缺失/空，且能按 D42 规范化为完整协商指令（多字段、重复/冲突、非法、超 8192 字节均旁路）；
 - 匹配规则且规则 enabled；

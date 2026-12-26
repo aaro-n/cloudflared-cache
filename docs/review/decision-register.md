@@ -22,7 +22,7 @@
 
 | ID | 主题 | types | decision_status | evidence_status | impl_status | gate | accepted_conflict |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| PD-01 | v1 Vary 范围 | decision | accepted | not-required | not-started | none | none |
+| PD-01 | v1 Vary 范围 | decision | accepted | not-required | implemented | none | none |
 | PD-02 | CE 固定支持集合 | decision | accepted | needed | n/a | gate-0（evidence） | none |
 | PD-03 | AE 语法子集/q 规范 | work-item | n/a | sufficient | verified | none | none |
 | PD-04 | 304 Set-Cookie 客户端策略 | decision | accepted | needed | n/a | gate-0（evidence） | none |
@@ -56,7 +56,7 @@ title: v1 的 Vary 范围
 types: [decision]
 decision_status: accepted
 evidence_status: not-required
-implementation_status: not-started
+implementation_status: implemented
 gate: { level: none, reasons: [] }
 accepted_conflict: none
 recommendation: B  # AE-only + 非 AE Vary 旁路；RCP-01 已批准
@@ -74,10 +74,10 @@ links:
   evidence: [E-003]
   assumptions: [A-02]
   source: [MD-01]
-next: 已 Accepted（B：AE-only）；CACHE-003 与 architecture.md §5.1 已更新。当前代码仍为完整 Vary，B 缩减实现待独立里程碑；HIT 保持关闭。D35 不变（仍为 Proposed/v2），不属于本决策范围。
+next: 已 Accepted（B：AE-only）且已按 B 实现：cache/vary.go 的 parseVaryNamesAEOnly 与 cache/response_admission.go L135-141 对非 AE Vary 一律拒绝（responseReasonVaryInvalid）；HIT 已开放（cache/hit.go）。旧条目的“当前代码仍为完整 Vary、HIT 保持关闭”已过时，勿再引用。D35 不变（仍为 Proposed/v2），不属于本决策范围。
 ```
 
-**事实**：D42/D42b 没有批准完整 Vary，只批准 AE 变体 Key 与表示契约。选 B 是需求范围收窄，不是 D42 修订。RCP-01 已批准；CACHE-003 与 `architecture.md` §5.1 已按 B 更新；当前代码仍为完整 Vary，后续实现需按 B 缩减。D35 保持不变。
+**事实**：D42/D42b 没有批准完整 Vary，只批准 AE 变体 Key 与表示契约。选 B 是需求范围收窄，不是 D42 修订。RCP-01 已批准；CACHE-003 与 `architecture.md` §5.1 已按 B 更新；当前代码已按 B 实现（AE-only，非 AE Vary 拒绝存储，见 cache/vary.go、cache/response_admission.go、cache/pd01_variant_test.go、cache/vary_aeonly_test.go）。D35 保持不变。
 
 ### PD-02 CE 固定支持集合
 
@@ -202,7 +202,7 @@ links:
   requirements: [RFC 9111 §4.4]
   evidence: [E-007]
   source: [MD-06]
-next: 2026-12-25 已验证 PD-06A（cache/engine_invalidate.go、cache/store_invalidate.go、cache/engine.go、cache/store_stream.go、cache/store_capacity.go、cache/store_lease.go；cache/pd06a_*_test.go）：非安全方法 2xx/3xx 失效 target URI 全部 AE 变体并推进 generation/按 base-key 失效 fence（含在途 MISS/304 刷新/200 替换/retirement 竞态）；4xx/5xx/网络错误不失效；不扩展 Location/Content-Location（PD-06B 仍不实现）；本地 verify/race/vet 通过，独立只读复审发现的 H1/M2 已修复；M1（元数据删除 I/O 失败时条目保留）按 LIFE-002 存储故障降级保留并记录 WARN；详见 docs/verification.md
+next: 2026-12-25 已验证 PD-06A（cache/engine_invalidate.go、cache/store_invalidate.go、cache/store_invalidate_mark.go、cache/store_invalidation_journal.go、cache/engine.go、cache/store_stream.go、cache/store_capacity.go、cache/store_lease.go、cache/store_recover.go；cache/pd06a_*_test.go 含 pd06a_fault_test.go、pd06a_journal_test.go）：非安全方法 2xx/3xx 失效 target URI 全部 AE 变体并推进 generation/按 base-key 失效 fence（含在途 MISS/304 刷新/200 替换/retirement 竞态）；失效在同一临界区内完成 reader 屏障（全部 indexed 变体 index 标记与 fence 同步生效，多 variant 失效进行中并发 GET 不得命中未处理变体，见 Barrier 测试）后，先以原子整体交换（temp+fsync+rename+dirsync，不可能是撕裂记录）持久化失效意图到单一 journal 文件（<root>/v1/invalidations.json，严格校验、损坏即恢复 fail-closed），再逐变体以互斥原子 metadata 重写持久化 must-revalidate 标记（沿用既有 storedFreshness.Revalidate 位，无 schema 变更）后物理删除；标记+删除双 I/O 失败时营救删除 body（重启复活对象首次使用即失效，body 删除失败进既有重试队列，metadata 残留由后续流量自愈）；三重 I/O 失败+崩溃于重试前时，恢复读取 journal 强制匹配 entry 再验证并持久化标记、清除可满足记录（并发发布的新 generation 至多多付一次条件请求，fail-closed 不误内容）；journal 写失败时不退回非持久化行为，store 降级 fail-closed 旁路（D55，Tunnel 继续）；残余窗口仅剩磁盘同时拒绝 journal/标记/删除/body 四类操作（实质为整体磁盘故障，且此时 store 已降级）；4xx/5xx/网络错误不失效；不扩展 Location/Content-Location（PD-06B 仍不实现）；本地 verify/race/vet 通过，独立只读复审发现的 H1/M2 已修复；详见 docs/verification.md
 ```
 
 ### PD-06B 同源 Location/Content-Location 失效

@@ -618,12 +618,12 @@ T5 新增 `store_stream.go`（推送式流写入）、`store_staged.go`（`publi
 
 ## 7. 命令
 
-仓库根目录没有 `go.mod`；所有 Go 测试、覆盖率、vet 和 build 命令都必须在组装后的上游模块目录执行。
+仓库根目录没有 `go.mod`；所有 Go 测试、覆盖率、vet 和 build 命令都必须在组装后的上游模块目录执行。当前验证基线为 `2026.12.2` / commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df` / Go `1.27.5`（D59/D61；`upstream.lock` 仅为人工参考，不决定构建快照）。
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
-cd .build/2026.12.0
-export GOTOOLCHAIN=go1.27.4
+GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df ./scripts/assemble.sh 2026.12.2
+cd .build/2026.12.2
+export GOTOOLCHAIN=go1.27.5
 export GOSUMDB=sum.golang.org
 export GOPROXY=https://goproxy.cn,direct
 
@@ -642,7 +642,7 @@ go build ./...
 # 仓库根目录：文件规模门禁与补丁边界
 cd ../..
 go run ./scripts/filesize/main.go
-./scripts/check-patch-boundary.sh 2026.12.0
+./scripts/check-patch-boundary.sh 2026.12.2
 ```
 
 ## 8. 日志隐私扫描
@@ -674,4 +674,4 @@ go run ./scripts/filesize/main.go
 | `candidate` / `prepare` / `release` | release published / promote / recover | release event 经 verify+AI gate 后创建 Candidate Pre-release；`prepare` 自动运行，`release` 经 `release-promotion` Environment 人工审批后写正式 OCI/Git tag、GitHub Release 并更新 `latest`（已发布 recovery 只读校验不回滚；手动 Release-first promote 用 guarded `update-latest`） |
 | `publish-upstream` | schedule（上游变化） | verify+AI gate 通过后直接发布 `latest`、`v<CF>-<PROJECT>`、`v<CF>-<PROJECT>-<BUILD_TIME>`、`<BUILD_TIME>`；无 Environment、无 contents write、不创建正式项目 tag/Release；与 `release` 共享 `ghcr-latest-push` 互斥 |
 
-离线契约/行为测试由 `scripts/test-ci-*.sh`（含 `test-ci-resolve-release.sh`）覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程已于 2026-12-23 完成首次远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证；D63/D64/D65 修正仅本地离线测试，远程复验待执行；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。
+离线契约/行为测试由 `scripts/test-ci-*.sh`（含 `test-ci-resolve-release.sh`）覆盖并接入 `verify.sh`。真实 GitHub Actions、GHCR 与 `v0.1.0` 发布流程历史记录为已于 2026-12-23 完成首次远程验证（2026-12-25 对账待核实，见 `feature-status.md` §4.2a），D62 统一 pipeline 于 2026-12-24 完成远程验证；D63/D64/D65 修正仅本地离线测试，远程复验待执行；T13 最小真实环境与 D58 VPS 验证仍为 `Pending`。本地 `go test`/race/vet 仍应在组装目录 `.build/<tag>/` 中执行（先运行 `scripts/assemble.sh` 或用 `scripts/verify.sh`）。

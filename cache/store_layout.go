@@ -35,6 +35,16 @@ func (l objectLayout) tmpDir() string {
 	return filepath.Join(l.baseDir(), "tmp")
 }
 
+// invalidationsPath is the PD-06A persisted invalidation intent file. It
+// lives beside meta/bodies so an invalidation is durable even when a
+// variant's own metadata and body files refuse writes.
+func (l objectLayout) invalidationsPath() (string, error) {
+	if err := l.validate(); err != nil {
+		return "", err
+	}
+	return filepath.Join(l.baseDir(), "invalidations.json"), nil
+}
+
 func (l objectLayout) trashDir() string {
 	return filepath.Join(l.baseDir(), "trash")
 }

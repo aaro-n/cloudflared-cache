@@ -1076,7 +1076,7 @@ UPSTREAM-001～012 全部作为 P0/P1 纳入 T12；其中“自动同步 PR”�
 | 缓存运行时 | 已实现 | T2、T2b、T3a–T3d、D50、T4a–T4f、T5、T5b、T6 HIT/singleflight、T7 条件再验证、F8、D55/F1 与 D58 均已实现并接入 `Engine.RoundTrip`；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`，D58 为 `Implemented / VPS Validation Pending`。当前不提供 T8/T9/T10/T14/T15 等 `Abandoned` 能力。 |
 | 配置接线 | 已完成（保留 P3 证据边界） | CLI `--cache-config`、主配置 `cache:`、独立文件与环境变量来源已接入 `SetupWithSources`（T-CFG6-1..7-LG）；独立文件空内容按 D43 视为 `{}`。CFG-006/007 已 `Accepted`（2026-12-17）；组装二进制已验证非法主 YAML 与重复 `cache:` fail-fast；`ReadConfigFile → Configuration.Cache → SetupWithSources → prepareTunnelConfig` in-process 端到端测试受 B-4 约束保留为 P3。 |
 | 测试替身 | 已实现 | 使用标准 `testing`、临时目录、`fakeOrigin`、可控 `Clock` 与 `StoreFS` 故障点；`cache/` 含单元、集成、崩溃注入与 race 测试；已知 ICMPv6 上游用例按规则 skip。 |
-| CI / VCS | 已实现 | 已配置 `origin`，当前分支 `t6-integration`；统一 `.github/workflows/pipeline.yml` 已落地（D64）；真实 GitHub Actions/GHCR/Release 已于 2026-12-23 完成首次远程验证，统一 pipeline 于 2026-12-24 完成远程验证（D64 边界修正未远程验证）；漏洞扫描仍待完成；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除。 |
+| CI / VCS | 已实现 | 已配置 `origin`，当前分支 `t6-integration`；统一 `.github/workflows/pipeline.yml` 已落地（D64）；真实 GitHub Actions/GHCR/Release 历史记录为已于 2026-12-23 完成首次远程验证（2026-12-25 对账待核实，见 `feature-status.md` §4.2a），统一 pipeline 于 2026-12-24 完成远程验证（D64 边界修正未远程验证）；漏洞扫描仍待完成；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除。 |
 | 待维护者确认的范围 | 已关闭/已收敛 | D42（含 D42b）、D43、D44、D50–D62 相关决策已 Accepted；T8/T9/T10/T14/T15、D30 等未实现扩展已 `Abandoned`；E-002/E-003 采样不在 0.1.0 范围且非交付阻断。 |
 
 **结论：** 上游基线、工具链、组装、补丁边界、缓存实现与首次发布链已验证；T4a–T4f、T5、T5b、T6、T7、F8、D55/F1、CFG-006 均已实现/验收，D58 待 VPS 真实环境验证。当前剩余 `Pending` 为 T13 最小真实环境验证、D58 VPS 验证、漏洞扫描与 T11 完整 v1 强化/性能；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）；0.1.0 准入仍为 `Blocked`。

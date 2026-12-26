@@ -62,6 +62,11 @@ type store struct {
 	baseInvalidation         map[string]uint64
 	baseInvalidationOverflow bool
 
+	// journal mirrors the persisted PD-06A invalidation intents (see
+	// store_invalidation_journal.go). Its own mutex guards the mirror; no
+	// store operation holds both journal.mu and s.mu in the reverse order.
+	journal *invalidationJournal
+
 	// Generation-fence reclamation candidates. Entries are only removed after
 	// every per-key reference and on-disk deletion retry has cleared.
 	generationReclaimCandidates []indexKey
@@ -115,6 +120,7 @@ func newStoreWithLimits(layout objectLayout, fs storeFS, now func() time.Time, l
 		now:          now,
 		index:        newStoreIndex(),
 		limits:       limits,
+		journal:      newInvalidationJournal(),
 		recoverGate:  make(chan struct{}, 1),
 		maintainGate: make(chan struct{}, 1),
 	}
@@ -163,6 +169,7 @@ func (s *store) recover(ctx context.Context) error {
 	s.index = newStoreIndex()
 	s.report = recoveryReport{}
 	s.lastErr = nil
+	s.journal = newInvalidationJournal()
 	s.resetLeaseStateLocked()
 	s.resetCapacityLocked()
 	s.mu.Unlock()
@@ -182,6 +189,13 @@ func (s *store) recover(ctx context.Context) error {
 	if err != nil {
 		return s.fail(err)
 	}
+	// Load the durable invalidation intents before opening the store: an
+	// unreadable or corrupt journal fails recovery closed instead of
+	// ignoring possibly unfinished invalidations.
+	journalRecords, err := loadInvalidationJournal(s.fs, s.layout)
+	if err != nil {
+		return s.fail(err)
+	}
 
 	s.mu.Lock()
 	s.index = index
@@ -194,8 +208,29 @@ func (s *store) recover(ctx context.Context) error {
 	for _, entry := range index.snapshot() {
 		s.generations[indexKeyFor(entry.Identity)] = entry.Generation
 	}
+	// Enforce persisted intents before the store becomes ready: every
+	// matching registered entry must revalidate before reuse, and the marks
+	// are persisted so a following restart stays safe without the record.
+	remaining := s.applyInvalidationJournalLocked(journalRecords)
+	s.journal.mu.Lock()
+	s.journal.records = remaining
+	s.journal.inflight = make(map[string]int)
+	s.journal.unsafe = make(map[string]bool)
+	s.journal.mu.Unlock()
 	s.readyState = true
 	s.mu.Unlock()
+	// Persist the remaining journal only when the durable set actually
+	// changed; an identical rewrite would spend an fsync for no effect. On
+	// failure keep the mirror consistent with the durable file (the loaded
+	// set) so a later begin/end cycle cannot drop a record the file still
+	// carries.
+	if !sameInvalidationRecords(remaining, journalRecords) {
+		if err := writeInvalidationJournal(s.fs, s.layout, remaining); err != nil {
+			s.journal.mu.Lock()
+			s.journal.records = journalRecords
+			s.journal.mu.Unlock()
+		}
+	}
 	return nil
 }
 

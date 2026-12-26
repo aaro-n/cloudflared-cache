@@ -22,29 +22,29 @@
 
 ## 常用命令
 
-当前基线（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`。本机默认 Go 1.24.4，命令使用 `GOTOOLCHAIN=go1.27.4`。
+当前验证基线（D59/D61）：cloudflared `2026.12.2` / commit `73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df` / Go `1.27.5`（见 `docs/verification.md`、`docs/decisions.md` D59）。`upstream.lock`（2026.12.0 / `735442ba`）仅为人工维护参考，不决定运行时构建版本。本机默认 Go 1.24.4，命令使用 `GOTOOLCHAIN=go1.27.5`。
 
 组装上游 + cache + 补丁：
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=735442ba3f83806cb7e9c350d94b1b3904de1638 ./scripts/assemble.sh 2026.12.0
+GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct EXPECTED_UPSTREAM_COMMIT=73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df ./scripts/assemble.sh 2026.12.2
 ```
 
-构建与测试（在 `.build/2026.12.0/` 内）：
+构建与测试（在 `.build/2026.12.2/` 内）：
 
 ```sh
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build ./...
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test ./cache/...
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race ./cache/...
-GOTOOLCHAIN=go1.27.4 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
+GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go build ./...
+GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test ./cache/...
+GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go test -race ./cache/...
+GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go vet ./cache/...
 ```
 
 门禁与补丁：
 
 ```sh
 go run ./scripts/filesize/main.go
-./scripts/check-patch-boundary.sh 2026.12.0
-./scripts/make-patches.sh 2026.12.0
+./scripts/check-patch-boundary.sh 2026.12.2
+./scripts/make-patches.sh 2026.12.2
 ```
 
 已知环境问题：`ingress` 的 `TestConcurrentRequestsToSameDst` 在本机因 ICMPv6 不可用而失败；**未修改的上游同样失败**。验证时用 `-skip TestConcurrentRequestsToSameDst` 排除，不要为此改上游代码。

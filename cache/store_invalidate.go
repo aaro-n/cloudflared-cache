@@ -76,6 +76,7 @@ func (s *store) invalidateBaseKey(ctx context.Context, baseHash string) error {
 		}
 	}
 	s.invalidationSeq++
+	invalidationSeq := s.invalidationSeq
 	if !s.baseInvalidationOverflow {
 		if s.baseInvalidation == nil {
 			s.baseInvalidation = make(map[string]uint64)
@@ -136,22 +137,64 @@ func (s *store) invalidateBaseKey(ctx context.Context, baseHash string) error {
 		s.generations[k]++
 		s.markGenerationReclaimableLocked(k)
 	}
+	// Reader barrier: flag every indexed variant non-serviceable in the same
+	// critical section. Without this, a concurrent GET could fresh-HIT a
+	// variant whose per-variant mark pass has not run yet (the generation
+	// fence only blocks writers, not readers).
+	for _, v := range indexed {
+		if cur, ok := s.index.lookup(v.id); ok && cur.Generation == v.generation {
+			cur.Freshness.Revalidate = true
+			s.index.upsert(cur)
+		}
+	}
 	s.mu.Unlock()
 
+	// Durable invalidation intent (RFC 9111 4.4): persist the base's record
+	// before any per-variant work so a crash mid-pass can never resurface the
+	// old objects as fresh after recovery. An unwritable journal degrades the
+	// store after the pass instead of silently reverting to non-durable
+	// invalidation.
+	intentErr := s.beginInvalidationIntent(baseHash, invalidationSeq)
+
 	var firstErr error
+	allSafe := true
 	for _, v := range indexed {
 		if err := ctx.Err(); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			allSafe = false
 			break
 		}
+		// Persist the invalidation before the physical delete (RFC 9111 4.4
+		// allows "mark invalid" alongside deletion): a failed or interrupted
+		// metadata delete must not leave the variant serviceable as fresh,
+		// in-process or after restart recovery. The index-level barrier above
+		// already blocks this process; the persisted mark covers restart.
+		persisted := s.markVariantInvalidated(v.id, v.generation)
 		// Remove only the generation observed before the fence bump. A writer
 		// that started after the invalidation may publish a newer generation;
 		// this pass must not delete that newer result.
-		if err := s.removeObjectGeneration(ctx, v.id, v.generation, false); err != nil && firstErr == nil {
-			firstErr = err
+		if err := s.removeObjectGeneration(ctx, v.id, v.generation, false); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if !persisted && !s.salvageInvalidatedBody(v.id, v.generation) {
+				// Neither the durable mark, nor the metadata delete, nor the
+				// body salvage could be established: keep the journal record so
+				// recovery still forces revalidation of this base.
+				allSafe = false
+			}
 		}
+	}
+	if err := s.endInvalidationIntent(baseHash, allSafe); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if intentErr != nil {
+		if firstErr == nil {
+			firstErr = intentErr
+		}
+		s.degradeInvalidationJournal(intentErr)
 	}
 	return firstErr
 }

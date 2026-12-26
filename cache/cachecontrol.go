@@ -7,9 +7,11 @@ import (
 )
 
 // cacheControl captures only the directives needed for the E-003 candidate
-// decision. It deliberately does not interpret freshness or other directives.
+// decision and the request-side admission (F-022). It deliberately does not
+// interpret freshness or other directives.
 type cacheControl struct {
 	NoStore bool
+	NoCache bool
 	Private bool
 }
 
@@ -35,6 +37,11 @@ func parseCacheControl(values []string) (cacheControl, error) {
 					return cacheControl{}, fmt.Errorf("cache-control: no-store must not have an argument")
 				}
 				out.NoStore = true
+			case "no-cache":
+				// The qualified form is not defined for requests (RFC 9111
+				// 5.2.1.4 note); accepting any form as no-cache is the
+				// conservative superset on the request side.
+				out.NoCache = true
 			case "private":
 				// private may carry a field-name list; the list is not
 				// interpreted here.

@@ -145,11 +145,15 @@ func (e *Engine) roundTrip(req *http.Request, origin Origin) (*http.Response, er
 	id, cacheable := e.lookupIdentity(req, decision)
 
 	// T6 HIT fast path. serveHit never alters the origin response; a miss simply
-	// falls through to the origin.
+	// falls through to the origin. A request-side no-cache (F-022) skips the
+	// fresh HIT path entirely: RFC 9111 5.2.1.4 forbids reuse without
+	// successful revalidation.
 	if cacheable {
-		if resp, ok := e.serveHit(req, decision, id); ok {
-			e.logDecision(host, "hit", reasonHit, keyHash)
-			return resp, nil
+		if !decision.forceRevalidate {
+			if resp, ok := e.serveHit(req, decision, id); ok {
+				e.logDecision(host, "hit", reasonHit, keyHash)
+				return resp, nil
+			}
 		}
 		if resp, handled, err := e.revalidateObject(req, origin, decision, id, host, keyHash); handled {
 			return resp, err
@@ -186,9 +190,13 @@ func (e *Engine) flightMiss(req *http.Request, origin Origin, decision requestDe
 		case <-req.Context().Done():
 		case <-timer.C:
 		}
-		if resp, ok := e.serveHit(req, decision, id); ok {
-			e.logDecision(host, "hit", reasonHit, keyHash)
-			return resp, nil
+		// A flight waiter with a request-side no-cache must not reuse the
+		// leader's stored result without validation either.
+		if !decision.forceRevalidate {
+			if resp, ok := e.serveHit(req, decision, id); ok {
+				e.logDecision(host, "hit", reasonHit, keyHash)
+				return resp, nil
+			}
 		}
 		e.logDecision(host, "miss", reasonMiss, keyHash)
 		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, nil)
@@ -202,11 +210,14 @@ func (e *Engine) flightMiss(req *http.Request, origin Origin, decision requestDe
 			}
 		}()
 		// A previous flight may have committed between our lookup and enter, so
-		// re-check before paying for an origin fetch.
-		if resp, ok := e.serveHit(req, decision, id); ok {
-			leaderDone()
-			e.logDecision(host, "hit", reasonHit, keyHash)
-			return resp, nil
+		// re-check before paying for an origin fetch. A request-side no-cache
+		// leader skips the check: it must validate instead of reusing.
+		if !decision.forceRevalidate {
+			if resp, ok := e.serveHit(req, decision, id); ok {
+				leaderDone()
+				e.logDecision(host, "hit", reasonHit, keyHash)
+				return resp, nil
+			}
 		}
 		e.logDecision(host, "miss", reasonMiss, keyHash)
 		return e.forwardMiss(req, origin, decision, variantReq, requestTime, host, keyHash, cacheStatusMiss, leaderDone)

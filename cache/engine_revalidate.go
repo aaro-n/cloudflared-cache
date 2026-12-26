@@ -21,7 +21,9 @@ func (e *Engine) revalidateObject(req *http.Request, origin Origin, decision req
 		return nil, false, nil
 	}
 	now := e.nowTime()
-	if entry.serviceable(now) {
+	// A request-side no-cache (F-022) forces revalidation even while the
+	// stored object is still fresh; every other gate below still applies.
+	if entry.serviceable(now) && !decision.forceRevalidate {
 		return nil, false, nil
 	}
 	if entry.Status != http.StatusOK && entry.Status != http.StatusNonAuthoritativeInfo {

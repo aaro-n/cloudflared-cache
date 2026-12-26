@@ -4,7 +4,7 @@
 > 需求编号见 `requirements.md`；配置见 `config-reference.md`。
 > 原则：参考成熟缓存实现，但不硬套 nginx，也不追求 nginx 配置兼容。
 >
-> **范围收敛（2026-12-17；状态更新 2026-12-24）：** 后台主动 PROBE、Admin/PURGE/BAN、stale/后台刷新、`assume_public_media`/`allow_cookie_public` 运行时支持、多架构等未实现产品功能已标记 `Abandoned`；发布流程验证已于 2026-12-23/24 完成首次远程验证；仍为 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证与漏洞扫描（非产品功能，不标 Abandoned）；本文相关设计保留为历史参考。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
+> **范围收敛（2026-12-17；状态更新 2026-12-24）：** 后台主动 PROBE、Admin/PURGE/BAN、stale/后台刷新、`assume_public_media`/`allow_cookie_public` 运行时支持、多架构等未实现产品功能已标记 `Abandoned`；发布流程验证历史记录为已于 2026-12-23/24 完成首次远程验证（2026-12-25 对账待核实，见 feature-status.md §4.2a）；仍为 `Pending` 的是 T13 最小真实环境验证、D58 VPS 验证与漏洞扫描（非产品功能，不标 Abandoned）；本文相关设计保留为历史参考。当前实际功能状态见 [`feature-status.md`](feature-status.md)。
 
 ## 1. 定位
 

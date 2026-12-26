@@ -327,7 +327,8 @@
 | 同源 Location/Content-Location 失效 | RFC 9111 §4.4 | C | 可选项，待 PD-06 | F-020 |
 | 跨源失效 | RFC 9111 §4.4 | A（MUST NOT） | 永不触发 | F-020 |
 | 请求 no-store 不存储 | RFC 9111 §5.2.1.5 | A（若实现；待 PD-05） | 写侧 MUST；读旁路 D | F-021 |
-| 请求 no-cache/max-age 等 | RFC 9111 §5.2.1 | C/advisory | v1 可只支持 no-store | F-022 |
+| 请求 no-cache（未验证不复用） | RFC 9111 §5.2.1.4（advisory） | C | v1 按语义执行：强制同步再验证（复用 T7）；无 validator 则无条件 MISS | F-022 |
+| 请求 max-age/max-stale/min-fresh/only-if-cached | RFC 9111 §5.2.1 | C/advisory | v1 不支持，标准差异表文档化 | F-022 |
 | 304 添加/替换+例外 | RFC 9111 §3.2 | A | CL/表示依赖头/§3.1 例外 | F-033 |
 | 304 validator 选择 | RFC 9111 §4.3.4 | A | strong/weak/none 三支 | F-030 |
 | 304 客户端 200/304 | RFC 9111 §4.3.2 | A | 无条件下 200+Body | F-031 |

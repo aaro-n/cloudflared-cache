@@ -2,7 +2,7 @@
 
 > 本文给出基于当前需求、决策和代码状态的相对排期。person-day 是工作量区间，不是对日历日期的承诺。需求/决策优先级及技术细节仍以 `requirements.md`、`decisions.md`、`architecture.md`、`implementation-plan.md` 和 `testing.md` 为准。
 >
-> **范围收敛（2026-12-17；状态更新 2026-12-25）：** 当前功能状态以 `docs/feature-status.md` 为准。本文件中尚未实现的计划产品功能（T8/T9/T10/T14/T15、D30、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）已标记 **Abandoned**；真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 已于 2026-12-23 完成首次 `v0.1.0` 远程验证，D62 统一 pipeline 于 2026-12-24 完成远程验证（不再为 Pending；2026-12-25 D63 移除 `publish-latest`/`mode=latest`，D64 修正正式发布入口与定时更新：`release: published` 触发 Candidate 并经 Promote 审批；`schedule` 在正式 Release 与 `latest` 镜像存在且上游变化且 verify+AI gate 通过后直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签，不碰正式项目 tag/Release，不经过 Environment）；仍为 **Pending** 的是 T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写，属于 0.1.0 准入）、D58 VPS 真实环境验证与漏洞扫描；legacy `release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）。E-002/E-003 外部采样执行不在 0.1.0 范围且非交付阻断；PD-02/PD-04 保持 `Accepted + evidence_status=needed` 历史事实。0.1.0 准入当前为 `Blocked`，功能验收与首次发布交付验证已完成，待执行 T13 最小环境与 D58 VPS 验证等剩余 Pending 项。
+> **范围收敛（2026-12-17；状态更新 2026-12-25）：** 当前功能状态以 `docs/feature-status.md` 为准。本文件中尚未实现的计划产品功能（T8/T9/T10/T14/T15、D30、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）已标记 **Abandoned**；真实 GitHub Actions、GHCR 镜像构建/推送/Digest、Candidate → Promote → Immutable Release 历史记录为已于 2026-12-23 完成首次 `v0.1.0` 远程验证（2026-12-25 对账发现远端无 Release/tag，降级为待核实，见 feature-status.md §4.2a），D62 统一 pipeline 于 2026-12-24 完成远程验证（不再为 Pending；2026-12-25 D63 移除 `publish-latest`/`mode=latest`，D64 修正正式发布入口与定时更新：`release: published` 触发 Candidate 并经 Promote 审批；`schedule` 在正式 Release 与 `latest` 镜像存在且上游变化且 verify+AI gate 通过后直接发布跟随上游的 `latest` 与 `v<CF>-<PROJECT>`/时间戳标签，不碰正式项目 tag/Release，不经过 Environment）；仍为 **Pending** 的是 T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写，属于 0.1.0 准入）、D58 VPS 真实环境验证与漏洞扫描；legacy `release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）。E-002/E-003 外部采样执行不在 0.1.0 范围且非交付阻断；PD-02/PD-04 保持 `Accepted + evidence_status=needed` 历史事实。0.1.0 准入当前为 `Blocked`，功能验收已完成；发布交付验证历史记录为 2026-12-23，2026-12-25 对账待核实（见 feature-status.md §4.2a），待执行 T13 最小环境与 D58 VPS 验证等剩余 Pending 项。
 
 ## 1. 排期假设与当前准备度
 
@@ -14,7 +14,7 @@
 
 ### 当前状态
 
-- 本地/仓库基线：当前分支 `t6-integration`（2026-12-24 批次 5–7 本地提交；当前 HEAD 以 `git rev-parse HEAD` 为准，历史文档同步基线为 `ad8848a`）；已配置 `origin`。当前统一 workflow 为 `.github/workflows/pipeline.yml`（D64），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）；自动上游同步 PR 为 `Abandoned`；真实 GitHub Actions/GHCR/Release 验证已于 2026-12-23/24 完成（D64 流程待远程复验）；漏洞扫描、T13 最小环境与 D58 VPS 验证为 `Pending`。
+- 本地/仓库基线：当前分支 `t6-integration`（2026-12-24 批次 5–7 本地提交；当前 HEAD 以 `git rev-parse HEAD` 为准，历史文档同步基线为 `ad8848a`）；已配置 `origin`。当前统一 workflow 为 `.github/workflows/pipeline.yml`（D64），取代原 test-image/candidate-image/promote-release/upstream-check/ai-gate-check；legacy `release-image.yml` 已于 2026-12-25 删除（历史 runs 保留）；自动上游同步 PR 为 `Abandoned`；真实 GitHub Actions/GHCR/Release 验证历史记录为 2026-12-23/24 完成（2026-12-25 对账待核实，见 feature-status.md §4.2a；D64 流程待远程复验）；漏洞扫描、T13 最小环境与 D58 VPS 验证为 `Pending`。
 - 锁定上游（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go `1.24.4`，通过 `GOTOOLCHAIN=go1.27.4` 实际构建和测试。
 - 配置解析、引擎骨架、T2、T2b、T3a–T3d、D50、T4a–T4f、T5（单请求 MISS 写入）、T5b（Store 生产生命周期集成）、T6（HIT + singleflight）、T7（条件再验证）、F8、D55/F1、CFG-006 均已实现；其中 T5b/T6/T7/F8/D55-F1/CFG-006 已 `Accepted`（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 诊断可观测性已实现（`Implemented / VPS Validation Pending`）。HIT/MISS/再验证代码已接入；0.1.0 准入仍为 `Blocked`（功能验收与首次发布验证已完成，待 T13 最小真实环境验证与 D58 VPS 验证；T11 完整 v1 强化/性能不是 0.1.0 准入条件）。
 - `GOTOOLCHAIN=go1.27.4 ./scripts/verify.sh 2026.12.0` 已于 2026-12-12 在当前工作区通过，详见 `verification.md`；合并或发布前须在目标提交上重跑。
@@ -85,7 +85,7 @@
 
 ## 4. 完整 v1 的后续排期（历史计划；全部 Abandoned）
 
-> 2026-12-17 范围收敛（2026-12-24 状态更新）：产品功能 R1（T8）、R2（Admin/完整指标/X-Cache 等）与 R4 中的 T14 已 `Abandoned`；R3（T11 质量/性能门禁）、R4 真实 GoToSocial E2E（最小 T13 验证为 0.1.0 准入）、R5 漏洞扫描与 legacy workflow 删除为 `Pending`（验证/发布工作，不标 Abandoned）；真实 GitHub Actions/GHCR/Release 验证已完成（2026-12-23/24）；R5 自动上游同步 PR 继续为 `Abandoned`。保留表格作为历史计划记录。已实现能力与证据见 `docs/feature-status.md`。
+> 2026-12-17 范围收敛（2026-12-24 状态更新）：产品功能 R1（T8）、R2（Admin/完整指标/X-Cache 等）与 R4 中的 T14 已 `Abandoned`；R3（T11 质量/性能门禁）、R4 真实 GoToSocial E2E（最小 T13 验证为 0.1.0 准入）、R5 漏洞扫描与 legacy workflow 删除为 `Pending`（验证/发布工作，不标 Abandoned）；真实 GitHub Actions/GHCR/Release 验证历史记录为已完成（2026-12-23/24；2026-12-25 对账待核实，见 feature-status.md §4.2a）；R5 自动上游同步 PR 继续为 `Abandoned`。保留表格作为历史计划记录。已实现能力与证据见 `docs/feature-status.md`。
 
 M0 通过只允许进入受控试点；**不是发布许可**。下表 R1–R5 合称 M1（完整 v1 发布完成阶段），原计划按 M0 实测再细化估时：
 
@@ -127,6 +127,6 @@ v1 **不增加直接依赖**。沿用 `docs/architecture.md §2.1` 与 `implemen
 ## 6. 开工条件与当前下一步
 
 - 2026-12-17 范围收敛：不再新增已 `Abandoned` 功能的实现；范围与证据以 `docs/feature-status.md` 为准。
-- 当前只处理剩余 0.1.0 验证证据：T5b/T6/T7/F8/D55-F1/CFG-006 均已 Accepted（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 为 `Implemented / VPS Validation Pending`；真实 GitHub Actions/GHCR/Release 与统一 pipeline 验证已完成（2026-12-23/24；D64 边界修正未远程验证）；T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描仍为 `Pending`；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件。
+- 当前只处理剩余 0.1.0 验证证据：T5b/T6/T7/F8/D55-F1/CFG-006 均已 Accepted（T7/D55-F1 为 2026-12-17 最终独立复审）；D58 为 `Implemented / VPS Validation Pending`；真实 GitHub Actions/GHCR/Release 与统一 pipeline 验证历史记录为已完成（2026-12-23/24；2026-12-25 对账待核实，见 feature-status.md §4.2a；D64 边界修正未远程验证）；T13 最小真实环境验证（`/assets` smoke、`/fileserver` 零读写）、D58 VPS 验证与漏洞扫描仍为 `Pending`；T11 完整 v1 强化/性能属于完整 v1 阶段，不是 0.1.0 准入条件。
 - 0.1.0 准入为 `Blocked`；在维护者另行授权前，不启动已 `Abandoned` 产品功能（T8/T9/T10/T14/T15、D30、ACC-2B-4、ACC-2C/ACC-2D、SBOM/cosign/SLSA、多架构等）；显式配置相关字段按 D55 `config_unsupported` 禁用 Cache；待执行验证（T13 最小真实环境、D58 VPS、漏洞扫描等）不得冒充完成；T11 完整 v1 强化/性能与完整 T13 E2E 属于完整 v1/后续阶段，不因 0.1.0 恢复。
 - 真实环境验证（T13/D58 VPS）尚未执行，不得把本地测试、历史计划或远程 CI 验证表述为这些环境已验证；E-002/E-003 采样不在 0.1.0 范围且非交付阻断。
