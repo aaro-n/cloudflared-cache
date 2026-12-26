@@ -64,6 +64,7 @@ Cache 日志可独立于 cloudflared 覆盖 level / output / file / format（`CL
 | --- | --- |
 | [`docs/feature-status.md`](docs/feature-status.md) | 功能状态总表、Abandoned 范围、0.1.0 阻断（权威状态） |
 | [`docs/config-reference.md`](docs/config-reference.md) | 全部环境变量 / YAML 字段 / 默认值 / 校验 / 示例 |
+| [`docs/ai-config-guide.md`](docs/ai-config-guide.md) | **给 AI 的配置生成指南**（配合根目录 [`llms.txt`](llms.txt)，AI 代理可直接据此为目标网站生成/修改缓存配置） |
 | [`docs/operations.md`](docs/operations.md) | Docker 部署、日志与轮转、升级、排障 |
 | [`docs/architecture.md`](docs/architecture.md) | 组件、状态机、存储、并发 |
 | [`docs/requirements.md`](docs/requirements.md) | 需求编号与验收条件 |

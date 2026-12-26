@@ -26,6 +26,7 @@
 | `static-cache.md` | 静态文件/目录缓存定位、设计参考、与 cloudflared 的结合、与 nginx 的差异 | 产品定位基线 |
 | `rule-model.md` | Cloudflare Cache Rules、CloudFront cache policies/behaviors 的对比与规则模型 | 规则设计参考 |
 | `config-reference.md` | 完整配置字段、环境变量、默认值、校验、示例 | 配置基线 |
+| `ai-config-guide.md` | 供任意 AI 代理生成/修改缓存配置的操作指南（含禁设字段清单与模板） | 配置生成入口 |
 | `gotosocial.md` | GoToSocial 真实响应头、隐私语义、预设、待确认问题 | GTS 适配基线 |
 | `security.md` | 威胁模型、跨用户泄漏、键污染、探测 SSRF、管理接口、存储安全 | 安全基线 |
 | `phase0-recon.md` | cloudflared 2026.3.0 的实测调用链和接入点 | 勘察证据 |

@@ -1,0 +1,33 @@
+# cloudflared-cache
+
+> A default-off, fail-safe local HTTP cache embedded in cloudflared. It caches
+> only explicitly configured public static paths and degrades to passthrough
+> on any failure; the tunnel keeps running no matter what the cache does.
+
+AI agents generating or editing cache configs: read
+[docs/ai-config-guide.md](docs/ai-config-guide.md) first. It contains the
+exact schema, the forbidden fields that silently disable the whole cache
+(D55 config_unsupported), host/path matching rules, and worked examples for
+single sites and multi-site deployments. Human operators should start with
+the README quick start.
+
+## Docs
+
+- [AI config generation guide](docs/ai-config-guide.md): generate or safely
+  modify cache configs for any website without reading the source
+- [Config reference](docs/config-reference.md): every environment variable,
+  YAML field, default, priority and validation rule
+- [Operations](docs/operations.md): Docker deployment, independent logging,
+  60-day retention, rotation and troubleshooting
+- [Feature status](docs/feature-status.md): what is implemented and what is
+  deliberately abandoned (do not re-add abandoned features)
+- [README](README.md): overview, quick start and build instructions
+
+## Optional
+
+- [Requirements](docs/requirements.md): numbered requirements and acceptance
+- [Decisions](docs/decisions.md): architecture decision records D1-D65
+- [Security](docs/security.md): threat model and safety boundaries
+- [Security policy](.github/SECURITY.md): how to report vulnerabilities
+- [Upstream maintenance](docs/upstream-maintenance.md): how the cloudflared
+  assembly and patch boundary work
