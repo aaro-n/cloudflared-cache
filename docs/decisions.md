@@ -69,7 +69,7 @@
 | D64 | 正式发布入口与定时更新边界（2026-12-25）：正式镜像以 Git tag 为标准且必须先有已发布正式 Release，`release: published`（draft/prerelease 跳过）触发 Candidate 构建；移除手动 `mode=candidate`；`schedule` 解析最新正式 Release tag/commit 并比较 `latest` 镜像记录的 CF tag/SHA，无正式 Release、无 `:latest` 或上游未变均跳过，上游变化经 verify+AI gate 通过后直接发布跟随上游的镜像标签（`latest` + `v<CF>-<PROJECT>` + 时间戳），不创建正式项目 tag/Release、不经过 Environment；promote/recover 仍经 `release-promotion` 审批且已发布 recovery 对 `latest` 只读 | Accepted（2026-12-25；基线/证据细节由 D65 补充） |
 | D65 | 旧镜像自动基线与 AI 兼容性证据（2026-12-25）：test 读旧 `:test`、正式 Release 与 schedule 读旧 `:latest`（schedule 无 `:latest` 仍 `no_latest_image` 跳过）；旧镜像只作为 AI 评测输入，不参与测试镜像和手动正式发布的构建跳过；首次/无旧镜像或 metadata 不完整时 AI 只评当前版本，读取错误/格式错误 fail-closed 停止构建；基线同时记录 CF tag/SHA 与项目 version/SHA（不再读取 `upstream.lock` 作为运行时 baseline）；AI gate 有基线时提供 CF 变更摘要、项目 commit diff 与当前目标上游上下文，无基线时提供当前目标上游上下文；旧镜像/source/diff 均作为不可信数据，超限/截断/缺证据 fail-closed | Accepted（2026-12-25） |
 | D66 | 产品定位与路线优先级：定位为 CF 边缘之外的补充缓存层（缓存键控制/自有磁盘持久化/边缘不缓存流量三点差异化），不做 CF 规则全家桶（rewrite/redirect/transform）；演进优先级 ① 压缩变体存储（AE gzip/br）② 本地存储媒体匿名 opt-in（实现 `assume_public_media`）③ 运行时 PURGE；D20/D24 与禁设字段语义不变 | Proposed（2026-12-26，soak 证据见 `docs/acceptance/soak-2026-12-26-pinepods-gts.md`） |
-| D67 | 代理层受限变换与统计：在不新增上游修改点前提下（引擎 RoundTrip 头级缝隙）允许的非缓存功能白名单——① 每规则请求头静态改写（首要用例：规则级钉定发往源站的 `Accept-Encoding: identity`，作 D66-① 前置桥）② 每规则响应头改写 ③ 每规则统计聚合 ④ 每规则速率限制（fail-open）；明确不做 URL 重写/源站选择/WAF/静态重定向；新字段默认关闭，改写头有静态白名单（禁触安全敏感头） | Proposed（2026-12-26） |
+| D67 | 代理层受限头变换：不新增上游修改点（引擎 RoundTrip 头级缝隙）前提下的非缓存功能白名单——D67-A 每规则请求头改写（受限白名单制，首版仅源站 AE 钉定 identity，作 D66-① 前置桥；请求侧三层契约 clientRequest/effectiveOriginRequest/cacheVariantRequest；扩展头黑名单）；D67-B 每规则响应头改写（客户端交付层，独立于准入/持久化，禁触缓存语义字段）；统计移出另立 D68（引擎内有界计数器，日志不足以支撑）；速率限制降为暂缓候选（x/time/rate 未批准）；不做 URL 重写/源站选择/WAF/静态重定向/Cookie cache key/任意请求体/通用规则引擎 | Proposed（2026-12-26，同日经外部只读审查修订） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -903,22 +903,36 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
    - ③ 运行时 PURGE/失效管理：当前仅 TTL/重启/人工删目录（soak 文档 §6），升级后清陈旧需要它。
    - 不随本决策改变状态：`allow_cookie_public` 等禁设字段维持 Abandoned 语义；D34–D36 维持 Proposed。
 4. **与 D29 的关系**：D29 定义"缓存什么"（静态/指定目录、默认旁路）；D66 定义"产品边界与演进顺序"（在哪一层竞争、不做什么、先做什么）。
-5. **相关**：D67（缝隙内受限变换与统计，Proposed）定义不新增上游修改点前提下可加入的非缓存功能白名单；其 #1（规则级源站 AE 钉定）是本决策 ① 的前置桥而非替代。
+5. **相关**：D67（缝隙内受限头变换，Proposed）定义不新增上游修改点前提下可加入的非缓存功能白名单；其 D67-A（规则级源站 AE 钉定）是本决策 ① 的前置桥而非替代；规则级统计另立 D68（待提案）。
 
-### D67 代理层受限变换与统计（Proposed）
+### D67 代理层受限头变换（Proposed）
 
-状态：**Proposed（2026-12-26；升 Accepted 需维护者确认）。** 定义"不新增上游修改点"前提下可加入的非缓存功能白名单；不改变 D66 的定位与演进优先级。
+状态：**Proposed（2026-12-26；同日经外部只读源码审查修订，见文末修订记录；升 Accepted 需维护者确认）。** 定义"不新增上游修改点"前提下可加入的非缓存功能白名单；不改变 D66 的定位与演进优先级。
 
 技术边界（源码事实）：缓存引擎位于 cloudflared origin RoundTrip 之上，可在转发前修改请求头、在返回前修改响应头；cloudflared 的 origin 传输层随后按 ingress 配置原地重写 URL/Host（`cache/engine.go` 变体快照注释）——**头级改写可存活，URL 级改写被覆盖**。以下功能全部在既有缝隙内实现（`rules[]` schema 扩展字段 + 严格解析 + RoundTrip 头处理），无新上游补丁。
 
-1. **每规则请求头静态改写**（set/remove）：首要用例为规则级将发往源站的 `Accept-Encoding` 钉定为 identity，作为 D66-① 压缩变体存储落地前的桥——解决 CF 隧道下源站压缩导致的 CE 墙（`docs/acceptance/soak-2026-12-26-pinepods-gts.md` §3.4），替代对 CF Transform Rule 的外部依赖；出口压缩仍由 CF 自动完成。
-2. **每规则响应头改写**（set/remove）：安全头注入（HSTS/CSP/X-Frame-Options）、移除 `Server`/`X-Powered-By` 等；复用 HIT 路径既有响应头处理（`cache/response_headers.go`）。
-3. **每规则统计聚合**：hit/miss/bypass 计数、字节节省量、按 rule/host 分桶；纯读既有日志/事件数据，零新缝隙；自托管等价 CF Cache Analytics 的可导出版本。
-4. **每规则速率限制**（token bucket → 429）：仅对回源路径生效（HIT 不限）；限流器自身故障按 LIFE-002 语义 fail-open 透传。
+**请求侧三层契约**（修订新增；`Engine.roundTrip` 现状为 evaluateRequest → 按原始请求计算缓存身份 → 克隆 `variantReq` → 转发原始请求，直接在 `origin.RoundTrip` 前改写头会造成"缓存键按原始 AE 计算、源站按改写后 AE 返回"的表示不一致）：
 
-明确不做（技术根据）：URL/路径重写（被 cloudflared origin 层覆盖，实现半残）；源站选择/负载均衡（origin 解析在引擎之前的 ingress/orchestration，改动即新修改点）；WAF/请求体检查（与流式 tee/stream 架构冲突）；静态重定向签发（CF 免费额度覆盖、与缓存零协同）。
+- `clientRequest`：客户端原始请求——D12 安全旁路与 PD-14 客户端条件判定的唯一依据，改写功能不得触碰；
+- `effectiveOriginRequest`：经规则改写后实际发往源站的请求——源站所生成表示的真实输入；
+- `cacheVariantRequest`：确定缓存表示身份的快照——必须与 `effectiveOriginRequest` 的变体维度（AE 等）一致，保证缓存键与实际存储表示同源。
 
-通用约束：所有新字段默认关闭（不配置即不生效，延续"默认旁路"哲学）；改写动作有静态白名单校验，请求侧改写不得触碰 Cookie/Authorization/Signature 等 D12 旁路判定依据；错误处理遵循 D55（配置错误禁用缓存 + WARN）；每项落地前需独立决策记录细化字段与测试要求。
+功能白名单（每项落地前需独立实现决策与测试要求，按 D67-A/B 分阶段，不得一次性实现）：
+
+1. **D67-A 每规则请求头改写（受限白名单制，非任意 set/remove）**：首版仅支持将发往源站的 `Accept-Encoding` 钉定为 `identity`——解 CE 墙（`docs/acceptance/soak-2026-12-26-pinepods-gts.md` §3.4），作 D66-① 前置桥，替代对 CF Transform Rule 的外部依赖；出口压缩仍由 CF 自动完成。改写黑名单（除 Cookie/Authorization/Signature 外扩展）：`Host`、`Connection`、`Transfer-Encoding`、`Content-Length`、`Content-Encoding`、`Range`/`If-Range`、`If-None-Match`/`If-Modified-Since`/`If-Match`/`If-Unmodified-Since`、`Cache-Control`、`Pragma` 及参与 Vary 的维度头；后续新增可改写头逐个评估。
+2. **D67-B 每规则响应头改写（客户端交付层变换）**：定位于最终交付响应的统一变换（MISS/HIT/304 再验证/BYPASS 一致执行），**独立于缓存准入与持久化快照**——禁止改写 `Cache-Control`/`Vary`/`ETag`/`Age` 等缓存语义字段；用例为安全头注入（HSTS/X-Content-Type-Options/Referrer-Policy 等）与移除 `Server`/`X-Powered-By`。
+3. ~~每规则统计聚合~~ **移出 D67，另立 D68（待提案）**：外部审查证实 `cache_request` 为 DEBUG 事件且无 rule identity、无字节数据（`cache/log.go` `logDecision` 仅 result/reason/host/key_hash），日志可关闭/轮转——初版"纯读既有日志/事件数据，零新缝隙"不成立（勘误）。统计需 Engine 内部有界累计计数器 + 可导出快照；旧 `metrics` 配置触发 `config_unsupported`，实现形态（内存计数/JSON 快照/导出器）须在 D68 明确，不得复活 Abandoned 语义。
+4. **每规则速率限制：降为暂缓候选**（非当前核心竞争力，方向偏向 API 网关）。若未来实施需先回答：仅限回源路径（HIT 不限）、304 再验证与 singleflight follower 是否计额、429 明确不可缓存、限流器故障 fail-open（LIFE-002）、限流键有界；依赖约束：`golang.org/x/time/rate` 未在批准白名单（`docs/architecture.md` §2.1），引入须先 ADR，否则标准库受限实现。
+
+明确不做（技术根据）：URL/路径重写（被 cloudflared origin 层覆盖，实现半残）；源站选择/负载均衡（origin 解析在引擎之前的 ingress/orchestration，改动即新修改点）；WAF/请求体检查（与流式 tee/stream 架构冲突）；静态重定向签发（CF 免费额度覆盖、与缓存零协同）；自定义 Cookie cache key（破坏隐私边界）；任意请求体缓存（不符合静态目录缓存定位）；后台主动 PROBE（已 Abandoned）；通用代理规则引擎（与 D66 定位冲突）。
+
+通用约束：所有新字段默认关闭（不配置即不生效，延续"默认旁路"哲学）；错误处理遵循 D55（配置错误禁用缓存 + WARN）；**运行时 PURGE 不在本决策范围**（属 D66-③，需控制入口，与已 Abandoned 的 Admin 运行时的关系须在该决策中处理）。
+
+建议实施顺序（外部审查提案，最终由维护者在各实现决策时确认）：D67-A（解 CE 墙）→ D67-B → D68 统计 → D66-① 压缩变体（统计先行可为 ① 提供可测量的前后基线）→ D66-② → D66-③ → 速率限制再评估。
+
+修订记录：
+- 2026-12-26 初版：四项白名单（请求改写/响应改写/统计/限流）。
+- 2026-12-26 修订（外部只读源码审查，三处勘误+两处收敛）：① 统计移出 D67 另立 D68（日志不足以支撑，勘误"零新缝隙"）；② 请求改写增加三层契约与扩展黑名单、收敛为受限白名单制；③ 响应改写定位为客户端交付层、独立于准入/持久化、禁触缓存语义字段（勘误初版"复用 response_headers.go"的模糊表述）；④ 速率限制降为暂缓候选并补充依赖约束与开放问题；⑤ 补充排除项（Cookie cache key/任意请求体/通用规则引擎）并明确 PURGE 不在范围；⑥ 增加分阶段实施要求与建议顺序。
 
 ## 3. 已确认的决策（2026-12-05）
 
