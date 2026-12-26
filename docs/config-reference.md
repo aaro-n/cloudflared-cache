@@ -144,6 +144,36 @@ environment:
 - Host 大小写不敏感；`*` 表示所有 host，建议在多应用环境中显式列出。
 - 路径前缀按路径边界匹配；`/media` 不匹配 `/mediator`。
 
+### 2.6 日志覆盖（CFG-010，新增）
+
+以下变量仅逐字段覆盖 `cache.logging` 的对应字段，**不构成 Cache 请求来源**（只设它们、其余不配置时 Cache 保持不请求）：
+
+| 变量 | 默认 | 可选值 | 说明 |
+| --- | --- | --- | --- |
+| `CLOUDFLARED_CACHE_LOG_LEVEL` | `inherit` | `inherit`、`debug`、`info`、`warn`、`error` | 日志等级 |
+| `CLOUDFLARED_CACHE_LOG_OUTPUT` | `inherit` | `inherit`、`stdout`、`stderr`、`file` | 输出位置 |
+| `CLOUDFLARED_CACHE_LOG_FILE` | 空 | 文件路径 | `output=file` 时必填 |
+| `CLOUDFLARED_CACHE_LOG_FORMAT` | `inherit` | `inherit`、`text`、`json` | 输出格式 |
+
+规则：
+
+- 空白值视为未设置；非法值按 D55 禁用 Cache 并 Warn（`field=logging.*`）。
+- `format` 显式为 `text`/`json` 时必须同时设置显式 `output`（继承流无法重排格式）。
+- `level: debug` + `output: inherit` 允许但会发一条静态 WARN：cloudflared 的 writer 按 `--loglevel` 过滤，继承输出下 debug 事件可能不可见；实机调 Debug 请配 `output: stderr` 或 `file`。
+- 显式 `output` 下未设 level 默认 `info`，未设 format 默认 `json`。
+- 文件输出：父目录 0o750、追加写 0o640，打开失败回退继承并静态 WARN，由 Engine.Close 关闭；轮转交给 logrotate/journald/Docker 日志驱动。
+- 脱敏与输出通道无关：所有通道同一套静态字段白名单，DEBUG 不例外（金丝雀验收）。
+
+### 2.7 观察采样（E-002/E-003 工具，仅 cache 禁用时）
+
+以下变量不构成 Cache 请求来源（不在 §3.1.1 白名单内），只在 cache 未启用时驱动观察采样，用于实测前基线观察；用法与限制见 `docs/review/e002-e003-runbook.md`：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `TUNNEL_CACHE_SAMPLE` | 空（不启用） | `e002`/`e003`/`both` 选采样模式；非法值禁用采样并静态 WARN |
+| `TUNNEL_CACHE_SAMPLE_INTERVAL` | `1m` | 采样写入间隔 |
+| `TUNNEL_CACHE_SAMPLE_OUT` | 空 | 快照输出文件路径 |
+
 ## 3. YAML 完整结构
 
 > 下例仅展示完整字段结构；其中 `probe.*`、`stale.*`、`admin.*`、`metrics`、`cloudflare_ttl`、`allow_cookie_public`、`assume_public_media` 等已 `Abandoned` 字段若显式启用/设置会按 D55 `config_unsupported` 禁用 Cache，不能作为可用配置。
@@ -216,6 +246,14 @@ cache:
     x_cache_header: false
     status_header: true
     redact_host: false
+
+  logging:                    # CFG-010（已实现，新增）
+    level: inherit            # inherit | debug | info | warn | error
+    output: inherit            # inherit | stdout | stderr | file
+    file: /var/log/cloudflared-cache/cache.log   # 仅 output=file 时必填
+    format: inherit            # inherit | text | json
+
+  sites_directory: ""         # CFG-011（已实现，新增）：站点规则目录，绝对路径
 ```
 
 ## 4. 字段语义
@@ -269,6 +307,15 @@ cache:
   - `INFO`：`cache_store_ready`（对象数、恢复清理计数、writable）、`cache_storage_state` 恢复可写、`cache_close` 正常关闭摘要。
   - `WARN`：`cache_disabled`、`cache_object_corrupt`、`cache_storage_state` 进入只读（`disk_space`/`disk_quota`）、`cache_close` 未完成（超时/取消/错误）。
 - `host` 受 `observability.redact_host` 控制；默认开启状态头不会改变响应 Body、状态码、`Cache-Control` 或原始 HTTP 语义。
+
+### 4.5 独立日志（CFG-010）与站点目录（CFG-011）
+
+- `logging.level/output/file/format` 四字段独立覆盖，默认全部 `inherit`（即注入的 cloudflared logger，不改其全局行为）。优先级同 CFG-006：默认 < 主配置 < 独立文件 < `CLOUDFLARED_CACHE_LOG_*`，逐字段覆盖、互不影响。
+- 语义矩阵：`output: inherit` 下仅 level 阈值可调（且 `level: debug` 会有静态 WARN：cloudflared writer 按 `--loglevel` 过滤，实机调 Debug 推荐改用 `output: stderr` 或 `file`，见 §2.6）；显式 `output` 下未设 level 默认 `info`、未设 format 默认 `json`，`format: text` 输出人类可读格式。
+- 校验：非法取值、`output: file` 缺 `file`、`file` 搭配非 file 输出、显式 `format` 搭配继承输出，均按 D55 禁用 Cache 并 Warn（`field=logging.*`）。错误文本不含路径与值。
+- 文件输出生命周期：父目录 0o750、追加写 0o640，初始化失败回退继承输出并静态 WARN，随 Engine.Close 关闭；写入失败不进入请求路径；轮转由 logrotate/journald/Docker 日志驱动负责。
+- 脱敏与输出通道无关：任一通道都是同一套静态字段白名单，DEBUG 不例外（金丝雀验收：docs/review/log-sites-config-design.md §7）。
+- `sites_directory`（绝对路径，仅 YAML）：直接子 `*.yaml`/`*.yml` 按 ASCII 序加载，不递归、拒绝符号链接、空目录/空文件合法；每个站点文件只接受顶层 `rules` + 扁平规则字段（与 `TUNNEL_CACHE_RULES` JSON schema 一致，支持注释）；站点规则追加在主/独立/env 规则之后，first-match 优先级最低；仅启动加载，无热加载。
 
 ## 5. 校验规则
 
@@ -460,6 +507,44 @@ cache:
       cache:
         enabled: false
 ```
+
+### 7.4 实机测试推荐（独立日志 + 站点目录，CFG-010/CFG-011）
+
+实机观测阶段推荐：cloudflared 保持 `--loglevel info`，Cache 独立 DEBUG 到 stderr（Docker/Compose 的 stdout/stderr 采集即可持久化），多站点规则拆到 sites 目录：
+
+```yaml
+cache:
+  enabled: true
+  directory: /var/cache/cloudflared
+  logging:
+    level: debug
+    output: stderr
+  sites_directory: /etc/cloudflared-cache/sites-enabled
+```
+
+`/etc/cloudflared-cache/sites-enabled/gts.yaml`：
+
+```yaml
+rules:
+  # GoToSocial 静态资源：匿名 GET，5 分钟
+  - name: gotosocial-assets
+    host: social.example.com
+    path_prefix: /assets/
+    methods:
+      - GET
+    local_ttl: 5m
+```
+
+独立文件场景（Compose）：
+
+```yaml
+environment:
+  CLOUDFLARED_CACHE_LOG_LEVEL: debug
+  CLOUDFLARED_CACHE_LOG_OUTPUT: stderr
+  CLOUDFLARED_CACHE_LOG_FORMAT: json
+```
+
+日志保留与轮转由部署层负责：Docker 部署用日志驱动的 max-size/max-file 或宿主机 logrotate（目标保留约 60 天，勿依赖 Docker 默认保留策略）；`output: file` 时由 logrotate copytruncate 兼容追加写。无论哪种通道，脱敏策略不变（§4.5）。
 
 ## 8. 参考映射（非兼容承诺）
 

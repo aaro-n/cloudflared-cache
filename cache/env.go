@@ -288,6 +288,24 @@ func fromEnvLayerInternal(getenv func(string) string, suppressSimple bool) (Conf
 	setBool("TUNNEL_CACHE_STATUS_HEADER", &layer.Observability.StatusHeader)
 	setBool("TUNNEL_CACHE_REDACT_HOST", &layer.Observability.RedactHost)
 
+	// Logging overlay (CFG-010). CLOUDFLARED_CACHE_LOG_* variables are pure
+	// per-field overlays: they are deliberately absent from envPayloadSourceKeys,
+	// so they never make the cache requested by themselves and only take
+	// effect when the cache is otherwise configured. Enum values are lowercased
+	// like TUNNEL_CACHE_DURABILITY; invalid values fail validation (CFG-010).
+	if v, ok := get("CLOUDFLARED_CACHE_LOG_LEVEL"); ok {
+		layer.Logging.Level = Optional[LoggingLevel]{Set: true, Value: LoggingLevel(strings.ToLower(v))}
+	}
+	if v, ok := get("CLOUDFLARED_CACHE_LOG_OUTPUT"); ok {
+		layer.Logging.Output = Optional[LoggingOutput]{Set: true, Value: LoggingOutput(strings.ToLower(v))}
+	}
+	if v, ok := get("CLOUDFLARED_CACHE_LOG_FILE"); ok {
+		layer.Logging.File = Optional[string]{Set: true, Value: v}
+	}
+	if v, ok := get("CLOUDFLARED_CACHE_LOG_FORMAT"); ok {
+		layer.Logging.Format = Optional[LoggingFormat]{Set: true, Value: LoggingFormat(strings.ToLower(v))}
+	}
+
 	switch {
 	case sources.Inline:
 		if sources.Simple {

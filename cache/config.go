@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -127,6 +128,12 @@ type Config struct {
 	Stale    StaleConfig
 	Probe    ProbeConfig
 	Admin    AdminConfig
+	// Logging controls the engine logger (CFG-010): all dimensions default
+	// to inherit, i.e. exactly the injected cloudflared logger.
+	Logging LoggingConfig
+	// SitesDirectory loads additional rules from a sites-enabled style
+	// directory at startup (CFG-011); empty means no directory.
+	SitesDirectory string
 
 	Metrics bool
 	// MetricsSet records whether the user explicitly set metrics (env/YAML/
@@ -185,6 +192,11 @@ func DefaultConfig() Config {
 			Enabled: false,
 			Listen:  "127.0.0.1:8080",
 		},
+		Logging: LoggingConfig{
+			Level:  LogLevelInherit,
+			Output: LogOutputInherit,
+			Format: LogFormatInherit,
+		},
 		Metrics:      true,
 		XCacheHeader: false,
 		StatusHeader: true,
@@ -198,6 +210,15 @@ func (c Config) Validate() error {
 	var errs []string
 	add := func(code, format string, args ...any) {
 		errs = append(errs, fmt.Sprintf("%s: %s", code, fmt.Sprintf(format, args...)))
+	}
+
+	for _, msg := range validateLogging(c.Logging) {
+		errs = append(errs, msg)
+	}
+	if c.SitesDirectory != "" {
+		if !filepath.IsAbs(c.SitesDirectory) {
+			add("CFG-011", "sites_directory %q must be an absolute path", c.SitesDirectory)
+		}
 	}
 
 	switch c.Durability {

@@ -106,6 +106,25 @@ var configFieldPrefixes = []struct {
 	{"inline rules are ", "rules"},
 	{"simple mode requires ", "rules"},
 
+	// --- Logging (CFG-010). ---
+	{"CLOUDFLARED_CACHE_LOG_LEVEL: ", "logging.level"},
+	{"CLOUDFLARED_CACHE_LOG_OUTPUT: ", "logging.output"},
+	{"CLOUDFLARED_CACHE_LOG_FILE: ", "logging.file"},
+	{"CLOUDFLARED_CACHE_LOG_FORMAT: ", "logging.format"},
+	{"logging.level ", "logging.level"},
+	{"logging.output=file requires", "logging.file"},
+	{"logging.output ", "logging.output"},
+	{"logging.file ", "logging.file"},
+	{"logging.format ", "logging.format"},
+
+	// --- Sites directory (CFG-011). ---
+	{"read sites directory", "sites_directory"},
+	{"read sites file", "sites_directory"},
+	{"sites entry ", "sites_directory"},
+	{"sites file is ", "rules"},
+	{"sites file must ", "rules"},
+	{"sites_directory ", "sites_directory"},
+
 	// --- Admin (ADMIN-001). ---
 	{"admin listen ", "admin.listen"},
 	{"admin token_file ", "admin.token_file"},

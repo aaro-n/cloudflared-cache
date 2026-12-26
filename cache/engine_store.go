@@ -82,6 +82,12 @@ func (e *Engine) Close(ctx context.Context) error {
 	if st != nil || samplerUsed {
 		e.logCloseSummary(samplerUsed, samplerErr, st != nil, storeErr, err)
 	}
+	// An independent log file (CFG-010) is closed after the close summary so
+	// the summary itself still lands in the file; a close failure must never
+	// fail engine shutdown.
+	if e.logCloser != nil {
+		_ = e.logCloser.Close()
+	}
 	return err
 }
 

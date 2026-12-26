@@ -115,6 +115,13 @@ type ConfigLayer struct {
 		TokenFile Optional[string] `yaml:"token_file"`
 	} `yaml:"admin"`
 
+	Logging struct {
+		Level  Optional[LoggingLevel]  `yaml:"level"`
+		Output Optional[LoggingOutput] `yaml:"output"`
+		File   Optional[string]        `yaml:"file"`
+		Format Optional[LoggingFormat] `yaml:"format"`
+	} `yaml:"logging"`
+
 	Observability struct {
 		Metrics      Optional[bool] `yaml:"metrics"`
 		XCacheHeader Optional[bool] `yaml:"x_cache_header"`
@@ -123,6 +130,8 @@ type ConfigLayer struct {
 	} `yaml:"observability"`
 
 	Rules Optional[[]Rule] `yaml:"rules"`
+
+	SitesDirectory Optional[string] `yaml:"sites_directory"`
 }
 
 // UnmarshalYAML decodes a rule element using the documented nested shape
@@ -183,6 +192,18 @@ func applyLayer(cfg *Config, layer ConfigLayer) error {
 	}
 	if layer.Observability.XCacheHeader.Set {
 		cfg.XCacheHeaderSet = true
+	}
+	if layer.Logging.Level.Set {
+		cfg.Logging.LevelSet = true
+	}
+	if layer.Logging.Output.Set {
+		cfg.Logging.OutputSet = true
+	}
+	if layer.Logging.File.Set {
+		cfg.Logging.FileSet = true
+	}
+	if layer.Logging.Format.Set {
+		cfg.Logging.FormatSet = true
 	}
 	return nil
 }

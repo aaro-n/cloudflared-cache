@@ -77,6 +77,12 @@ services:
       TUNNEL_CACHE_TTL: "5m"
       TUNNEL_CACHE_GRACE: "1m"
       TUNNEL_CACHE_KEEP: "1h"
+      # 实机观测阶段（CFG-010）：Cache 独立 DEBUG 输出到 stderr，
+      # cloudflared 自身保持默认 INFO。不要用 output 继承 + debug 组合，
+      # 继承 writer 会按 cloudflared --loglevel 过滤掉 DEBUG 事件（见 §5）。
+      CLOUDFLARED_CACHE_LOG_LEVEL: "debug"
+      CLOUDFLARED_CACHE_LOG_OUTPUT: "stderr"
+      CLOUDFLARED_CACHE_LOG_FORMAT: "json"
     volumes:
       - cloudflared-cache:/var/cache/cloudflared
     mem_limit: 128m
@@ -85,8 +91,11 @@ services:
     logging:
       driver: local
       options:
-        max-size: "5m"
-        max-file: "2"
+        # 实测期按 60 天保留目标估算：先按第一周实测 debug 日均量回调 max-size，
+        # 60 天磁盘占用 ≈ 日均量 × 60 ×（local driver gzip 压缩比，通常 5–10×）。
+        # 轻量部署可退回 5m/2；精确按天保留可用 journald（SystemMaxUse）。 
+        max-size: "50m"
+        max-file: "60"
 
 volumes:
   cloudflared-cache:
@@ -95,7 +104,7 @@ volumes:
 说明：
 
 - `v0.1.0` 历史记录称已于 2026-12-23 发布（2026-12-25 对账待核实，见文首状态段）；`:latest` 不具备不可变身份：正式发布经 `promote`/`recover` 的 `release` job（`release-promotion` Environment 审批）更新，D64 起 `schedule` 也可在正式 Release 与 `latest` 镜像存在且上游 stable 变化且 verify+AI gate 通过后直接更新 `latest` 及 `v<CF>-<PROJECT>`/时间戳标签（不创建正式项目 tag/Release）。生产环境建议固定明确版本 tag/digest。
-- 常用静态目录用上面的独立环境变量；需要多规则时改用 `TUNNEL_CACHE_RULES` JSON 或挂载独立 YAML 文件，规则来源不能混用（CFG-004）。
+- 常用静态目录用上面的独立环境变量；需要多规则时改用 `TUNNEL_CACHE_RULES` JSON、挂载独立 YAML 文件或站点目录（见 §2.1 三条路径与各自适用场景），规则来源不能混用（CFG-004）。
 - `grace`/`keep` 字段可配置，但 T8 stale serving/后台刷新已 `Abandoned`：过期对象不会被当作 stale 返回；`keep` 仅影响保留与淘汰。
 - 默认示例尊重 GoToSocial 的 `no-cache`；确认资源可公开共享后可显式设置 `ignore_origin_no_cache: true`（D24）。不要设置 `assume_public_media`、`allow_cookie_public`、`cloudflare_ttl`、`admin.enabled=true`、`metrics=true`（显式）、`probe.enabled=true`、`x_cache_header=true` 或显式 `stale.*`/`memory_index_budget`，否则按 D55 以 `config_unsupported` 禁用整个 Cache。
 - `128m` 是初始测试预算，不是性能保证；32 MB 不作为稳定目标（D26）。
@@ -126,6 +135,35 @@ volumes:
 ```
 
 规则文件内容使用 `config-reference.md` 的 YAML 结构。修改后需要重启容器（当前不做缓存配置热加载）。
+
+第三条路（CFG-011，站点多时推荐）：主 YAML 只放全局选项，站点规则拆到 sites 目录，每个站点一个可注释的小文件：
+
+```yaml
+services:
+  cloudflared:
+    image: ghcr.io/aaro-n/cloudflared-cache:v0.1.0
+    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+    environment:
+      CLOUDFLARED_CACHE_CONFIG: "/etc/cloudflared-cache/cache.yaml"
+    volumes:
+      - ./cache.yaml:/etc/cloudflared-cache/cache.yaml:ro
+      - ./sites-enabled:/etc/cloudflared-cache/sites-enabled:ro
+      - cloudflared-cache:/var/cache/cloudflared
+
+volumes:
+  cloudflared-cache:
+```
+
+`cache.yaml` 只需：
+
+```yaml
+cache:
+  enabled: true
+  directory: /var/cache/cloudflared
+  sites_directory: /etc/cloudflared-cache/sites-enabled
+```
+
+`sites-enabled/*.yaml` 每个文件只写顶层 `rules:`（字段与 `TUNNEL_CACHE_RULES` 一致，支持注释，见 `config-reference.md` §4.5）。加载规则：ASCII 字典序、拒绝符号链接、不递归、仅启动加载；站点规则优先级最低（主 YAML 规则先匹配）。
 
 为什么 10+ 站点建议用文件：
 
@@ -203,6 +241,21 @@ D58 实现的静态结构化日志字段（不包含路径、完整 query、Cook
 - 签名参数；
 - 管理 token；
 - 源站内部路径（除非显式允许）。
+
+### 5.1 独立日志配置（CFG-010，2026-12-26 新增）
+
+Cache 日志可独立于 cloudflared 配置（`cache.logging` 的 `level/output/file/format`，或 `CLOUDFLARED_CACHE_LOG_LEVEL/OUTPUT/FILE/FORMAT` 逐字段覆盖；默认全继承）。两个实测必知事实：
+
+1. **cloudflared 的日志过滤在 writer 层**：`output: inherit` 时即使 Cache 设 `level: debug`，DEBUG 事件仍会被 cloudflared `--loglevel info` 的 writer 丢弃（启动时会发一条静态 WARN 提示）。实测要看 Cache DEBUG 请配 `output: stderr`（容器日志采集）或 `output: file`。
+2. **脱敏与输出通道无关**：任一通道都是同一套静态字段白名单，DEBUG 不例外；金丝雀验收证明 Cache 自身事件不含敏感内容，但不代表 cloudflared 自身日志经过相同验证（边界声明见 `docs/review/log-sites-config-design.md` §7.2）。
+
+显式 `output` 下未设 level 默认 `info`、未设 format 默认 `json`；文件输出（父目录 0o750、追加写 0o640）由 Engine 关闭时释放，轮转交给部署层。
+
+### 5.2 长期保留与轮转（实测阶段指引）
+
+- **Docker**：推荐 `local` driver（自带 gzip 压缩，60 天保留的磁盘占用比 json-file 低 5–10 倍）。保留量按实测估算：`磁盘占用 ≈ 日均日志量 × 60 × 压缩比`；第一周先观察 debug 日均量再回调 `max-size`/`max-file`，不要把开发期示例值（5m/2）当成 60 天方案。精确按天保留可用 `journald`（配 `SystemMaxUse`）。
+- **`output: file` 时**：本项目持持久 `O_APPEND` 句柄，logrotate 必须用 `copytruncate`；普通 rename/create 轮转会继续写旧 inode（日志看似在写、新文件永远为空）。实测必须验证：进程 fd 指向、轮转后写入落点、轮转窗口是否丢日志，不能只看文件可写入。
+- **升级/重建容器**：`local` driver 日志随容器生命周期；重建前先导出或改用挂载卷 + `output: file`。
 
 ## 6. 缓存目录维护
 

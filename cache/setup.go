@@ -130,6 +130,17 @@ func setupWithPlatform(goos string, ctx context.Context, log zerolog.Logger, get
 	}
 	cfg.Warnings = append(cfg.Warnings, warnings...)
 
+	// CFG-011: site rules load after every layer has merged (sites rules get
+	// the lowest first-match priority) and before validation, so site file
+	// errors are plain cache configuration errors (D55).
+	if cfg.SitesDirectory != "" {
+		siteRules, err := loadSiteRules(cfg.SitesDirectory)
+		if err != nil {
+			return setupConfigError(log, cfg, sources, err, "cache disabled: configuration error")
+		}
+		cfg.Rules = append(cfg.Rules, siteRules...)
+	}
+
 	// D1: parse/validation errors take priority over unsupported-feature
 	// classification, so a real configuration error is never masked.
 	if err := cfg.Validate(); err != nil {
@@ -296,7 +307,7 @@ func ClassifyConfigError(err error) (DisabledReason, bool) {
 		return DisabledConfigTooLarge, true
 	case "CFG-004":
 		return DisabledConfigConflict, true
-	case "CFG-007", "CFG-003", "CFG-005", "CFG-009", "ADMIN-001":
+	case "CFG-007", "CFG-003", "CFG-005", "CFG-009", "CFG-010", "CFG-011", "ADMIN-001":
 		return DisabledConfigInvalid, true
 	default:
 		return "", false
@@ -324,5 +335,8 @@ func isUnreadableConfigError(err error, code, rest string) bool {
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return true
 	}
-	return code == "CFG-007" && strings.HasPrefix(rest, "read ")
+	if code != "CFG-007" && code != "CFG-011" {
+		return false
+	}
+	return strings.HasPrefix(rest, "read ")
 }

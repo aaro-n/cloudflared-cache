@@ -237,6 +237,8 @@ ANY -- explicit purge ------> INVALID
 | CFG-007 | 支持文件配置：`TUNNEL_CACHE_RULES_FILE`（JSON）和 `CLOUDFLARED_CACHE_CONFIG`（YAML），用于 10+ 站点或复杂规则 | 挂载文件可启动；文件变更重启后生效；文件缺失/不可读/解析失败按 D55 禁用 Cache 并 Warn（不阻止启动） |
 | CFG-008 | 配置大小保护：内联 JSON 硬上限 64 KiB、警告 8 KiB；配置文件 4 MiB；规则数 1000；单规则 8 KiB | 超限时 Tunnel 启动、Cache 禁用，Warn `reason=config_too_large` 并提示改用文件；警告日志存在（D55） |
 | CFG-009 | 可选的本地规则查看/校验/reload API，默认关闭；不接受远程配置下发 | 关闭时无端点；开启时只能读取本地文件；非法文件不切换；显式启用未实现能力按 D55 `config_unsupported` 禁用 Cache 并 Warn |
+| CFG-010 | Cache 独立日志配置：`cache.logging` 的 `level`/`output`/`file`/`format` 四字段，YAML 与 `CLOUDFLARED_CACHE_LOG_LEVEL/OUTPUT/FILE/FORMAT` 逐字段覆盖；默认全继承（即注入的 cloudflared logger）；日志变量不构成 Cache 请求来源；脱敏策略与输出通道无关（金丝雀验收，见 docs/review/log-sites-config-design.md §7） | 默认继承行为不变；仅 level/output/format 单独覆盖均生效且不互相影响；Default<主配置<独立文件<env 逐字段优先级正确；非法值按 D55 禁用 Cache 并 Warn（reason=config_invalid，field=logging.*）；`format` 显式 + 输出继承报错；`output=file` 缺路径报错；文件不可打开回退继承并静态 WARN；Engine.Close 关闭日志文件；DEBUG 级金丝雀哨兵在全部输出通道不出现 |
+| CFG-011 | 站点规则目录：`cache.sites_directory`（仅 YAML，绝对路径）；目录内直接子 `*.yaml`/`*.yml` 按 ASCII 序加载，不递归、拒绝符号链接、空目录/空文件合法、单文件 4 MiB 上限、站点规则追加在主/独立/env 规则之后（first-match 最低优先级）；仅启动加载，无热加载 | 加载顺序稳定；站点文件仅接受顶层 `rules` + 扁平规则 schema（与 TUNNEL_CACHE_RULES 一致），未知字段/非小写键/null 拒绝；重复规则名被统一校验拒绝；目录缺失按 D55 禁用 Cache 并 Warn（reason=config_unreadable）；主配置规则保持优先；原有 JSON/简单模式不受影响 |
 
 ## 5. 发布验收门槛
 

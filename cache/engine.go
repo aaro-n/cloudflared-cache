@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -16,10 +17,13 @@ type Origin interface {
 // Engine is the cache entry point. It is process-scoped and survives ingress
 // reloads. When disabled it is a strict passthrough.
 type Engine struct {
-	cfg     Config
-	log     zerolog.Logger
-	sampler *sampler
-	matcher *compiledMatcher
+	cfg Config
+	log zerolog.Logger
+	// logCloser closes an independent log file (CFG-010); nil when the engine
+	// logs through the injected cloudflared logger.
+	logCloser io.Closer
+	sampler   *sampler
+	matcher   *compiledMatcher
 
 	storeMu       sync.RWMutex
 	store         *store
@@ -47,12 +51,17 @@ func New(cfg Config, log zerolog.Logger) (*Engine, error) {
 	}
 	e := &Engine{
 		cfg:      cfg,
-		log:      log.With().Str("component", "cache").Logger(),
 		matcher:  matcher,
 		now:      time.Now,
 		pipeline: evaluateResponsePipeline,
 		flight:   newFlightGroup(),
 	}
+	// CFG-010: derive the engine logger (level/output/format) from the
+	// resolved logging config. resolveEngineLogger never fails; a broken file
+	// output falls back to the injected logger with one static WARN.
+	engineLog, closer := resolveEngineLogger(cfg, log)
+	e.log = engineLog
+	e.logCloser = closer
 	e.attachSampler(newSamplerFromEnv(e.log))
 	return e, nil
 }
