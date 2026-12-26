@@ -137,25 +137,7 @@
 - 尚待执行的验收/发布验证工作（`Pending`，非产品功能，不标 Abandoned）：T11 完整 v1 强化/性能门禁（完整 v1 阶段，不是 0.1.0 准入条件）、T13 最小真实环境验证（GoToSocial `/assets` smoke、`/fileserver` 零读写；完整 T13 E2E 属后续范围）、D58 VPS 真实环境验证、漏洞扫描；legacy `.github/workflows/release-image.yml` 已于 2026-12-25 删除。
 - E-003 / PD-02 / PD-04：PD-02/PD-04 决策保持 `Accepted`，`evidence_status` 历史事实仍为 `needed`（未取得，不得声称已取得）；E-002/E-003 外部采样执行不再属于 0.1.0 工作范围，不作为 0.1.0 交付阻断。
 - 0.1.0（M0 受控试点）准入仍为 `Blocked`：功能验收与首次发布流程验证已完成；仍待 T13 最小真实环境验证与 D58 VPS 验证等 `Pending` 项；不将已 Abandoned 项或未执行的验证当作已完成门禁。
-- 以下 2026-12-17 / 2026-12-15 / 2026-12-12 “当前状态”段为历史快照，保留原文；若与本节或 `feature-status.md` 冲突，以本节与 `feature-status.md` 为准。
-
-## 当前状态（2026-12-15，历史快照）
-
-- 配置接入（T-CFG6-1..7-LG 已验收）：`SetupWithSources` 接入主配置 `cache:`、CLI `--cache-config`/env 文件选择、独立文件与环境变量来源；实现跨来源 `CFG-004`、派生显式 Set 标记与 `TUNNEL_CACHE_*` 日志脱敏；独立文件空内容按 D43 视为 `{}`；`patches/0002-config.patch` 已生成并应用。
-- 配置接入完成不代表缓存运行时已开放：真实 `ReadConfigFile → Configuration.Cache → SetupWithSources` 与 `prepareTunnelConfig` 端到端集成测试仍待 M0 集成验证；C6-MC-10 等集成证据待补；HIT/MISS 仍关闭。
-- 日志脱敏按 B-4 边界验收：纯函数测试、委托代码审查与现有 tunnel 测试；未新增真实 `zerolog` 输出端到端回归测试。
-
-## 当前状态（2026-12-12，历史快照）
-
-- 基线（D51）：cloudflared `2026.12.0` / commit `735442ba3f83806cb7e9c350d94b1b3904de1638` / Go `1.27.4`；本机默认 Go 1.24.4，使用 `GOTOOLCHAIN=go1.27.4`。
-- 已完成（代码）：配置/引擎骨架、D43 配置层机制（未接线）、T2 请求 Base Key/规则/请求准入、T2b Vary 运行时身份、T3a 响应准入、T3b Freshness/Age、T3c 响应头过滤与快照、T3d Engine 管线接线（纯 passthrough）、D50 固定 scheme 身份。
-- 已完成（设计）：D52 冻结 T4 存储布局、metadata allowlist、原子发布、`none`/`sync` durability、单进程恢复与租约、Linux v1；D53 冻结 T5 单请求 MISS 写入；**D54 冻结 T6 HIT + MISS singleflight**（只服务新鲜对象、HEAD 不读缓存、按完整 objectIdentity 合并、HIT 重算 Age、等待者上限内部常量；HIT 复用请求准入、必释放读引用、singleflight 不承担正确性）。T6 已实现（待验收）。
-- 已完成（代码）：T4a 对象身份、AE-only Variant `v2`、磁盘 schema/metadata allowlist、每 Variant 独立布局；T4b 临时文件、Body/metadata 原子发布、`none`/`sync` durability 与运行期失败回滚；T4c 启动扫描、metadata/Body 配对、长度与 SHA-256、孤儿/临时/旧 generation 清理、索引重建与 Ready 契约；T4d 写租约/generation fencing、读引用、Close/读错误释放、Invalidate/Evict 交错保护；T4e 容量账本、Keep/LRU 淘汰、trash/删除重试、`MinFreeBytes` 与 ENOSPC/EDQUOT/EMFILE 恢复；T6 HIT + MISS singleflight 读取路径已实现（待验收）。
-- 未完成：T7 再验证、T8 stale、T10 Admin/指标、T13 GoToSocial E2E、T14 Cloudflare 头。T5b（Store 生产生命周期集成）已实现并验收；T6 HIT/MISS（D54）已实现待验收。
-- 验证（2026-12-12）：在 `2026.12.0` / commit `735442ba...` / Go 1.27.4 上执行 `./scripts/verify.sh 2026.12.0` 通过（覆盖 T4a–T4f + T5 测试）；另执行 `GOTOOLCHAIN=go1.27.4 go test -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go test -race -count=1 ./cache/...`、`GOTOOLCHAIN=go1.27.4 go vet ./cache/...`。当前工作区 HEAD `cf55a72` 且包含本冻结包文档改动，未提交，不是 CI artifact；合并前须在目标提交上重跑。详见 `docs/verification.md`。
-- 历史文档说明：`architecture-review/`、`phase0-recon.md`、`docs/audits/`、带日期的验证/实施记录保留其原始基线，不回写；当前验收基线以 D51 和 `upstream.lock` 为准。
-- 仍为 Proposed：D34 TTL clamp、D35 cache key 白名单、D36 本地 Admin 规则接口；PD-02/12/17 等在对应后续阶段决定。T9 PROBE Deferred。
-- 上游 CI/每日同步 PR、漏洞扫描和完整发布流程尚未落地；当前统一 workflow 为 `.github/workflows/pipeline.yml`（D64；legacy `release-image.yml` 已于 2026-12-25 删除，历史 runs 保留）。
+- 更早的历史状态快照已从本索引移除（见 git 历史）；当前状态以本节与 `feature-status.md` 为准。
 
 ## 文档变更记录
 
