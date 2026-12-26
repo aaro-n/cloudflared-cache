@@ -411,6 +411,21 @@ case "$MODE" in
 		;;
 esac
 
+# Test and verify runs build from the checkout commit: resolve it once here so
+# downstream identity checks and run summaries carry an explicit project commit
+# instead of the GITHUB_SHA fallback. PROJECT_REF stays unset in these modes so
+# the verify checkout keeps pinning the event SHA rather than the moving branch
+# tip. Promote/recover resolve nothing here on purpose: their identity is read
+# from the candidate record in prepare/release.
+if [ "$MODE" = "test" ] || [ "$MODE" = "verify" ]; then
+	if ! PROJECT_COMMIT="$(git rev-parse HEAD 2>/dev/null)"; then
+		fail "cannot resolve checkout commit"
+	fi
+	if ! valid_sha "$PROJECT_COMMIT"; then
+		fail "checkout commit is invalid: $PROJECT_COMMIT"
+	fi
+fi
+
 # For skip paths the upstream snapshot is intentionally not resolved.
 if [ "$RESOLVE_UPSTREAM" = "false" ]; then
 	UPSTREAM_TAG=""

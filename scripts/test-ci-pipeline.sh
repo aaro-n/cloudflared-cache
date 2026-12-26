@@ -231,6 +231,7 @@ if [ "$(field "$out" mode)" = "test" ] && [ "$(field "$out" publish_target)" = "
 	[ "$(field "$out" baseline_sha)" = "73fc76dfd2d2af8e9714d0b31fbb81b95e4f40df" ] &&
 	[ "$(field "$out" baseline_project_version)" = "0.1.0" ] &&
 	[ "$(field "$out" baseline_project_commit)" = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ] &&
+	[ "$(field "$out" project_commit)" = "$WORK_COMMIT" ] &&
 	grep -Fq ':test' "$STATE/inspect.log" &&
 	[ -s "$STATE/detect.log" ] && [ ! -s "$STATE/release.log" ]; then
 	ok "precheck push main: builds test image with AI gate and old :test baseline, no latest target"
@@ -262,13 +263,15 @@ else
 fi
 out="$(EVENT_NAME=pull_request GITHUB_REF=refs/pull/7/merge precheck_run "pull request" || true)"
 if [ "$(field "$out" mode)" = "verify" ] && [ "$(field "$out" publish_target)" = "verify" ] &&
-	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "false" ]; then
+	[ "$(field "$out" need_build)" = "true" ] && [ "$(field "$out" need_ai)" = "false" ] &&
+	[ "$(field "$out" project_commit)" = "$WORK_COMMIT" ]; then
 	ok "precheck pull_request: verify only, no publish/AI"
 else
 	bad "precheck pull_request output invalid: $out"
 fi
 out="$(EVENT_NAME=workflow_dispatch INPUT_MODE=test GITHUB_REF=refs/heads/main precheck_run "manual test" || true)"
-if [ "$(field "$out" mode)" = "test" ] && [ "$(field "$out" publish_target)" = "test" ]; then
+if [ "$(field "$out" mode)" = "test" ] && [ "$(field "$out" publish_target)" = "test" ] &&
+	[ "$(field "$out" project_commit)" = "$WORK_COMMIT" ]; then
 	ok "precheck manual test: test image only"
 else
 	bad "precheck manual test output invalid: $out"
@@ -469,6 +472,7 @@ out="$(EVENT_NAME=workflow_dispatch INPUT_MODE=promote INPUT_CANDIDATE_VERSION=0
 	GITHUB_REF=refs/heads/main precheck_run "manual promote" || true)"
 if [ "$(field "$out" mode)" = "promote" ] && [ "$(field "$out" publish_target)" = "promote" ] &&
 	[ "$(field "$out" need_build)" = "false" ] && [ "$(field "$out" need_ai)" = "false" ] &&
+	[ "$(field "$out" project_commit)" = "" ] &&
 	[ ! -s "$STATE/detect.log" ] && [ ! -s "$STATE/inspect.log" ] && [ ! -s "$STATE/release.log" ]; then
 	ok "precheck promote: reuses candidate, does not rebuild or read latest"
 else
@@ -477,7 +481,8 @@ fi
 out="$(EVENT_NAME=workflow_dispatch INPUT_MODE=recover INPUT_CANDIDATE_VERSION=0.1.0-rc.1 \
 	GITHUB_REF=refs/heads/main precheck_run "manual recover" || true)"
 if [ "$(field "$out" mode)" = "recover" ] && [ "$(field "$out" publish_target)" = "recover" ] &&
-	[ "$(field "$out" need_build)" = "false" ]; then
+	[ "$(field "$out" need_build)" = "false" ] &&
+	[ "$(field "$out" project_commit)" = "" ]; then
 	ok "precheck recover: read-only preparation path without rebuild"
 else
 	bad "precheck recover path invalid: $out"
