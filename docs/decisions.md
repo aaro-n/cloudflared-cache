@@ -68,6 +68,7 @@
 | D63 | 统一 pipeline 修正：test 仅 push main/手动 test，不写 latest（旧 :test 基线读取由 D65 补充）；手动 candidate 不比较 latest 镜像；schedule 需已有正式项目 Release 与 latest 镜像（缺任一则跳过），不一致时进入 Candidate（自动 RC 版本，不直接发布或更新 latest）；组装/基础测试在 AI gate 之前；latest 只能由 promote/recover 的 release job 在 `release-promotion` Environment 审批后更新；移除 `publish-latest` 与 `mode=latest`；AI gate 输出仅 PASS/BLOCKER/UNCERTAIN | Accepted（2026-12-25；第 2–4 条由 D64 修订） |
 | D64 | 正式发布入口与定时更新边界（2026-12-25）：正式镜像以 Git tag 为标准且必须先有已发布正式 Release，`release: published`（draft/prerelease 跳过）触发 Candidate 构建；移除手动 `mode=candidate`；`schedule` 解析最新正式 Release tag/commit 并比较 `latest` 镜像记录的 CF tag/SHA，无正式 Release、无 `:latest` 或上游未变均跳过，上游变化经 verify+AI gate 通过后直接发布跟随上游的镜像标签（`latest` + `v<CF>-<PROJECT>` + 时间戳），不创建正式项目 tag/Release、不经过 Environment；promote/recover 仍经 `release-promotion` 审批且已发布 recovery 对 `latest` 只读 | Accepted（2026-12-25；基线/证据细节由 D65 补充） |
 | D65 | 旧镜像自动基线与 AI 兼容性证据（2026-12-25）：test 读旧 `:test`、正式 Release 与 schedule 读旧 `:latest`（schedule 无 `:latest` 仍 `no_latest_image` 跳过）；旧镜像只作为 AI 评测输入，不参与测试镜像和手动正式发布的构建跳过；首次/无旧镜像或 metadata 不完整时 AI 只评当前版本，读取错误/格式错误 fail-closed 停止构建；基线同时记录 CF tag/SHA 与项目 version/SHA（不再读取 `upstream.lock` 作为运行时 baseline）；AI gate 有基线时提供 CF 变更摘要、项目 commit diff 与当前目标上游上下文，无基线时提供当前目标上游上下文；旧镜像/source/diff 均作为不可信数据，超限/截断/缺证据 fail-closed | Accepted（2026-12-25） |
+| D66 | 产品定位与路线优先级：定位为 CF 边缘之外的补充缓存层（缓存键控制/自有磁盘持久化/边缘不缓存流量三点差异化），不做 CF 规则全家桶（rewrite/redirect/transform）；演进优先级 ① 压缩变体存储（AE gzip/br）② 本地存储媒体匿名 opt-in（实现 `assume_public_media`）③ 运行时 PURGE；D20/D24 与禁设字段语义不变 | Proposed（2026-12-26，soak 证据见 `docs/acceptance/soak-2026-12-26-pinepods-gts.md`） |
 
 > 范围说明：D8/D9/D18/D19/D27 定义的是可选探测子系统将来实现时必须遵守的行为。它们的 Accepted 状态不代表主动探测属于 v1 发布要求；PROBE 延后至 v1 之后，除非维护者另行确认调整范围。
 
@@ -888,6 +889,19 @@ Cloudflared First / Cache Best-Effort：Cache 是可选功能，任何 Cache 专
 3. **基线身份。** 基线同时记录旧镜像的 CF `upstream.tag`/`upstream.revision` 与项目 `project.version`/`project.revision`；测试镜像基线来自旧 `:test`，正式发布/定时来自旧 `:latest`。`upstream.lock` 仅作人工维护记录，不再是运行时 baseline 来源。
 4. **AI 证据。** 有基线：提供旧 CF → 最新 CF 的变更摘要、旧项目 commit → 当前项目 commit 的只读项目 diff 摘要、以及当前目标 CF 补丁插入点上下文；无基线/不完整：只提供当前目标 CF 上下文与项目补丁/插入点。镜像不包含源码，旧源码/项目差异按 metadata 中记录的 Git SHA 只读获取，不执行旧代码。
 5. **安全与 fail-closed。** 旧镜像 metadata、源码上下文、项目/上游 diff 全部作为不可信数据使用 nonce 边界包裹；超预算/截断/缺失必需上下文时 AI gate 返回 `UNCERTAIN`，不得静默截断后 PASS；AI gate 输出继续仅 `PASS`/`BLOCKER`/`UNCERTAIN`。
+
+### D66 产品定位与路线优先级（Proposed）
+
+状态：**Proposed（2026-12-26，基于两台生产 soak 实测；升 Accepted 需维护者确认）。** 证据：`docs/acceptance/soak-2026-12-26-pinepods-gts.md`；扩展 D29 的核心定位，不修改 D20/D24/D57 及已 Abandoned 字段的既有语义。
+
+1. **定位**：CF 边缘之外的补充缓存层，不是 CF 规则替代品。差异化三点：① 规则级缓存键控制（host/path/扩展名/query 隔离）＝ CF Custom Cache Key（Enterprise 专属）的等价能力；② 缓存位于自有磁盘＝ Cache Reserve 等价且可审计/可物理删除/无配额；③ 承接 CF 边缘不肯缓存的流量（无静态扩展名的动态代理路径、源站 `no-cache` 的知情覆盖）——Pinepods `/api/proxy/image` 为实证正样本（MISS→committed→HIT）。
+2. **不做 CF 规则全家桶**（rewrite/redirect/transform 等）：CF 免费配额已覆盖此类需求；改写请求语义的故障模式是"站点损坏"，与本项目"缓存永不破坏语义"的安全基线冲突；每增加非缓存功能放大上游跟随的补丁面成本；源站路由属 cloudflared ingress 与源站反代职责。
+3. **路线优先级（依 soak 实测短板排序）**：
+   - ① 压缩变体存储（AE gzip/br 变体）：CE 墙为实测最大短板——源站压缩叠加 CF 隧道疑似改写请求 AE（判决中，见 soak 文档 §3.4）使 identity-only 在真实部署几乎无处落脚，当前需 CF Transform Rule 打补丁。
+   - ② 本地存储媒体的匿名 opt-in（实现 `assume_public_media`；D20 的隐私立场不变：URL 即访问凭证，仅匿名+短 TTL+残留披露）：GTS 官方文档建议反代缓存本地存储附件，为该场景最大真实用例。
+   - ③ 运行时 PURGE/失效管理：当前仅 TTL/重启/人工删目录（soak 文档 §6），升级后清陈旧需要它。
+   - 不随本决策改变状态：`allow_cookie_public` 等禁设字段维持 Abandoned 语义；D34–D36 维持 Proposed。
+4. **与 D29 的关系**：D29 定义"缓存什么"（静态/指定目录、默认旁路）；D66 定义"产品边界与演进顺序"（在哪一层竞争、不做什么、先做什么）。
 
 ## 3. 已确认的决策（2026-12-05）
 

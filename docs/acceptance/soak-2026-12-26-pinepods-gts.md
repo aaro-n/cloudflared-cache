@@ -178,7 +178,7 @@ curl -s -H 'Accept-Encoding: identity' https://<testbed-host>/t6/echo
 1. 引擎本体（正确性/稳定性/安全旁路）在两台生产机全绿——0.1.0 的信心基础。
 2. 收益取决于部署形态：有效形态 = "贵的流量是匿名可缓存，且未被浏览器/边缘/CDN 提前消费"（Pinepods 图片代理 ✅；S3+CDN 的 GTS ❌）。
 3. CF 隧道后部署 v1 的三道关卡（产品文档素材）：边缘抢静态扩展名（Bypass 规则让位）→ 源站压缩（identity-only 墙）→ CF 对 tunnel 请求的 AE 改写（待实锤，Transform Rule 可解）。
-4. 产品定位（维护者会话结论，未构成决策记录）：不做 CF 规则全家桶替代（rewrite/redirect 免费额度已够、语义风险高、补丁面成本大）；差异化 = Custom Cache Key 等价能力（CF Enterprise 专属）+ 自有磁盘持久化（Cache Reserve 等价）+ CF 边缘不肯缓存的流量。候选路线（待立项）：① 压缩变体存储（AE gzip/br，本轮实测最大短板）；② 本地存储 GTS 的 media opt-in（`assume_public_media` 实现）；③ 运行时 PURGE。
+4. 产品定位与演进路线已记入 `docs/decisions.md` **D66（Proposed）**：不做 CF 规则全家桶替代（rewrite/redirect 免费额度已够、语义风险高、补丁面成本大）；差异化 = Custom Cache Key 等价能力（CF Enterprise 专属）+ 自有磁盘持久化（Cache Reserve 等价）+ CF 边缘不肯缓存的流量。演进优先级：① 压缩变体存储（AE gzip/br，本轮实测最大短板）；② 本地存储 GTS 的 media opt-in（`assume_public_media` 实现）；③ 运行时 PURGE。升 Accepted 需维护者确认。
 
 ## 5. 未决项（soak 起点欠账）
 
