@@ -1,10 +1,13 @@
 # cloudflared-cache
 
+[![CI](https://github.com/aaro-n/cloudflared-cache/actions/workflows/pipeline.yml/badge.svg)](https://github.com/aaro-n/cloudflared-cache/actions/workflows/pipeline.yml)
+
 cloudflared 的本地 HTTP 缓存层：**默认关闭、只缓存显式配置的静态目录/路径、任何缓存故障自动降级为透传**，不影响 Tunnel（D55）。
 
-- 仓库只包含缓存引擎（`cache/`）与接入补丁（`patches/`）；构建时按固定 tag + commit 拉取官方 cloudflared，组装成单二进制，容器镜像为 [`ghcr.io/aaro-n/cloudflared-cache`](https://github.com/users/aaro-n/packages/container/package/cloudflared-cache)。
+- 仓库只包含缓存引擎（`cache/`）与接入补丁（[`patches/`](patches/)，含 [`README.md`](patches/README.md)）；构建时按固定 tag + commit 拉取官方 cloudflared，组装成单二进制，容器镜像为 [`ghcr.io/aaro-n/cloudflared-cache`](https://github.com/users/aaro-n/packages/container/package/cloudflared-cache)。
 - 工程行为参考 nginx `proxy_cache`，协议判定以 RFC 9110/9111 为准，不追求 nginx 兼容。
 - 功能状态、验收证据与 0.1.0 准入的权威汇总见 [`docs/feature-status.md`](docs/feature-status.md)。
+- **AI 代理从 [`llms.txt`](llms.txt) 开始**；给任意网站生成/修改缓存配置看 [`docs/ai-config-guide.md`](docs/ai-config-guide.md)。
 
 ## 特性
 
@@ -55,6 +58,7 @@ Cache 日志可独立于 cloudflared 覆盖 level / output / file / format（`CL
 ## 状态（2026-12-26）
 
 - 功能范围已收敛，核心链路（存储 / 命中 / 再验证 / 失效 / 降级 / 观测）本地验收完成，未实现项全部标记 `Abandoned`，不再扩张。
+- CI：push `main` 自动执行 precheck → verify（组装/测试/构建）→ AI gate → 发布 `:test` 镜像（[Actions](https://github.com/aaro-n/cloudflared-cache/actions/workflows/pipeline.yml)）。
 - **正式 v0.1.0 尚未发布**：2026-12-25 对账发现远端无 Release / 无 Git tag（历史发布声明待核实，见 `docs/feature-status.md` §4.2a）；首次发布需按 D64 流程全新 bootstrap。
 - 待办：T13 GoToSocial 实测（`/assets` smoke + `/fileserver` 零读写）、D58 VPS 真实环境验证、1–2 个月实机观测。
 
@@ -90,7 +94,7 @@ GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct go
 GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./scripts/verify.sh 2026.12.2  # 或在仓库根执行完整门禁
 ```
 
-上游基线：cloudflared `2026.12.2`（commit `73fc76df…`，Go `1.27.5`）；`upstream.lock` 仅作维护参考，不决定构建版本。上游许可证 Apache-2.0。
+上游基线：cloudflared `2026.12.2`（commit `73fc76df…`，Go `1.27.5`）；`upstream.lock` 仅作维护参考，不决定构建版本。上游许可证 Apache-2.0。容器镜像由 [`Dockerfile`](Dockerfile) 构建（官方镜像固定 digest + COPY 二进制，D41）；项目版本号见 [`VERSION`](VERSION)。
 
 ## License
 

@@ -39,6 +39,7 @@
 | `architecture-review/README.md` | 只读架构审查：RFC 标准、参考实现、标准库/库、cloudflared 接入与最小实现；不改决策 | 审查记录 |
 | `../references/README.md` | 只读参考源码（Nginx、Varnish、Caddy、Souin）清单与浅克隆同步方式；不参与构建 | 参考清单 |
 | `file-size-gate.md` | 单文件规模门禁（`cache/`、`scripts/`、`.github/` 等自有代码），阈值、例外、CI 接入；接入方式为 patches + CI 组装 | 工程约束基线 |
+| `review/` | 只读审查与设计冻结记录：`decision-register.md`、`adjudication.md`、各阶段设计冻结/冻结快照/对账报告（含 `log-sites-config-design.md`） | 审查记录（不具决策权威，以 Accepted 决策为准） |
 
 ## 完成度
 
