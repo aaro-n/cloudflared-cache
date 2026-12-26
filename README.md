@@ -90,3 +90,8 @@ GOTOOLCHAIN=go1.27.5 GOSUMDB=sum.golang.org GOPROXY=https://goproxy.cn,direct ./
 ```
 
 上游基线：cloudflared `2026.12.2`（commit `73fc76df…`，Go `1.27.5`）；`upstream.lock` 仅作维护参考，不决定构建版本。上游许可证 Apache-2.0。
+
+## License
+
+- 本仓库自有代码（`cache/`、`scripts/`、`patches/`、`docs/`、`.github/`）采用 [MIT License](LICENSE)；构建产物内嵌的 cloudflared 保持其原 Apache-2.0 许可，版权归 Cloudflare, Inc. 及其贡献者。
+- 本项目为独立第三方项目，**与 Cloudflare, Inc. 无隶属关系，亦未经其认可或赞助**；“cloudflared” 与 “Cloudflare” 是 Cloudflare, Inc. 的商标，此处仅作描述性兼容用途。安全披露方式见 [SECURITY.md](.github/SECURITY.md)。
